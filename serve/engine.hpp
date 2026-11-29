@@ -599,12 +599,24 @@ struct EngineStats {
     int64_t think_end_blocked = 0;  // GenerationResult::think_end_blocked, summed
     int64_t think_closed_for_call = 0;  // GenerationResult::think_closed_for_call, summed
     int64_t cache_hits = 0, cache_misses = 0;
-    double prefill_seconds = 0, decode_seconds = 0;
+    double prefill_seconds = 0, decode_seconds = 0, decode_wall_seconds = 0;
+    double turn_seconds = 0, turn_wall_seconds = 0, last_turn_seconds = 0;
+    int64_t completed_requests = 0;
     double last_prefill_tps = 0, last_decode_tps = 0;
     int64_t queued = 0, busy = 0;  // busy: requests running (0..slots)
     int64_t slots = 1;             // conversations served at once (the backend's n_seqs)
     // Per slot: the request it runs (0: idle), the tokens its state holds and its snapshot's position (-1: none).
     std::vector<int64_t> slot_request, slot_live_tokens, slot_snapshot_pos;
+    struct SlotStats {
+        int64_t live_tokens = 0;
+        int64_t turn_requests = 0;
+        double turn_seconds = 0, last_turn_seconds = 0, last_turn_tps = 0;
+        double prefill_seconds = 0, decode_seconds = 0;
+        int64_t prefill_tokens = 0, decode_tokens = 0;
+        double last_prefill_tps = 0, last_decode_tps = 0;
+        int64_t mtp_drafted = 0, mtp_accepted = 0;
+    };
+    std::vector<SlotStats> slot_stats;
     int64_t verify_batches = 0, verify_batch_runs = 0;  // batched MTP verifies (GpuArbiter) and their runs
     int64_t draft_batches = 0, draft_batch_runs = 0;    // batched MTP drafts (GpuArbiter) and their runs
     int64_t verify_alone = 0;  // verifies run alone: their conversation holds image rows (GpuArbiter Stats)
@@ -864,10 +876,24 @@ private:
         std::string fatal_pending;    // set by run()'s handler (the slot's thread only)
         bool needs_reset = false;     // the worker's guard saw an error escape the request path: reset before the
                                       // next job (the slot's thread only) - an unclean state must not carry over
+        bool in_turn = false;         // currently executing a turn (post-queue prefill + decode); under mu_
+        bool in_decode = false;       // currently inside decode loop; under mu_
+        double turn_start = 0;        // steady clock when current turn started; under mu_
+        double decode_start = 0;      // steady clock when current decode started; under mu_
+        int64_t turn_requests = 0;    // under mu_
+        double turn_seconds = 0, last_turn_seconds = 0, last_turn_tps = 0;    // under mu_
+        double prefill_seconds = 0, decode_seconds = 0;                       // under mu_
+        int64_t prefill_tokens = 0, decode_tokens = 0;                        // under mu_
+        double last_prefill_tps = 0, last_decode_tps = 0;                     // under mu_
+        int64_t mtp_drafted = 0, mtp_accepted = 0;                            // under mu_
         PendingTurn pending;          // a held Turn (the slot's thread only; ~Engine after the join)
     };
     void worker(Slot &sl);
     void run(Job &job, Slot &sl);
+    void begin_turn(Slot &sl, double t);
+    void end_turn(Slot &sl, double t);
+    void begin_decode(Slot &sl, double t);
+    void end_decode(Slot &sl, double t);
     // Marks the job's result sent and delivers it, logging (never propagating) a throwing sink (GenerationSink's
     // no-throw contract). The one path to on_done outside run()'s finish.
     static void deliver(Job &job, const GenerationResult &r);
@@ -929,6 +955,8 @@ private:
     bool drain_wanted_ = false;  // the prompt cache's retired hook fired: an idle worker drains (under mu_)
     std::string fatal_;  // the GpuFatalError's text once one was thrown; under mu_
     EngineStats stats_;
+    int64_t active_turns_ = 0, active_decodes_ = 0;
+    double turn_busy_since_ = 0, decode_busy_since_ = 0;
     double idle_since_ = 0;  // when the last request finished (steady clock, s); under mu_
     int64_t held_logged_ = 0;  // the request whose wait for its conversation's busy slot was logged; under mu_
 };

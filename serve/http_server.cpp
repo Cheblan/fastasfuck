@@ -1619,6 +1619,9 @@ void HttpServer::routes() {
         metric("strix_ngram_rows_prefetched_total", "counter",
                "Rows read from the table file into the row cache ahead of their gather (gathers count them as cached).",
                (double)bs.ngram_rows_prefetched);
+        metric("strix_ngram_rows_deduped_total", "counter",
+               "Distinct PLE row lookups deduplicated while an identical read was already in flight.",
+               (double)bs.ngram_rows_deduped);
         metric("strix_ple_prefetches_total", "counter", "PLE row prefetch jobs run.", (double)bs.ple_prefetches);
         metric("strix_ple_prefetch_seconds_total", "counter", "Time spent in PLE row prefetches.", bs.ple_prefetch_seconds);
         metric("strix_ple_prefetch_skipped_total", "counter", "PLE row prefetches skipped (queue full).",
@@ -1639,8 +1642,136 @@ void HttpServer::routes() {
         metric("strix_vision_tower_max_seconds", "gauge", "Longest single vision tower run.", bs.vision_tower_max_seconds);
         metric("strix_mtp_acceptance_rate", "gauge", "MTP acceptance rate [0, 1].",
                s.mtp_drafted_tokens > 0 ? (double)s.mtp_accepted_tokens / (double)s.mtp_drafted_tokens : 0.0);
-        metric("strix_prefill_seconds_total", "counter", "Time spent prefilling.", s.prefill_seconds);
-        metric("strix_decode_seconds_total", "counter", "Time spent generating.", s.decode_seconds);
+        metric("strix_prefill_seconds_total", "counter", "Cumulative per-slot time spent prefilling.", s.prefill_seconds);
+        metric("strix_decode_seconds_total", "counter", "Cumulative per-slot time spent generating.", s.decode_seconds);
+
+        // --- Class 1: wall (aggregate server wall-clock time, concurrency, and cluster throughput) ---
+        metric("strix_wall_decode_seconds_total", "counter",
+               "Wall-clock seconds with at least one slot generating.", s.decode_wall_seconds);
+        metric("strix_wall_turn_seconds_total", "counter",
+               "Wall-clock seconds with at least one slot executing a turn (post-cache prefill + generation).",
+               s.turn_wall_seconds);
+        metric("strix_wall_decode_tokens_per_second", "gauge",
+               "Aggregate server generation rate across concurrent slots (generated_tokens / wall_decode_seconds).",
+               s.decode_wall_seconds > 0 ? (double)s.generated_tokens / s.decode_wall_seconds : 0.0);
+        metric("strix_wall_turn_tokens_per_second", "gauge",
+               "Aggregate server turn output rate across concurrent slots (generated_tokens / wall_turn_seconds).",
+               s.turn_wall_seconds > 0 ? (double)s.generated_tokens / s.turn_wall_seconds : 0.0);
+        metric("strix_wall_turn_seconds_avg", "gauge",
+               "Aggregate wall-clock turn time per completed request (wall_turn_seconds / completed_requests).",
+               s.completed_requests > 0 ? s.turn_wall_seconds / (double)s.completed_requests : 0.0);
+        metric("strix_wall_decode_concurrency", "gauge",
+               "Average number of concurrently generating slots while decoding (decode_seconds / wall_decode_seconds).",
+               s.decode_wall_seconds > 0 ? s.decode_seconds / s.decode_wall_seconds : 0.0);
+        metric("strix_wall_turn_concurrency", "gauge",
+               "Average number of concurrently active slots during turns (sum(turn_seconds) / wall_turn_seconds).",
+               s.turn_wall_seconds > 0 ? s.turn_seconds / s.turn_wall_seconds : 0.0);
+
+        std::vector<BackendStats> slot_bs;
+        slot_bs.reserve(s.slot_stats.size());
+        for (size_t k = 0; k < s.slot_stats.size(); ++k) slot_bs.push_back(engine_.backend().backend_stats((int)k));
+
+        const auto emit_slots = [&](const char *name, const char *type, const char *help, const auto &fn) {
+            if (s.slot_stats.empty()) return;
+            for (size_t k = 0; k < s.slot_stats.size(); ++k) {
+                const std::string lbl = "{slot=\"" + std::to_string(k) + "\"}";
+                const double val = fn(k, s.slot_stats[k]);
+                if (k == 0) metric(name, type, help, val, lbl.c_str());
+                else sample(name, lbl.c_str(), val);
+            }
+        };
+
+        // --- Class 2: turn (per-slot post-cache prefill + generation, excluding queue & post-save) ---
+        emit_slots("strix_turn_seconds_total", "counter",
+                   "Per-slot cumulative turn seconds (post-cache prefill + generation).",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.turn_seconds; });
+        emit_slots("strix_turn_requests_total", "counter",
+                   "Per-slot completed requests.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.turn_requests; });
+        emit_slots("strix_turn_seconds_avg", "gauge",
+                   "Per-slot average turn duration across completed requests (seconds).",
+                   [](size_t, const EngineStats::SlotStats &ss) {
+                       return ss.turn_requests > 0 ? ss.turn_seconds / (double)ss.turn_requests : 0.0;
+                   });
+        emit_slots("strix_turn_last_seconds", "gauge",
+                   "Per-slot turn duration of the last completed request (seconds).",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.last_turn_seconds; });
+        emit_slots("strix_turn_tokens_per_second", "gauge",
+                   "Per-slot average end-to-end turn generation rate (decode_tokens / turn_seconds).",
+                   [](size_t, const EngineStats::SlotStats &ss) {
+                       return ss.turn_seconds > 0 ? (double)ss.decode_tokens / ss.turn_seconds : 0.0;
+                   });
+        emit_slots("strix_turn_last_tokens_per_second", "gauge",
+                   "Per-slot effective turn generation rate of the last completed request.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.last_turn_tps; });
+
+        // --- Class 3: raw (per-slot isolated prefill/decode phases, MTP & PLE counters) ---
+        emit_slots("strix_raw_prefill_seconds_total", "counter",
+                   "Per-slot cumulative prefill seconds.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.prefill_seconds; });
+        emit_slots("strix_raw_prefill_tokens_total", "counter",
+                   "Per-slot prefilled new tokens.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.prefill_tokens; });
+        emit_slots("strix_raw_prefill_tokens_per_second", "gauge",
+                   "Per-slot average prefill rate (prefill_tokens / prefill_seconds).",
+                   [](size_t, const EngineStats::SlotStats &ss) {
+                       return ss.prefill_seconds > 0 ? (double)ss.prefill_tokens / ss.prefill_seconds : 0.0;
+                   });
+        emit_slots("strix_raw_prefill_last_tokens_per_second", "gauge",
+                   "Per-slot prefill rate of the last request.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.last_prefill_tps; });
+        emit_slots("strix_raw_decode_seconds_total", "counter",
+                   "Per-slot cumulative generation seconds.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.decode_seconds; });
+        emit_slots("strix_raw_decode_tokens_total", "counter",
+                   "Per-slot generated tokens.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.decode_tokens; });
+        emit_slots("strix_raw_decode_tokens_per_second", "gauge",
+                   "Per-slot average generation rate (decode_tokens / decode_seconds).",
+                   [](size_t, const EngineStats::SlotStats &ss) {
+                       return ss.decode_seconds > 0 ? (double)ss.decode_tokens / ss.decode_seconds : 0.0;
+                   });
+        emit_slots("strix_raw_decode_last_tokens_per_second", "gauge",
+                   "Per-slot generation rate of the last completed request.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.last_decode_tps; });
+        emit_slots("strix_raw_live_tokens", "gauge",
+                   "Per-slot live tokens currently held in KV/state.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.live_tokens; });
+        emit_slots("strix_raw_mtp_drafted_tokens_total", "counter",
+                   "Per-slot MTP candidate tokens drafted.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.mtp_drafted; });
+        emit_slots("strix_raw_mtp_accepted_tokens_total", "counter",
+                   "Per-slot MTP candidate tokens accepted.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.mtp_accepted; });
+        emit_slots("strix_raw_mtp_acceptance_rate", "gauge",
+                   "Per-slot MTP acceptance rate [0, 1].",
+                   [](size_t, const EngineStats::SlotStats &ss) {
+                       return ss.mtp_drafted > 0 ? (double)ss.mtp_accepted / (double)ss.mtp_drafted : 0.0;
+                   });
+        emit_slots("strix_raw_ple_rows_unique_total", "counter",
+                   "Per-slot distinct PLE n-gram rows per gather, summed.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_unique; });
+        emit_slots("strix_raw_ple_rows_cached_total", "counter",
+                   "Per-slot distinct PLE rows served from the RAM row cache.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_cached; });
+        emit_slots("strix_raw_ple_rows_read_total", "counter",
+                   "Per-slot distinct PLE rows read on demand.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_read; });
+        emit_slots("strix_raw_ple_rows_prefetched_total", "counter",
+                   "Per-slot PLE rows prefetched into the RAM row cache.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_prefetched; });
+        emit_slots("strix_raw_ple_rows_deduped_total", "counter",
+                   "Per-slot PLE row lookups deduplicated in-flight.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_deduped; });
+        emit_slots("strix_raw_ple_wait_seconds_total", "counter",
+                   "Per-slot cumulative time forwards waited for PLE rows.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return slot_bs[k].ple_wait_seconds; });
+        emit_slots("strix_raw_ple_gather_seconds_total", "counter",
+                   "Per-slot cumulative PLE gather duration.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return slot_bs[k].ple_gather_seconds; });
+        emit_slots("strix_raw_ple_prefetch_seconds_total", "counter",
+                   "Per-slot cumulative PLE prefetch duration.",
+                   [&](size_t k, const EngineStats::SlotStats &) { return slot_bs[k].ple_prefetch_seconds; });
         metric("strix_cache_hits_total", "counter", "Requests that reused part of the session.", (double)s.cache_hits);
         metric("strix_cache_misses_total", "counter", "Requests prefilled from scratch.", (double)s.cache_misses);
         metric("strix_last_prefill_tokens_per_second", "gauge", "Prefill rate of the last request.", s.last_prefill_tps);

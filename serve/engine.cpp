@@ -379,8 +379,34 @@ EngineStats Engine::stats() const {
     EngineStats s;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        const double now = now_s();
         s = stats_;
-        s.idle_seconds = s.busy || s.queued ? 0.0 : std::max(0.0, now_s() - idle_since_);
+        s.slot_stats.reserve(slots_.size());
+        for (size_t i = 0; i < slots_.size(); ++i) {
+            const Slot &sp = *slots_[i];
+            EngineStats::SlotStats ss;
+            ss.live_tokens = i < s.slot_live_tokens.size() ? s.slot_live_tokens[i] : 0;
+            ss.turn_requests = sp.turn_requests;
+            ss.turn_seconds = sp.turn_seconds + (sp.in_turn ? std::max(0.0, now - sp.turn_start) : 0.0);
+            ss.last_turn_seconds = sp.last_turn_seconds;
+            ss.last_turn_tps = sp.last_turn_tps;
+            ss.prefill_seconds =
+                sp.prefill_seconds + (sp.in_turn && !sp.in_decode ? std::max(0.0, now - sp.turn_start) : 0.0);
+            ss.decode_seconds = sp.decode_seconds + (sp.in_decode ? std::max(0.0, now - sp.decode_start) : 0.0);
+            ss.prefill_tokens = sp.prefill_tokens;
+            ss.decode_tokens = sp.decode_tokens;
+            ss.last_prefill_tps = sp.last_prefill_tps;
+            ss.last_decode_tps = sp.last_decode_tps;
+            ss.mtp_drafted = sp.mtp_drafted;
+            ss.mtp_accepted = sp.mtp_accepted;
+            s.slot_stats.push_back(ss);
+            if (sp.in_turn) s.turn_seconds += std::max(0.0, now - sp.turn_start);
+            if (sp.in_turn && !sp.in_decode) s.prefill_seconds += std::max(0.0, now - sp.turn_start);
+            if (sp.in_decode) s.decode_seconds += std::max(0.0, now - sp.decode_start);
+        }
+        if (active_turns_ > 0) s.turn_wall_seconds += std::max(0.0, now - turn_busy_since_);
+        if (active_decodes_ > 0) s.decode_wall_seconds += std::max(0.0, now - decode_busy_since_);
+        s.idle_seconds = s.busy || s.queued ? 0.0 : std::max(0.0, now - idle_since_);
         if (arbiter_) {
             const GpuArbiter::Stats a = arbiter_->stats();
             s.verify_batches = a.verify_batches, s.verify_batch_runs = a.verify_runs, s.verify_alone = a.verify_alone;
@@ -1014,6 +1040,44 @@ void log_footer(const GenerationResult &r) {
 
 }  // namespace
 
+void Engine::begin_turn(Slot &sl, double t) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (sl.in_turn) return;
+    sl.in_turn = true;
+    sl.turn_start = t;
+    if (active_turns_++ == 0) turn_busy_since_ = t;
+}
+
+void Engine::end_turn(Slot &sl, double t) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!sl.in_turn) return;
+    sl.in_turn = false;
+    const double dt = std::max(0.0, t - sl.turn_start);
+    stats_.turn_seconds += dt;
+    stats_.last_turn_seconds = dt;
+    sl.turn_seconds += dt;
+    sl.last_turn_seconds = dt;
+    if (--active_turns_ == 0) stats_.turn_wall_seconds += std::max(0.0, t - turn_busy_since_);
+}
+
+void Engine::begin_decode(Slot &sl, double t) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (sl.in_decode) return;
+    sl.in_decode = true;
+    sl.decode_start = t;
+    if (active_decodes_++ == 0) decode_busy_since_ = t;
+}
+
+void Engine::end_decode(Slot &sl, double t) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!sl.in_decode) return;
+    sl.in_decode = false;
+    const double dt = std::max(0.0, t - sl.decode_start);
+    stats_.decode_seconds += dt;
+    sl.decode_seconds += dt;
+    if (--active_decodes_ == 0) stats_.decode_wall_seconds += std::max(0.0, t - decode_busy_since_);
+}
+
 void Engine::run(Job &job, Slot &sl) {
     GenerationRequest &req = job.req;
     const bool is_greedy = (req.sampling.temperature == 0.0);
@@ -1023,6 +1087,21 @@ void Engine::run(Job &job, Slot &sl) {
     GenerationResult res;
     int64_t generated_counted = 0;  // of res.completion_tokens, already in stats_.generated_tokens (per decode step)
     const double t_start = now_s();
+    struct TurnGuard {
+        Engine &e;
+        Slot &sl;
+        bool open = true;
+        explicit TurnGuard(Engine &e, Slot &sl, double t) : e(e), sl(sl) { e.begin_turn(sl, t); }
+        void end(double t) {
+            if (!open) return;
+            open = false;
+            e.end_decode(sl, t);
+            e.end_turn(sl, t);
+        }
+        ~TurnGuard() {
+            if (open) end(now_s());
+        }
+    } turn_guard{*this, sl, t_start};
     res.queue_ms = (t_start - job.enqueued) * 1e3;
     res.prompt_tokens = (int64_t)req.prompt.size();
     sl.be->reset_ple_wait_max();
@@ -1060,7 +1139,9 @@ void Engine::run(Job &job, Slot &sl) {
         if (req.capture_tokens) {
             res.tokens = sl.seq;
         }
-        res.total_ms = (now_s() - job.enqueued) * 1e3;
+        const double t_done = now_s();
+        res.total_ms = (t_done - job.enqueued) * 1e3;
+        turn_guard.end(t_done);
         const BackendStats b = sl.be->backend_stats();
         res.backend.ngram_rows_requested = b.ngram_rows_requested - b0.ngram_rows_requested;
         res.backend.ngram_rows_unique = b.ngram_rows_unique - b0.ngram_rows_unique;
@@ -1078,17 +1159,26 @@ void Engine::run(Job &job, Slot &sl) {
         {
             std::lock_guard<std::mutex> lock(mu_);
             (reason == "error" ? stats_.requests_error : reason == "cancelled" ? stats_.requests_cancelled : stats_.requests_ok)++;
-            stats_.generated_tokens += res.completion_tokens - generated_counted;  // the rest of the per-step count
+            const int64_t rem_gen = res.completion_tokens - generated_counted;
+            stats_.generated_tokens += rem_gen;  // the rest of the per-step count
+            sl.decode_tokens += rem_gen;
             stats_.mtp_drafted_tokens += res.mtp_drafted_tokens;
+            sl.mtp_drafted += res.mtp_drafted_tokens;
             stats_.think_nudges += res.think_nudges;
             stats_.think_end_blocked += res.think_end_blocked;
             stats_.think_closed_for_call += res.think_closed_for_call;
             stats_.mtp_accepted_tokens += res.mtp_accepted_tokens;
+            sl.mtp_accepted += res.mtp_accepted_tokens;
             stats_.mtp_rollbacks += res.mtp_rollbacks;
             for (int64_t i = 0; i < kMtpMaxDraft; ++i) stats_.mtp_reject_at[i] += res.mtp_reject_at[i];
-            stats_.decode_seconds += res.decode_ms / 1e3;
-            if (res.decode_ms > 0 && res.completion_tokens > 1)
-                stats_.last_decode_tps = (double)(res.completion_tokens - 1) / (res.decode_ms / 1e3);
+            ++stats_.completed_requests;
+            ++sl.turn_requests;
+            if (sl.last_turn_seconds > 0) sl.last_turn_tps = (double)res.completion_tokens / sl.last_turn_seconds;
+            if (res.decode_ms > 0 && res.completion_tokens > 1) {
+                const double tps = (double)(res.completion_tokens - 1) / (res.decode_ms / 1e3);
+                stats_.last_decode_tps = tps;
+                sl.last_decode_tps = tps;
+            }
         }
         log_detail(res);
         job.result_sent = true;  // the worker's guard leaves the one-delivery duty to this call
@@ -1279,6 +1369,7 @@ void Engine::run(Job &job, Slot &sl) {
             {  // per chunk, so /metrics' prefill counter moves during a long prefill (tools/strix_rate.py)
                 std::lock_guard<std::mutex> lock(mu_);
                 stats_.prefill_tokens += end - pos;
+                sl.prefill_tokens += end - pos;
             }
             pos = end;
             if (pos == cut) sl.be->save_snapshot(LmBackend::kTurnSlot);
@@ -1293,18 +1384,22 @@ void Engine::run(Job &job, Slot &sl) {
         // Decoding from here: with several slots the arbiter waits for this slot's verifies to batch them. Ended
         // when the decode loop ends - not held through the response write and the prompt cache's export, where
         // the other slots would still defer to it (shared prefill chunks) with the GPU free.
+        const double t_first = now_s();
         struct Decoding {
+            Engine &e;
+            Slot &sl;
             SeqBackend *p;
-            explicit Decoding(SeqBackend *q) : p(q) {
+            explicit Decoding(Engine &e, Slot &sl, SeqBackend *q, double t) : e(e), sl(sl), p(q) {
                 if (p) p->set_decoding(true);
+                e.begin_decode(sl, t);
             }
-            void end() {
+            void end(double t) {
                 if (p) p->set_decoding(false);
                 p = nullptr;
+                e.end_decode(sl, t);
             }
-            ~Decoding() { end(); }
-        } decoding{sl.proxy.get()};
-        const double t_first = now_s();
+            ~Decoding() { end(now_s()); }
+        } decoding{*this, sl, sl.proxy.get(), t_first};
         res.prompt_ms = (t_first - t_start) * 1e3;
         res.first_token_ms = (t_first - job.enqueued) * 1e3;
         // The rate leads the row, right-aligned in a fixed column, so the numbers a block is read for (this and
@@ -1323,7 +1418,12 @@ void Engine::run(Job &job, Slot &sl) {
             (start > 0 ? stats_.cache_hits : stats_.cache_misses)++;
             if (from_disk) ++stats_.disk_hits, stats_.disk_tokens += start, stats_.ram_hits += from_ram;
             stats_.prefill_seconds += res.prompt_ms / 1e3;
-            if (P > start) stats_.last_prefill_tps = (double)(P - start) / (res.prompt_ms / 1e3);
+            sl.prefill_seconds += res.prompt_ms / 1e3;
+            if (P > start) {
+                const double ptps = (double)(P - start) / (res.prompt_ms / 1e3);
+                stats_.last_prefill_tps = ptps;
+                sl.last_prefill_tps = ptps;
+            }
         }
 
         Sampler sampler(req.sampling, tok_.size());
@@ -1524,7 +1624,9 @@ void Engine::run(Job &job, Slot &sl) {
             // when id brought the budget's stop due: the stop follows id directly.
             if (res.completion_tokens > generated_counted) {  // /metrics' generated counter moves per step
                 std::lock_guard<std::mutex> lock(mu_);
-                stats_.generated_tokens += res.completion_tokens - generated_counted;
+                const int64_t step_gen = res.completion_tokens - generated_counted;
+                stats_.generated_tokens += step_gen;
+                sl.decode_tokens += step_gen;
                 generated_counted = res.completion_tokens;
             }
             if (sl.be->has_mtp() && !stop_due()) {
@@ -1829,13 +1931,14 @@ void Engine::run(Job &job, Slot &sl) {
                 arbiter_->report_slot_acceptance(sl.index, 1);
             }
         }
-        decoding.end();
+        const double t_dec_end = now_s();
+        decoding.end(t_dec_end);
         parser.finish(events);
         if (!events.empty()) sink.on_events(events);
         res.reasoning_tokens = parser.reasoning_tokens();
         res.dropped_partial_call = parser.dropped_partial_call();
         res.malformed_tool_calls = parser.malformed_calls();
-        res.decode_ms = (now_s() - t_first) * 1e3;
+        res.decode_ms = (t_dec_end - t_first) * 1e3;
         res.tool_calls = parser.tool_calls();
         // A streamed call that went out malformed is still a call the client received.
         if (reason == "stop" && parser.tool_calls() + parser.malformed_calls() > 0) reason = "tool_calls";
