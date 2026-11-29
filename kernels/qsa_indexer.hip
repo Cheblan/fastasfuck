@@ -569,18 +569,18 @@ __device__ inline int64_t filter_samples(int64_t n) {
 }
 
 // One workgroup of kThreads per query: the bound, a key at most the sampled key of rank r, and the count zeroed for the
-// filter. Each thread keeps the best kBoundPer of its samples in registers; the kThreads x kBoundPer survivors go to
-// LDS and the bound is the survivor of rank r - never above the true rank-r sample (the survivors are a subset of
-// the samples), so at worst a few more candidates. Radix passes over the samples serialized on LDS atomics (a row's
+// filter. Each thread keeps the best kBoundPer of its samples in registers; the rank-r survivor (never above the
+// true rank-r sample - the survivors are a subset of the samples, so at worst a few more candidates) is found by a
+// nibble radix over warp ballots (below). Radix passes over the samples themselves serialized on LDS atomics (a row's
 // keys fall in a handful of bins): 1024 threads x 3 passes 40 ms, 256 x 2 passes 35 ms at 8192 queries x 117,760
-// blocks (rocprofv3, 471k); this way 17.6 ms - nearly all the scattered sample reads (one 4 KB page a
-// 64-block segment: the same reads from contiguous memory took 5.5 ms). Contiguous segments would be cheaper
-// but RoPE gives the scores structure along the row: 1024 blocks every 16384 made the counts swing 206-2970.
+// blocks (rocprofv3, 471k). Contiguous segments would be cheaper than the sampled reads (one 4 KB page a 64-block
+// segment: the same reads from contiguous memory took 5.5 ms of a 17.6 ms kernel) but RoPE gives the scores structure
+// along the row: 1024 blocks every 16384 made the counts swing 206-2970.
 constexpr int kBoundPer = 4;
 constexpr int kBoundSurvivors = kThreads * kBoundPer;
+constexpr int kBoundWaves = kThreads / 32;
 __global__ void __launch_bounds__(kThreads) topk_filter_bound_kernel(const float *scores, int64_t ld, int64_t pos0, int k,
                                                                      uint32_t *fw) {
-    __shared__ uint32_t surv[kBoundSurvivors];
     const int64_t t = blockIdx.x, n = (pos0 + t + 1) / kQsaBlock;
     uint32_t *w = fw + t * kFwStride;
     if (threadIdx.x == 0) w[kFwCount] = 0u;
@@ -606,25 +606,46 @@ __global__ void __launch_bounds__(kThreads) topk_filter_bound_kernel(const float
                 best[b] = key, key = x;
             }
     }
+    // The rank-r key by a nibble radix over warp ballots: every warp counts its own 128 register keys' nibble bins
+    // (ballot + popc over the lanes' 4 keys - no LDS, no atomics, zero-padding keys excluded), one thread picks the
+    // bin that holds rank r, 8 nibbles give the exact rank-r key (ties included) - the same key the per-thread
+    // counting of all 1024 survivors picked (that cost ~24k instructions a wave, most of this kernel's 66.9 ms).
+    __shared__ uint16_t wcnt[kBoundWaves][16], bins[16];
+    __shared__ uint32_t s_pref;
+    __shared__ int s_r;
+    const int lane = threadIdx.x % 32, wv = threadIdx.x / 32;
+    if (threadIdx.x == 0) { s_pref = 0u; s_r = r; }
+    for (int sh = 28; sh >= 0; sh -= 4) {
+        __syncthreads();  // s_pref / s_r ready, last pass's bin reads done
+        if (s_r <= 0) break;  // rank beyond the real keys (too few survivors): bound stays 0 - everything
+        const uint32_t pref = s_pref, msk = sh == 28 ? 0u : (0xffffffffu << (sh + 4));
+        for (int b = 0; b < 16; ++b) {
+            unsigned c = 0;
 #pragma unroll
-    for (int b = 0; b < kBoundPer; ++b) surv[threadIdx.x * kBoundPer + b] = best[b];
-    if (threadIdx.x == 0) w[kFwBound] = 0u;  // stays 0 if fewer than r real survivors: everything (fallback past the cap)
-    __syncthreads();
-    // The rank-r survivor by counting (as kernels/logits_topk places its candidates): a survivor with fewer than r
-    // greater and at least r greater-or-equal is it - one barrier and broadcast LDS reads instead of a sort's 55
-    // barrier stages (17.5 ms at 8192 x 117,760, rocprofv3).
-#pragma unroll
-    for (int b = 0; b < kBoundPer; ++b) {
-        const uint32_t key = best[b];
-        if (key == 0u) continue;
-        int gt = 0, ge = 0;
-        for (int c = 0; c < kBoundSurvivors; ++c) {
-            const uint32_t o = surv[c];
-            gt += o > key ? 1 : 0;
-            ge += o >= key ? 1 : 0;
+            for (int i = 0; i < kBoundPer; ++i)
+                c += __popc(__ballot(best[i] != 0u && (best[i] & msk) == pref && ((best[i] >> sh) & 15u) == (unsigned)b));
+            if (lane == 0) wcnt[wv][b] = (uint16_t)c;
         }
-        if (gt < r && ge >= r) w[kFwBound] = key;  // every thread that finds it writes the same key
+        __syncthreads();
+        if (threadIdx.x < 16) {
+            unsigned c = 0;
+#pragma unroll
+            for (int w = 0; w < kBoundWaves; ++w) c += wcnt[w][threadIdx.x];
+            bins[threadIdx.x] = (uint16_t)c;
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {  // the bin holding rank r among the keys above the prefix (descending)
+            unsigned acc = 0;
+            bool in = false;
+            for (int b = 15; b >= 0; --b) {
+                if (s_r > (int)(acc + bins[b])) acc += bins[b];
+                else { s_pref |= (uint32_t)b << sh; in = true; break; }
+            }
+            s_r -= acc;
+            if (!in) s_r = -1;
+        }
     }
+    if (threadIdx.x == 0) w[kFwBound] = s_r > 0 ? s_pref : 0u;  // 0: everything (fallback past the cap)
 }
 
 // Grid (chunks, T): a workgroup's chunk of kTopkChunk blocks; its picks compacted in LDS, then one atomic reserves
