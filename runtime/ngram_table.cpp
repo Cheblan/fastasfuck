@@ -224,63 +224,136 @@ std::vector<int64_t> NgramTableRows::unique_rows(const int64_t *rows, int64_t n,
     return uniq;
 }
 
+namespace {
+
+void read_row_pread(const NgramTableFile &file, int64_t row_id, size_t rb, uint8_t *dst, const char *ctx) {
+    uint64_t at = kNgramTableDataOffset + (uint64_t)row_id * rb;
+    size_t left = rb;
+    uint8_t *p = dst;
+    while (left > 0) {
+        const ssize_t got = ::pread(file.fd(), p, left, (off_t)at);
+        if (got < 0 && errno == EINTR) continue;
+        STRIX_CHECK(got > 0, "NgramTableRows: ", ctx, " of row ", row_id, " from '", file.path(),
+                    "' failed: ", got < 0 ? std::strerror(errno) : "end of file");
+        p += got, left -= (size_t)got, at += (uint64_t)got;
+    }
+}
+
+}  // namespace
+
 void NgramTableRows::gather(const int64_t *rows, int64_t n, uint16_t *out) const {
+    gather_tracked(rows, n, out, nullptr);
+}
+
+void NgramTableRows::prefetch(const int64_t *rows, int64_t n) const {
+    prefetch_tracked(rows, n, nullptr);
+}
+
+void NgramTableRows::gather_tracked(const int64_t *rows, int64_t n, uint16_t *out, Stats *op_stats) const {
     STRIX_CHECK(out || n == 0, "NgramTableRows::gather: null out with n = ", n);
     const std::vector<int64_t> uniq = unique_rows(rows, n, "gather");
     const size_t D = (size_t)file_.info().row_dim;
     const size_t rb = (size_t)file_.info().row_bytes();
     if (uniq.empty()) return;
 
+    struct MissItem {
+        size_t u;
+        uint32_t row;
+        std::shared_ptr<InFlight> inf;
+    };
+    struct WaitItem {
+        size_t u;
+        std::shared_ptr<InFlight> inf;
+    };
+
     std::vector<uint8_t> raw_uniq(uniq.size() * rb);
-    std::vector<size_t> miss;
+    std::vector<MissItem> miss;
+    std::vector<WaitItem> wait_list;
+    Stats op;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        stats_.requested += (uint64_t)n;
-        stats_.unique += uniq.size();
+        op.requested = (uint64_t)n;
+        op.unique = uniq.size();
         for (size_t u = 0; u < uniq.size(); ++u) {
-            int32_t s = cap_ > 0 ? find_slot((uint32_t)uniq[u]) : -1;
-            if (s < 0) {
-                miss.push_back(u);
-            } else {
+            const uint32_t r = (uint32_t)uniq[u];
+            int32_t s = cap_ > 0 ? find_slot(r) : -1;
+            if (s >= 0) {
                 std::memcpy(raw_uniq.data() + u * rb, data_.data() + (size_t)s * rb, rb);
                 clock_ref_[(size_t)s] = 1;
+                ++op.hits;
+                continue;
+            }
+            auto it = inflight_.find(r);
+            if (it != inflight_.end()) {
+                wait_list.push_back({u, it->second});
+                ++op.inflight_deduped;
+            } else {
+                auto inf = std::make_shared<InFlight>();
+                inflight_.emplace(r, inf);
+                miss.push_back({u, r, std::move(inf)});
             }
         }
-        stats_.hits += uniq.size() - miss.size();
-        stats_.reads += miss.size();
+        op.reads = miss.size();
+        stats_.requested += op.requested;
+        stats_.unique += op.unique;
+        stats_.hits += op.hits;
+        stats_.reads += op.reads;
+        stats_.inflight_deduped += op.inflight_deduped;
     }
 
     if (!miss.empty()) {
         const size_t kReadThreads = ngram_read_threads();
-        parallel_rows(miss.size(), kReadThreads, [&](size_t m) {
-            const size_t u = miss[m];
-            uint8_t *p = raw_uniq.data() + u * rb;
-            uint64_t at = kNgramTableDataOffset + (uint64_t)uniq[u] * rb;
-            size_t left = rb;
-            while (left > 0) {
-                const ssize_t got = ::pread(file_.fd(), p, left, (off_t)at);
-                if (got < 0 && errno == EINTR) continue;
-                STRIX_CHECK(got > 0, "NgramTableRows: read of row ", uniq[u], " from '", file_.path(),
-                            "' failed: ", got < 0 ? std::strerror(errno) : "end of file");
-                p += got, left -= (size_t)got, at += (uint64_t)got;
-            }
-        });
-        if (cap_ > 0) {
+        std::exception_ptr read_err;
+        try {
+            parallel_rows(miss.size(), kReadThreads, [&](size_t m) {
+                const size_t u = miss[m].u;
+                read_row_pread(file_, uniq[u], rb, raw_uniq.data() + u * rb, "read");
+            });
+        } catch (...) {
+            read_err = std::current_exception();
+        }
+        {
             std::lock_guard<std::mutex> lock(mu_);
-            if (cap_ > 0) {
-                for (size_t m = 0; m < miss.size(); ++m) {
-                    const size_t u = miss[m];
-                    uint32_t r = (uint32_t)uniq[u];
-                    int32_t s = find_slot(r);
-                    if (s >= 0) {
-                        clock_ref_[(size_t)s] = 1;
-                    } else {
-                        int32_t ns = take_slot(r);
-                        std::memcpy(data_.data() + (size_t)ns * rb, raw_uniq.data() + u * rb, rb);
+            for (size_t m = 0; m < miss.size(); ++m) {
+                const auto &item = miss[m];
+                if (read_err) {
+                    item.inf->err = read_err;
+                } else {
+                    const uint8_t *src = raw_uniq.data() + item.u * rb;
+                    item.inf->data.assign(src, src + rb);
+                    if (cap_ > 0) {
+                        int32_t s = find_slot(item.row);
+                        if (s >= 0) {
+                            clock_ref_[(size_t)s] = 1;
+                        } else {
+                            int32_t ns = take_slot(item.row);
+                            std::memcpy(data_.data() + (size_t)ns * rb, src, rb);
+                        }
                     }
                 }
+                item.inf->done = true;
+                inflight_.erase(item.row);
             }
         }
+        inflight_cv_.notify_all();
+        if (read_err) std::rethrow_exception(read_err);
+    }
+
+    if (!wait_list.empty()) {
+        std::unique_lock<std::mutex> lock(mu_);
+        for (const WaitItem &w : wait_list) {
+            inflight_cv_.wait(lock, [&] { return w.inf->done; });
+            if (w.inf->err) std::rethrow_exception(w.inf->err);
+            std::memcpy(raw_uniq.data() + w.u * rb, w.inf->data.data(), rb);
+        }
+    }
+
+    if (op_stats) {
+        op_stats->requested += op.requested;
+        op_stats->unique += op.unique;
+        op_stats->hits += op.hits;
+        op_stats->reads += op.reads;
+        op_stats->inflight_deduped += op.inflight_deduped;
     }
 
     // Decode directly outside of lock
@@ -295,55 +368,73 @@ void NgramTableRows::gather(const int64_t *rows, int64_t n, uint16_t *out) const
     }
 }
 
-void NgramTableRows::prefetch(const int64_t *rows, int64_t n) const {
+void NgramTableRows::prefetch_tracked(const int64_t *rows, int64_t n, Stats *op_stats) const {
     const std::vector<int64_t> uniq = unique_rows(rows, n, "prefetch");
     if (cap_ == 0 || uniq.empty()) return;
     const size_t rb = (size_t)file_.info().row_bytes();
 
-    std::vector<size_t> miss;
+    struct MissItem {
+        size_t u;
+        uint32_t row;
+        std::shared_ptr<InFlight> inf;
+    };
+
+    std::vector<MissItem> miss;
+    uint64_t deduped = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         if (cap_ == 0) return;
         for (size_t u = 0; u < uniq.size(); ++u) {
-            if (find_slot((uint32_t)uniq[u]) < 0) {
-                miss.push_back(u);
+            const uint32_t r = (uint32_t)uniq[u];
+            if (find_slot(r) >= 0) continue;
+            if (inflight_.find(r) != inflight_.end()) {
+                ++deduped;
+                continue;
             }
+            auto inf = std::make_shared<InFlight>();
+            inflight_.emplace(r, inf);
+            miss.push_back({u, r, std::move(inf)});
         }
+        stats_.inflight_deduped += deduped;
     }
+    if (op_stats) op_stats->inflight_deduped += deduped;
     if (miss.empty()) return;
 
     std::vector<uint8_t> raw_miss(miss.size() * rb);
     const size_t kReadThreads = ngram_read_threads();
-    parallel_rows(miss.size(), kReadThreads, [&](size_t m) {
-        const size_t u = miss[m];
-        uint8_t *p = raw_miss.data() + m * rb;
-        uint64_t at = kNgramTableDataOffset + (uint64_t)uniq[u] * rb;
-        size_t left = rb;
-        while (left > 0) {
-            const ssize_t got = ::pread(file_.fd(), p, left, (off_t)at);
-            if (got < 0 && errno == EINTR) continue;
-            STRIX_CHECK(got > 0, "NgramTableRows: prefetch read of row ", uniq[u], " failed: ",
-                        got < 0 ? std::strerror(errno) : "end of file");
-            p += got, left -= (size_t)got, at += (uint64_t)got;
-        }
-    });
+    std::exception_ptr read_err;
+    try {
+        parallel_rows(miss.size(), kReadThreads, [&](size_t m) {
+            read_row_pread(file_, uniq[miss[m].u], rb, raw_miss.data() + m * rb, "prefetch read");
+        });
+    } catch (...) {
+        read_err = std::current_exception();
+    }
 
     size_t inserted = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (cap_ > 0) {
-            for (size_t m = 0; m < miss.size(); ++m) {
-                const size_t u = miss[m];
-                uint32_t r = (uint32_t)uniq[u];
-                if (find_slot(r) < 0) {
-                    int32_t s = take_slot(r);
-                    std::memcpy(data_.data() + (size_t)s * rb, raw_miss.data() + m * rb, rb);
+        for (size_t m = 0; m < miss.size(); ++m) {
+            const auto &item = miss[m];
+            if (read_err) {
+                item.inf->err = read_err;
+            } else {
+                const uint8_t *src = raw_miss.data() + m * rb;
+                item.inf->data.assign(src, src + rb);
+                if (cap_ > 0 && find_slot(item.row) < 0) {
+                    int32_t s = take_slot(item.row);
+                    std::memcpy(data_.data() + (size_t)s * rb, src, rb);
                     ++inserted;
                 }
             }
-            stats_.prefetched += inserted;
+            item.inf->done = true;
+            inflight_.erase(item.row);
         }
+        stats_.prefetched += inserted;
     }
+    inflight_cv_.notify_all();
+    if (op_stats) op_stats->prefetched += inserted;
+    if (read_err) std::rethrow_exception(read_err);
 }
 
 void NgramTableRows::clear_cache() const {

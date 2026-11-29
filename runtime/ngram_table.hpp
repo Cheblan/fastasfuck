@@ -11,7 +11,9 @@
 #include "formats/ngram_table.hpp"
 #include "runtime/ple_hash.hpp"
 
+#include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -48,6 +50,11 @@ public:
     int64_t row_dim() const override { return file_.info().row_dim; }
     void gather(const int64_t *rows, int64_t n, uint16_t *out) const override;
     void prefetch(const int64_t *rows, int64_t n) const override;
+    struct Stats {
+        uint64_t requested = 0, unique = 0, hits = 0, reads = 0, prefetched = 0, inflight_deduped = 0;
+    };
+    void gather_tracked(const int64_t *rows, int64_t n, uint16_t *out, Stats *op_stats) const;
+    void prefetch_tracked(const int64_t *rows, int64_t n, Stats *op_stats) const;
     int64_t cache_rows() const;
     // RAM per cache row: row_bytes (162 B for Q8Row) + slot_row_ (4 B) + clock_ref_ (1 B) + table overhead (24 B).
     uint64_t cache_bytes_per_row() const { return (uint64_t)file_.info().row_bytes() + 4 + 1 + 24; }
@@ -57,9 +64,6 @@ public:
     const NgramTableFile &file() const { return file_; }
     // Gathers: rows requested, distinct rows per gather (summed), of those served from the cache / read from the
     // file. Prefetches: rows read from the file into the cache (a later gather counts them as hits).
-    struct Stats {
-        uint64_t requested = 0, unique = 0, hits = 0, reads = 0, prefetched = 0;
-    };
     Stats stats() const;
     // For measurements: empties the row cache (its counters stay), as after a
     // server restart; and asks the kernel to drop the table file's clean pages from the page cache, as under memory
@@ -83,9 +87,17 @@ private:
         return h;
     }
 
+    struct InFlight {
+        bool done = false;
+        std::exception_ptr err;
+        std::vector<uint8_t> data;
+    };
+
     NgramTableFile file_;
     mutable int64_t cap_ = 0;  // under mu_ (resize_cache)
     mutable std::mutex mu_;
+    mutable std::condition_variable inflight_cv_;
+    mutable std::unordered_map<uint32_t, std::shared_ptr<InFlight>> inflight_;
     mutable std::vector<TableEntry> table_;
     mutable uint32_t table_mask_ = 0;
     mutable std::vector<uint32_t> slot_row_;

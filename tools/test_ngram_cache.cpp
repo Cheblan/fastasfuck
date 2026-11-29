@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <iostream>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace strix;
@@ -114,6 +115,35 @@ int main(int argc, char **argv) {
         ref.gather(rows.data(), n, out_ref.data());
         test.gather(rows.data(), n, out_test.data());
         STRIX_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(n * D * 2)) == 0, "resize_cache(2048) check failed");
+    }
+
+    std::cout << "Testing concurrent in-flight pread deduplication..." << std::endl;
+    {
+        NgramTableRows conc(path, 4096);
+        std::vector<int64_t> batch_rows(512);
+        for (size_t i = 0; i < batch_rows.size(); ++i) batch_rows[i] = (int64_t)(100000 + i * 7);
+        std::vector<uint16_t> expected((size_t)512 * D);
+        ref.gather(batch_rows.data(), 512, expected.data());
+
+        for (int round = 0; round < 5; ++round) {
+            conc.clear_cache();
+            std::vector<uint16_t> out1((size_t)512 * D), out2((size_t)512 * D);
+            std::thread t_pre([&] { conc.prefetch(batch_rows.data(), 512); });
+            std::thread t_g1([&] { conc.gather(batch_rows.data(), 512, out1.data()); });
+            std::thread t_g2([&] { conc.gather(batch_rows.data(), 512, out2.data()); });
+            t_pre.join();
+            t_g1.join();
+            t_g2.join();
+            STRIX_CHECK(std::memcmp(expected.data(), out1.data(), (size_t)512 * D * 2) == 0,
+                        "concurrent gather 1 bit mismatch");
+            STRIX_CHECK(std::memcmp(expected.data(), out2.data(), (size_t)512 * D * 2) == 0,
+                        "concurrent gather 2 bit mismatch");
+        }
+        NgramTableRows::Stats cs = conc.stats();
+        std::cout << "Concurrent dedup stats: requested=" << cs.requested << ", reads=" << cs.reads
+                  << ", hits=" << cs.hits << ", prefetched=" << cs.prefetched
+                  << ", inflight_deduped=" << cs.inflight_deduped << std::endl;
+        STRIX_CHECK(cs.inflight_deduped > 0, "Expected inflight_deduped > 0 under concurrent access");
     }
 
     std::cout << "==========================================================" << std::endl;
