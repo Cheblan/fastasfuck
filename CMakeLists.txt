@@ -290,6 +290,7 @@ target_link_libraries(breakdown_split PRIVATE strix_kernels strix_formats strix_
 add_executable(bench_threshold_gemv_vs_wmma tools/bench_threshold_gemv_vs_wmma.cpp)
 add_executable(bench_qsa_topk tools/bench_qsa_topk.cpp)
 add_executable(verify_topk tools/verify_topk.cpp)
+target_link_libraries(verify_topk PRIVATE strix_kernels strix_formats strix_runtime)
 add_executable(test_ngram_cache tools/test_ngram_cache.cpp)
 target_link_libraries(test_ngram_cache PRIVATE strix_model strix_formats strix_runtime)
 target_link_libraries(bench_threshold_gemv_vs_wmma PRIVATE strix_kernels strix_formats strix_runtime)
