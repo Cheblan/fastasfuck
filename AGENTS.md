@@ -203,3 +203,11 @@ Design an end-to-end scheduling and memory management solution:
 3. Define the prefix caching radix tree eviction policy under severe DRAM margin pressure (< 5 GiB free).
 4. Provide concrete pseudo-code for the central GpuArbiter event loop that guarantees Deficit Round Robin fairness between prefill and decode passes.
 ```
+
+## 6. Server Testing Rules (aislop)
+- NEVER stop/start `fastasfuck_server`, touch `tmux`, run `kill`/`pkill`, or overwrite `~/fastasfuck_server.prod` directly — your own LLM backend runs on port 5300.
+- To test any rebuilt server binary, ALWAYS use the single atomic wrapper:
+  `ssh aislop '~/bin/faf-run-exp <binary> <conf> "<test_command>" [timeout_s]'`
+- The wrapper handles stopping prod, health checks, log capture (`/tmp/faf_exp.log`), and restoring prod before returning.
+- Prod runs as the user-scope systemd unit `faf-prod.service` (`systemctl --user`, not system-scope); it is the only thing allowed to own port 5300.
+- Standalone microbenches (`bench_*`, `verify_*`) run directly without stopping prod.
