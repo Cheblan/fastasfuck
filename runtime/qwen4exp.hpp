@@ -592,6 +592,14 @@ struct Qwen4ExpSeqState {
     // The MTP head's state exists with mtp (Qwen4ExpSession::forward's MTP catch-up and the draft check this).
     bool mtp = false;
 
+    struct PleCounters {
+        std::atomic<int64_t> gathers{0}, gather_ns{0}, waits{0}, wait_ns{0}, wait_max_ns{0};
+        std::atomic<int64_t> prefetches{0}, prefetch_ns{0}, prefetch_skipped{0}, prefetch_failed{0};
+        std::atomic<int64_t> rows_requested{0}, rows_unique{0}, rows_cached{0}, rows_read{0}, rows_prefetched{0},
+            rows_deduped{0};
+    };
+    PleCounters ple_counters;
+
     friend class Qwen4ExpSession;
 };
 
@@ -882,8 +890,12 @@ public:
     struct PleStats {
         int64_t gathers = 0, waits = 0, prefetches = 0, prefetch_skipped = 0, prefetch_failed = 0;
         double gather_seconds = 0, wait_seconds = 0, wait_max_seconds = 0, prefetch_seconds = 0;
+        int64_t rows_requested = 0, rows_unique = 0, rows_cached = 0, rows_read = 0, rows_prefetched = 0,
+                rows_deduped = 0;
     };
     PleStats ple_stats() const;
+    PleStats ple_stats(int seq) const;
+    void reset_ple_wait_max(int seq);
     // Vision tower: forwards run (one per image; run_tower_and_scatter), patches and merged tokens fed through
     // them, seconds spent (upload + tower + scatter, the span the journal line times), the longest single run.
     // Safe to read from another thread.
@@ -1189,7 +1201,8 @@ private:
     // prefetches behind it. Declared after the counters it writes.
     PleWorker ple_prefetcher_;
     enum class PleRun { Worker, Async };
-    std::future<void> start_ple_gather(std::vector<int64_t> rows, int64_t T, PinnedHostBuffer &dst, PleRun run);
+    std::future<void> start_ple_gather(std::vector<int64_t> rows, int64_t T, PinnedHostBuffer &dst, PleRun run,
+                                         std::vector<std::pair<int, int64_t>> seq_tokens = {});
     void drop_ple_pending();  // waits for a pending gather (its failure ignored) and forgets it
     // The seq of the first state with a pending verify (-1: none) - the gate every forward / draft checks:
     // the pending verify's replay state lives in the shared workspaces.

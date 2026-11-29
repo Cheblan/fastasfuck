@@ -97,6 +97,8 @@ public:
     void keep_verify() override { session_->keep_verify(); }
     void drop_verify() override { session_->drop_verify(); }
     BackendStats backend_stats() const override;
+    BackendStats backend_stats(int seq) const override;
+    void reset_ple_wait_max(int seq) override { session_->reset_ple_wait_max(seq); }
     void prefetch_ple(const std::vector<int32_t> &ids, int64_t first) override { session_->prefetch_ple(ids, first); }
     void keep_verify_prefix(const std::vector<int32_t> &ids, int64_t rows) override {
         (void)ids;  // the session saved its own

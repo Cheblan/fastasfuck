@@ -48,7 +48,7 @@ namespace strix {
 // as cached - rows read from the file in all: ngram_rows_read + ngram_rows_prefetched), jobs, seconds, skipped.
 struct BackendStats {
     int64_t ngram_rows_requested = 0, ngram_rows_unique = 0, ngram_rows_cached = 0, ngram_rows_read = 0;
-    int64_t ngram_rows_prefetched = 0;
+    int64_t ngram_rows_prefetched = 0, ngram_rows_deduped = 0;
     int64_t ple_gathers = 0, ple_waits = 0, ple_prefetches = 0, ple_prefetch_skipped = 0;
     double ple_gather_seconds = 0, ple_wait_seconds = 0, ple_wait_max_seconds = 0, ple_prefetch_seconds = 0;
     // Vision tower (Qwen4ExpSession::vision_stats): images = tower forwards (one per image), the patch / merged-token
@@ -187,6 +187,12 @@ public:
     }
 
     virtual BackendStats backend_stats() const { return {}; }
+    virtual BackendStats backend_stats(int seq) const {
+        (void)seq;
+        return backend_stats();
+    }
+    virtual void reset_ple_wait_max() {}
+    virtual void reset_ple_wait_max(int seq) { (void)seq; }
     // A hint (Qwen4ExpSession::prefetch_ple): the next forward starts with ids (while a verify awaits its outcome:
     // ids start where the verify did); fetch the inputs of ids[first, size) it reads from slow storage now. Changes
     // nothing a forward computes; the default does nothing.

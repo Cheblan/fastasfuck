@@ -820,7 +820,7 @@ double PromptCache::budget_now_locked() const {
 uint64_t PromptCache::idle_write_reserve_locked() const {
     if (opt_.write_gib_per_hour <= 0) return 0;
     const double hourly = opt_.write_gib_per_hour * (double)(1ull << 30);
-    return (uint64_t)std::min(hourly * 0.25, (double)(4ull << 30));
+    return (uint64_t)(hourly * 0.35);
 }
 
 bool PromptCache::spend_budget_locked(uint64_t bytes, uint64_t reserve) {

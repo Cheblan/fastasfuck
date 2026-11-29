@@ -949,14 +949,16 @@ void log_detail(const GenerationResult &r) {
         // The n-gram (PLE) table's rows: from the RAM row cache, else read from the table file - on demand inside a
         // forward, or ahead of it by a prefetch. A forward that reached the PLE layer before its rows waited.
         const bool slow = b.ple_wait_seconds > 1.0;
-        const LogLevel level = slow ? LogLevel::Warning : LogLevel::Debug;
-        slog_row(level, "ple", "%s row lookups, %s distinct, %.1f%% from the RAM row cache",
-                 fmt_n(b.ngram_rows_requested).c_str(), fmt_n(b.ngram_rows_unique).c_str(),
-                 b.ngram_rows_unique > 0 ? 100.0 * (double)b.ngram_rows_cached / (double)b.ngram_rows_unique : 0.0);
-        slog_row(level, "", "%s read from the table file on demand, %s prefetched", fmt_n(b.ngram_rows_read).c_str(),
-                 fmt_n(b.ngram_rows_prefetched).c_str());
-        slog_row(level, "", "%sforwards waited for rows %s times, %s s in total", slow ? "WARNING: " : "",
-                 fmt_n(b.ple_waits).c_str(), fmt_rate(b.ple_wait_seconds, 3).c_str());
+        const LogLevel level = slow ? LogLevel::Warning : LogLevel::Info;
+        slog_row(level, "ple", "%s/%s distinct cached (%.1f%%), %s read, %s prefetched, %s deduped",
+                 fmt_n(b.ngram_rows_cached).c_str(), fmt_n(b.ngram_rows_unique).c_str(),
+                 b.ngram_rows_unique > 0 ? 100.0 * (double)b.ngram_rows_cached / (double)b.ngram_rows_unique : 0.0,
+                 fmt_n(b.ngram_rows_read).c_str(), fmt_n(b.ngram_rows_prefetched).c_str(),
+                 fmt_n(b.ngram_rows_deduped).c_str());
+        slog_row(level, "", "%sforwards waited %sx, %s s (max %s s); gather %s s, prefetch %s s (%s skipped)",
+                 slow ? "WARNING: " : "", fmt_n(b.ple_waits).c_str(), fmt_rate(b.ple_wait_seconds, 3).c_str(),
+                 fmt_rate(b.ple_wait_max_seconds, 3).c_str(), fmt_rate(b.ple_gather_seconds, 3).c_str(),
+                 fmt_rate(b.ple_prefetch_seconds, 3).c_str(), fmt_n(b.ple_prefetch_skipped).c_str());
     }
     if (r.dropped_partial_call)
         slog_row(LogLevel::Warning, "tools", "WARNING: a tool call was still open when the generation ended (%s)",
@@ -992,6 +994,7 @@ void Engine::run(Job &job, Slot &sl) {
     const double t_start = now_s();
     res.queue_ms = (t_start - job.enqueued) * 1e3;
     res.prompt_tokens = (int64_t)req.prompt.size();
+    sl.be->reset_ple_wait_max();
     const BackendStats b0 = sl.be->backend_stats();
     // The request's log block (serve/log.hpp): the rule, the id and the HTTP layer's rows now; the footer (log_footer)
     // after the saves - whichever way run() returns - then a blank line before the next block.
@@ -1033,6 +1036,7 @@ void Engine::run(Job &job, Slot &sl) {
         res.backend.ngram_rows_cached = b.ngram_rows_cached - b0.ngram_rows_cached;
         res.backend.ngram_rows_read = b.ngram_rows_read - b0.ngram_rows_read;
         res.backend.ngram_rows_prefetched = b.ngram_rows_prefetched - b0.ngram_rows_prefetched;
+        res.backend.ngram_rows_deduped = b.ngram_rows_deduped - b0.ngram_rows_deduped;
         res.backend.ple_prefetches = b.ple_prefetches - b0.ple_prefetches;
         res.backend.ple_prefetch_skipped = b.ple_prefetch_skipped - b0.ple_prefetch_skipped;
         res.backend.ple_prefetch_seconds = b.ple_prefetch_seconds - b0.ple_prefetch_seconds;

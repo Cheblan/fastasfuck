@@ -214,7 +214,8 @@ public:
     LogitRows forward_image_prefill(const std::vector<int32_t> &ids, const PrefillImage &image,
                                     const std::vector<int64_t> &pos3, int64_t n_logits, bool cands, int64_t n_valid,
                                     const LogitMasks *masks = nullptr) override;
-    BackendStats backend_stats() const override { return arb_.backend().backend_stats(); }
+    BackendStats backend_stats() const override { return arb_.backend().backend_stats(seq_); }
+    void reset_ple_wait_max() override { arb_.backend().reset_ple_wait_max(seq_); }
     void prefetch_ple(const std::vector<int32_t> &ids, int64_t first) override;
     void keep_verify() override;
     void drop_verify() override;

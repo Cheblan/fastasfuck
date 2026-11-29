@@ -66,19 +66,19 @@ const NgramTableRows *Qwen4ExpBackend::ngram_table() const {
     return dynamic_cast<const NgramTableRows *>(&model_.ngram_rows());
 }
 
-BackendStats Qwen4ExpBackend::backend_stats() const {
-    BackendStats s;
-    const Qwen4ExpSession::PleStats p = session_->ple_stats();
+static void fill_ple_stats(BackendStats &s, const Qwen4ExpSession::PleStats &p) {
     s.ple_gathers = p.gathers, s.ple_waits = p.waits;
     s.ple_gather_seconds = p.gather_seconds, s.ple_wait_seconds = p.wait_seconds;
     s.ple_wait_max_seconds = p.wait_max_seconds;
     s.ple_prefetches = p.prefetches, s.ple_prefetch_skipped = p.prefetch_skipped, s.ple_prefetch_seconds = p.prefetch_seconds;
-    if (const NgramTableRows *t = ngram_table()) {
-        const NgramTableRows::Stats n = t->stats();
-        s.ngram_rows_requested = (int64_t)n.requested, s.ngram_rows_unique = (int64_t)n.unique;
-        s.ngram_rows_cached = (int64_t)n.hits, s.ngram_rows_read = (int64_t)n.reads;
-        s.ngram_rows_prefetched = (int64_t)n.prefetched;
-    }
+    s.ngram_rows_requested = p.rows_requested, s.ngram_rows_unique = p.rows_unique;
+    s.ngram_rows_cached = p.rows_cached, s.ngram_rows_read = p.rows_read;
+    s.ngram_rows_prefetched = p.rows_prefetched, s.ngram_rows_deduped = p.rows_deduped;
+}
+
+BackendStats Qwen4ExpBackend::backend_stats() const {
+    BackendStats s;
+    fill_ple_stats(s, session_->ple_stats());
     const Qwen4ExpSession::VisionStats v = session_->vision_stats();
     s.vision_images = v.images, s.vision_patches = v.patches, s.vision_merged_tokens = v.merged_tokens;
     s.vision_tower_seconds = v.tower_seconds, s.vision_tower_max_seconds = v.tower_max_seconds;
@@ -90,6 +90,12 @@ BackendStats Qwen4ExpBackend::backend_stats() const {
     // The shared parked budget: one counter across every slot (a park takes it in order, nothing refunds it).
     s.parked_generation_used = session_->parked_generations_used();
     s.parked_generation_capacity = session_->parked_generation_capacity();
+    return s;
+}
+
+BackendStats Qwen4ExpBackend::backend_stats(int seq) const {
+    BackendStats s = backend_stats();
+    fill_ple_stats(s, session_->ple_stats(seq));
     return s;
 }
 

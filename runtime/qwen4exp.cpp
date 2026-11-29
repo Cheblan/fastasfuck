@@ -1320,7 +1320,35 @@ Qwen4ExpSession::PleStats Qwen4ExpSession::ple_stats() const {
     s.wait_max_seconds = (double)ple_wait_max_ns_.load() * 1e-9;
     s.prefetches = ple_prefetches_.load(), s.prefetch_skipped = ple_prefetch_skipped_.load();
     s.prefetch_failed = ple_prefetch_failed_.load(), s.prefetch_seconds = (double)ple_prefetch_ns_.load() * 1e-9;
+    if (m_.has_ngram_rows()) {
+        if (const auto *nt = dynamic_cast<const NgramTableRows *>(&m_.ngram_rows())) {
+            const NgramTableRows::Stats n = nt->stats();
+            s.rows_requested = (int64_t)n.requested, s.rows_unique = (int64_t)n.unique;
+            s.rows_cached = (int64_t)n.hits, s.rows_read = (int64_t)n.reads;
+            s.rows_prefetched = (int64_t)n.prefetched, s.rows_deduped = (int64_t)n.inflight_deduped;
+        }
+    }
     return s;
+}
+
+Qwen4ExpSession::PleStats Qwen4ExpSession::ple_stats(int seq) const {
+    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4ExpSession::ple_stats: seq ", seq, ", expected 0..", n_slots() - 1);
+    const auto &c = seqs_[(size_t)seq]->ple_counters;
+    PleStats s;
+    s.gathers = c.gathers.load(), s.waits = c.waits.load();
+    s.gather_seconds = (double)c.gather_ns.load() * 1e-9, s.wait_seconds = (double)c.wait_ns.load() * 1e-9;
+    s.wait_max_seconds = (double)c.wait_max_ns.load() * 1e-9;
+    s.prefetches = c.prefetches.load(), s.prefetch_skipped = c.prefetch_skipped.load();
+    s.prefetch_failed = c.prefetch_failed.load(), s.prefetch_seconds = (double)c.prefetch_ns.load() * 1e-9;
+    s.rows_requested = c.rows_requested.load(), s.rows_unique = c.rows_unique.load();
+    s.rows_cached = c.rows_cached.load(), s.rows_read = c.rows_read.load();
+    s.rows_prefetched = c.rows_prefetched.load(), s.rows_deduped = c.rows_deduped.load();
+    return s;
+}
+
+void Qwen4ExpSession::reset_ple_wait_max(int seq) {
+    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4ExpSession::reset_ple_wait_max: seq ", seq, ", expected 0..", n_slots() - 1);
+    seqs_[(size_t)seq]->ple_counters.wait_max_ns.store(0);
 }
 
 Qwen4ExpSession::VisionStats Qwen4ExpSession::vision_stats() const {
@@ -1349,48 +1377,95 @@ void Qwen4ExpSession::prefetch_ple(int seq, const std::vector<int32_t> &ids, int
     // Scale prefetch queue with active slots so 4-6 concurrent decode slots don't drop prefetches behind one cold read.
     const size_t max_queued = std::max<size_t>(32, (size_t)n_slots() * 8);
     const bool queued = ple_prefetcher_.post(
-        [this, rows = std::move(rows)] {
+        [this, seq, rows = std::move(rows)] {
             const auto t0 = std::chrono::steady_clock::now();
+            NgramTableRows::Stats op;
             try {
-                m_.ngram_rows().prefetch(rows.data(), (int64_t)rows.size());
+                const NgramRowSource &ng = m_.ngram_rows();
+                if (const auto *nt = dynamic_cast<const NgramTableRows *>(&ng)) {
+                    nt->prefetch_tracked(rows.data(), (int64_t)rows.size(), &op);
+                } else {
+                    ng.prefetch(rows.data(), (int64_t)rows.size());
+                }
             } catch (const std::exception &ex) {
                 // Not the forward's failure: the gather that needs these rows reads them and reports its own.
+                ++seqs_[(size_t)seq]->ple_counters.prefetch_failed;
                 if (ple_prefetch_failed_++ < 10)
                     slog(LogLevel::Warning, "Qwen4ExpSession::prefetch_ple: prefetch failed (the gather retries): %s",
                          ex.what());
             }
-            ++ple_prefetches_;
-            ple_prefetch_ns_ +=
+            const int64_t ns =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+            ++ple_prefetches_;
+            ple_prefetch_ns_ += ns;
+            auto &sc = seqs_[(size_t)seq]->ple_counters;
+            ++sc.prefetches;
+            sc.prefetch_ns += ns;
+            sc.rows_prefetched += (int64_t)op.prefetched;
+            sc.rows_deduped += (int64_t)op.inflight_deduped;
         },
         max_queued);
-    if (!queued) ++ple_prefetch_skipped_;
+    if (!queued) {
+        ++ple_prefetch_skipped_;
+        ++seqs_[(size_t)seq]->ple_counters.prefetch_skipped;
+    }
 }
 
 // Row ids [T, 16] -> ple_host_[buf] as the activation dtype: on the persistent worker (small forwards) or an async
 // thread (prefill chunks, lookahead). The caller guarantees nothing reads the buffer (no upload from it pending)
 // until the returned future is ready.
 std::future<void> Qwen4ExpSession::start_ple_gather(std::vector<int64_t> rows, int64_t T, PinnedHostBuffer &dst,
-                                                    PleRun run) {
+                                                    PleRun run, std::vector<std::pair<int, int64_t>> seq_tokens) {
     const int64_t pe = m_.dims().ple_e;
     STRIX_CHECK(T >= 1 && T <= max_tokens_ && (int64_t)rows.size() == T * 16, "Qwen4ExpSession: PLE gather of ", T,
                 " tokens with ", rows.size(), " row ids, expected 1..", max_tokens_, " tokens x 16");
     STRIX_CHECK(dst.size() >= (size_t)(T * pe) * es(m_.act()), "Qwen4ExpSession: PLE host buffer of ", dst.size(),
                 " bytes, needs ", (size_t)(T * pe) * es(m_.act()));
     void *dstp = dst.get();
-    auto job = [this, rows = std::move(rows), T, pe, dstp] {
+    auto job = [this, rows = std::move(rows), T, pe, dstp, seq_tokens = std::move(seq_tokens)] {
         const auto t0 = std::chrono::steady_clock::now();
         const NgramRowSource &ng = m_.ngram_rows();
+        const auto *nt = dynamic_cast<const NgramTableRows *>(&ng);
+        NgramTableRows::Stats op;
+        auto do_gather = [&](uint16_t *out) {
+            if (nt) nt->gather_tracked(rows.data(), (int64_t)rows.size(), out, &op);
+            else ng.gather(rows.data(), (int64_t)rows.size(), out);
+        };
         if (m_.act() == Act::BF16) {
-            ng.gather(rows.data(), (int64_t)rows.size(), static_cast<uint16_t *>(dstp));
+            do_gather(static_cast<uint16_t *>(dstp));
         } else {
             std::vector<uint16_t> bits((size_t)(T * pe));
-            ng.gather(rows.data(), (int64_t)rows.size(), bits.data());
+            do_gather(bits.data());
             float *f = static_cast<float *>(dstp);
             for (size_t k = 0; k < bits.size(); ++k) f[k] = bf16_bits_to_f32(bits[k]);
         }
+        const int64_t ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         ++ple_gathers_;
-        ple_gather_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        ple_gather_ns_ += ns;
+        if (!seq_tokens.empty()) {
+            auto split_stat = [&](uint64_t total, size_t idx, int64_t tr, uint64_t &rem) -> int64_t {
+                if (idx + 1 == seq_tokens.size()) return (int64_t)rem;
+                const uint64_t part = T > 0 ? (total * (uint64_t)tr) / (uint64_t)T : 0;
+                rem -= part;
+                return (int64_t)part;
+            };
+            uint64_t r_req = op.requested, r_uniq = op.unique, r_hit = op.hits, r_read = op.reads,
+                     r_dedup = op.inflight_deduped;
+            for (size_t i = 0; i < seq_tokens.size(); ++i) {
+                const int s = seq_tokens[i].first;
+                const int64_t tr = seq_tokens[i].second;
+                if (s < 0 || s >= n_slots()) continue;
+                auto &sc = seqs_[(size_t)s]->ple_counters;
+                ++sc.gathers;
+                sc.gather_ns += ns;
+                sc.rows_requested += split_stat(op.requested, i, tr, r_req);
+                sc.rows_unique += split_stat(op.unique, i, tr, r_uniq);
+                sc.rows_cached += split_stat(op.hits, i, tr, r_hit);
+                sc.rows_read += split_stat(op.reads, i, tr, r_read);
+                sc.rows_deduped += split_stat(op.inflight_deduped, i, tr, r_dedup);
+            }
+        }
     };
     if (run == PleRun::Worker) return ple_worker_.submit_alone(std::move(job));
     return std::async(std::launch::async, std::move(job));
@@ -2949,14 +3024,18 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             ple_buf = ple_pending_.active ? (1 - ple_pending_.buf) : 0;
             std::vector<int64_t> all_rows;
             all_rows.reserve((size_t)(T * 16));
+            std::vector<std::pair<int, int64_t>> seq_tokens;
+            seq_tokens.reserve(runs.size());
             for (Run &r : runs) {
                 Qwen4ExpSeqState &sq = *r.sq;
                 const std::vector<int32_t> &rids = batch[(size_t)(&r - runs.data())].ids;
                 std::vector<int64_t> tok(rids.begin(), rids.end()), rows((size_t)(r.Tr * 16));
                 ple_ngram_ids(m_.ngram_rows().hash_params(), tok.data(), r.Tr, sq.ple_hist, rows.data());
                 all_rows.insert(all_rows.end(), rows.begin(), rows.end());
+                seq_tokens.emplace_back(r.seq, r.Tr);
             }
-            ple_ready = start_ple_gather(std::move(all_rows), T, ple_host_[ple_buf], PleRun::Worker);
+            ple_ready = start_ple_gather(std::move(all_rows), T, ple_host_[ple_buf], PleRun::Worker,
+                                         std::move(seq_tokens));
         } else {
             // Single-run forward
             Run &r = runs[0];
@@ -2978,7 +3057,8 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 }
                 // Small forwards (decode, MTP verify): on the persistent worker, overlapping the embedding and layer 0.
                 ple_ready = start_ple_gather(std::move(rows), r.Tr, ple_host_[ple_buf],
-                                             r.Tr >= kWmmaMinTokens ? PleRun::Async : PleRun::Worker);
+                                             r.Tr >= kWmmaMinTokens ? PleRun::Async : PleRun::Worker,
+                                             {{r.seq, r.Tr}});
             }
         }
     }
@@ -3024,6 +3104,13 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 ++ple_waits_, ple_wait_ns_ += ns;
                 for (int64_t m = ple_wait_max_ns_.load(); ns > m && !ple_wait_max_ns_.compare_exchange_weak(m, ns);) {
                 }
+                for (Run &r : runs) {
+                    auto &sc = r.sq->ple_counters;
+                    ++sc.waits;
+                    sc.wait_ns += ns;
+                    for (int64_t m = sc.wait_max_ns.load(); ns > m && !sc.wait_max_ns.compare_exchange_weak(m, ns);) {
+                    }
+                }
                 (void)rows_at, (void)stage;
             };
             join_wait(ple_ready, T, nullptr);
@@ -3041,7 +3128,8 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 ple_pending_.seq = runs[0].seq;
                 ple_pending_.buf = 1 - ple_buf;
                 ple_pending_.done = start_ple_gather(std::move(rows), (int64_t)tok.size(),
-                                                     ple_host_[ple_pending_.buf], PleRun::Async);
+                                                     ple_host_[ple_pending_.buf], PleRun::Async,
+                                                     {{runs[0].seq, (int64_t)tok.size()}});
                 ple_pending_.ids = std::move(lookahead);
                 ple_pending_.hist = runs[0].sq->ple_hist;
                 ple_pending_.active = true;
