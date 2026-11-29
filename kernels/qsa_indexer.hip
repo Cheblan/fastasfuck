@@ -606,46 +606,44 @@ __global__ void __launch_bounds__(kThreads) topk_filter_bound_kernel(const float
                 best[b] = key, key = x;
             }
     }
-    // The rank-r key by a nibble radix over warp ballots: every warp counts its own 128 register keys' nibble bins
-    // (ballot + popc over the lanes' 4 keys - no LDS, no atomics, zero-padding keys excluded), one thread picks the
-    // bin that holds rank r, 8 nibbles give the exact rank-r key (ties included) - the same key the per-thread
-    // counting of all 1024 survivors picked (that cost ~24k instructions a wave, most of this kernel's 66.9 ms).
-    __shared__ uint16_t wcnt[kBoundWaves][16], bins[16];
-    __shared__ uint32_t s_pref;
-    __shared__ int s_r;
+    // The rank-r key by a nibble radix over warp ballots: each warp counts its own 128 register keys' nibble bins
+    // (ballot + popcll, no atomics, zero-padding keys excluded) into ping-pong LDS, and after one barrier every
+    // wave sums the 8 warps and picks the bin holding rank r itself (no thread-0 serialization) - 1 barrier a pass,
+    // 8 passes for the exact rank-r key (the low bits matter: a bound that drops them to BF16 precision is a 2^-7
+    // step, which on a real score's dense tail cluster pushes past the candidate cap into the fallback). The
+    // exact kernel re-selects over the candidates' real keys (or the whole row), so the answer never changes -
+    // only the count that reaches it. The old way: every thread counted all 4096 survivors' full keys against
+    // each other (~24k instructions a wave), then 8 passes of ballots with thread 0 serially picking the bin.
+    __shared__ uint16_t wcnt[2][kBoundWaves][16];
     const int lane = threadIdx.x % 32, wv = threadIdx.x / 32;
-    if (threadIdx.x == 0) { s_pref = 0u; s_r = r; }
-    for (int sh = 28; sh >= 0; sh -= 4) {
-        __syncthreads();  // s_pref / s_r ready, last pass's bin reads done
-        if (s_r <= 0) break;  // rank beyond the real keys (too few survivors): bound stays 0 - everything
-        const uint32_t pref = s_pref, msk = sh == 28 ? 0u : (0xffffffffu << (sh + 4));
+    uint32_t pref = 0u;
+    int rr = (int)r;
+    for (int sh = 28, cur = 0; sh >= 0; sh -= 4, cur ^= 1) {
+        const uint32_t msk = sh == 28 ? 0u : (0xffffffffu << (sh + 4));
         for (int b = 0; b < 16; ++b) {
             unsigned c = 0;
 #pragma unroll
             for (int i = 0; i < kBoundPer; ++i)
                 c += __popcll(__ballot(best[i] != 0u && (best[i] & msk) == pref && ((best[i] >> sh) & 15u) == (unsigned)b));
-            if (lane == 0) wcnt[wv][b] = (uint16_t)c;
+            if (lane == 0) wcnt[cur][wv][b] = (uint16_t)c;
         }
-        __syncthreads();
-        if (threadIdx.x < 16) {
-            unsigned c = 0;
+        __syncthreads();  // the 8 warps' bins ready; the pass writes its own half, so no barrier heads it
+        unsigned tot = 0;
+        if (lane < 16)
 #pragma unroll
-            for (int w = 0; w < kBoundWaves; ++w) c += wcnt[w][threadIdx.x];
-            bins[threadIdx.x] = (uint16_t)c;
+            for (int w = 0; w < kBoundWaves; ++w) tot += wcnt[cur][w][lane];
+        unsigned acc = 0;
+        bool in = false;
+        for (int b = 15; b >= 0; --b) {  // the bin holding rank r, descending, every wave for itself
+            const unsigned cb = __shfl(tot, b);
+            if (rr > (int)(acc + cb)) acc += cb;
+            else { pref |= (uint32_t)b << sh; in = true; break; }
         }
-        __syncthreads();
-        if (threadIdx.x == 0) {  // the bin holding rank r among the keys above the prefix (descending)
-            unsigned acc = 0;
-            bool in = false;
-            for (int b = 15; b >= 0; --b) {
-                if (s_r > (int)(acc + bins[b])) acc += bins[b];
-                else { s_pref |= (uint32_t)b << sh; in = true; break; }
-            }
-            s_r -= acc;
-            if (!in) s_r = -1;
-        }
+        rr -= acc;
+        if (!in) rr = -1;  // rank past the real keys (too few survivors): bound stays 0 - everything
+        if (rr <= 0) break;
     }
-    if (threadIdx.x == 0) w[kFwBound] = s_r > 0 ? s_pref : 0u;  // 0: everything (fallback past the cap)
+    if (threadIdx.x == 0) w[kFwBound] = rr > 0 ? pref : 0u;  // 0: everything (fallback past the cap)
 }
 
 // Grid (chunks, T): a workgroup's chunk of kTopkChunk blocks; its picks compacted in LDS, then one atomic reserves
