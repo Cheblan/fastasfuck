@@ -623,7 +623,7 @@ __global__ void __launch_bounds__(kThreads) topk_filter_bound_kernel(const float
             unsigned c = 0;
 #pragma unroll
             for (int i = 0; i < kBoundPer; ++i)
-                c += __popc(__ballot(best[i] != 0u && (best[i] & msk) == pref && ((best[i] >> sh) & 15u) == (unsigned)b));
+                c += __popcll(__ballot(best[i] != 0u && (best[i] & msk) == pref && ((best[i] >> sh) & 15u) == (unsigned)b));
             if (lane == 0) wcnt[wv][b] = (uint16_t)c;
         }
         __syncthreads();
