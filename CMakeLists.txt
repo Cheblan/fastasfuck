@@ -278,6 +278,9 @@ target_link_libraries(test_vision_batchable_edge_cases PRIVATE strix_serve_model
 add_executable(eval_ppl_kld tools/eval_ppl_kld.cpp)
 target_link_libraries(eval_ppl_kld PRIVATE strix_serve_model)
 
+add_executable(eval_href_faf tools/eval_href_faf.cpp)
+target_link_libraries(eval_href_faf PRIVATE strix_serve_model)
+
 add_executable(measure_verify_curve tools/measure_verify_curve.cpp)
 target_link_libraries(measure_verify_curve PRIVATE strix_serve_model)
 
