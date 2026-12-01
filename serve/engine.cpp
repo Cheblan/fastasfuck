@@ -399,6 +399,11 @@ EngineStats Engine::stats() const {
             ss.last_decode_tps = sp.last_decode_tps;
             ss.mtp_drafted = sp.mtp_drafted;
             ss.mtp_accepted = sp.mtp_accepted;
+            ss.ttft_seconds = sp.ttft_seconds;
+            ss.last_ttft_seconds = sp.last_ttft_seconds;
+            ss.queue_seconds = sp.queue_seconds;
+            ss.cache_load_seconds = sp.cache_load_seconds;
+            ss.verify_steps = sp.verify_steps;
             s.slot_stats.push_back(ss);
             if (sp.in_turn) s.turn_seconds += std::max(0.0, now - sp.turn_start);
             if (sp.in_turn && !sp.in_decode) s.prefill_seconds += std::max(0.0, now - sp.turn_start);
@@ -406,26 +411,17 @@ EngineStats Engine::stats() const {
         }
         if (active_turns_ > 0) s.turn_wall_seconds += std::max(0.0, now - turn_busy_since_);
         if (active_decodes_ > 0) s.decode_wall_seconds += std::max(0.0, now - decode_busy_since_);
+        if (active_prefills_ > 0) s.prefill_wall_seconds += std::max(0.0, now - prefill_busy_since_);
         s.idle_seconds = s.busy || s.queued ? 0.0 : std::max(0.0, now - idle_since_);
-        if (arbiter_) {
-            const GpuArbiter::Stats a = arbiter_->stats();
-            s.verify_batches = a.verify_batches, s.verify_batch_runs = a.verify_runs, s.verify_alone = a.verify_alone;
-            s.draft_batches = a.draft_batches, s.draft_batch_runs = a.draft_runs;
-            s.decoding_slots = arbiter_->decoding_count();
-            s.cluster_tau = (double)arbiter_->cluster_tau();
-            s.scale_verify = (double)arbiter_->scale_verify();
-            s.scale_draft = (double)arbiter_->scale_draft();
-            s.mtp_ema_round_ms = (double)arbiter_->ema_round_gpu_ms();
-            s.mtp_ema_draft_step_ms = (double)arbiter_->ema_draft_step_ms();
-            s.mtp_tau_global_ms = s.cluster_tau;
-            s.mtp_solo_verify_scale = (double)arbiter_->bucket_scale_verify(1);
+        // The 60-second window: fold the wall up to now, then sum the live bins.
+        wall_fold(now);
+        for (int64_t sec = win_sec_ - 59; sec <= win_sec_; ++sec) {
+            const WinBin &b = win_bins_[((sec % 60) + 60) % 60];
+            s.win_decode_s += b.decode_s, s.win_turn_s += b.turn_s;
+            s.win_wall_decode_s += b.wall_decode_s, s.win_wall_turn_s += b.wall_turn_s;
+            s.win_tokens += b.tokens, s.win_ttft_s += b.ttft_s, s.win_turn_dur_s += b.turn_dur_s;
+            s.win_verify_steps += b.verify_steps, s.win_reqs += b.reqs;
         }
-    }
-    s.mtp_lut_updates_total = mtp_lut_.updates_total() + mtp_lut_leviathan_.updates_total();
-    s.mtp_tuner_updates_total = draft_temp_tuner_.updates_total();
-    for (int sg = 0; sg < OnlineDraftTempTuner::kStepGroups; ++sg) {
-        s.mtp_tuner_scale[0][sg] = draft_temp_tuner_.scale_for(0.6, sg);
-        s.mtp_tuner_scale[1][sg] = draft_temp_tuner_.scale_for(1.0, sg);
     }
     return s;
 }
@@ -577,8 +573,8 @@ std::string Engine::fatal_error() const {
     return fatal_;
 }
 
-int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, bool &from_disk, bool &from_ram) {
-    from_disk = false, from_ram = false;
+int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src) {
+    src = kResumeCold;
     const int64_t P = (int64_t)prompt.size();
     int64_t lcp = 0;
     while (lcp < (int64_t)sl.seq.size() && lcp < P && sl.seq[(size_t)lcp] == prompt[(size_t)lcp]) ++lcp;
@@ -650,8 +646,7 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
             slog_row(LogLevel::Info, "", "%s MB loaded in %s ms", fmt_rate(bytes / 1e6, 0).c_str(),
                      fmt_rate((now_s() - t0) * 1e3, 0).c_str());
             sl.seq.assign(prompt.begin(), prompt.begin() + kp);
-            from_ram = ram;
-            from_disk = true;
+            src = ram ? kResumeRam : kResumeDisk;
             return kp;
         }
         // Not used: nothing holds the point's K/V any more, or the point left RAM since the lookup. Either way the
@@ -698,9 +693,8 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
                                           : std::string("a whole entry");
                 slog_row(LogLevel::Info, "", "%s, %s MB loaded in %s ms", what.c_str(), fmt_rate(bytes / 1e6, 0).c_str(),
                          fmt_rate((now_s() - t0) * 1e3, 0).c_str());
-                from_ram = ram;
                 sl.seq.assign(prompt.begin(), prompt.begin() + dn);
-                from_disk = true;
+                src = ram ? kResumeRam : kResumeDisk;
                 return dn;
             }
         }
@@ -713,6 +707,7 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
     if (how == -1 && best > 0) {
         slog_row(LogLevel::Info, "resume", "%s of %s tokens from the live session (where the last request ended)",
                  fmt_n(best).c_str(), fmt_n(P).c_str());
+        src = kResumeLive;
         return best;
     }
     if (how == -1) {  // the live session, but nothing of it matches
@@ -727,6 +722,8 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
                  how == LmBackend::kTurnSlot     ? "the previous prompt's end"
                  : how == LmBackend::kSystemSlot ? "the system prompt's end"
                                                  : "the start of the previous prompt's last user message");
+        src = how == LmBackend::kTurnSlot ? kResumeVramTurn : how == LmBackend::kSystemSlot ? kResumeVramSys
+                                                                                             : kResumeVramUser;
         return best;
     }
     sl.be->reset();
@@ -954,12 +951,11 @@ void Engine::flush_pending_turn(Slot &sl, const char *why, bool allow_park) {
     STRIX_CHECK(cache_ != nullptr, "Engine::flush_pending_turn: a held Turn without a prompt cache");
     const int64_t n = (int64_t)pt.tokens.size();
     int rows = 0;
-    bool saved = false;
     slog_row(LogLevel::Debug, "cache", "the held Turn of %s tokens (Request %lld) goes to the prompt cache: %s",
              fmt_n(n).c_str(), (long long)pt.req_id, why);
     try {
-        saved = save_state(sl, pt.tokens.data(), LmBackend::kTurnSlot, n, PromptCache::Kind::Turn,
-                           "the held turn", pt.one_shot, pt.req_id, rows, /*hold_turn=*/false, allow_park);
+        save_state(sl, pt.tokens.data(), LmBackend::kTurnSlot, n, PromptCache::Kind::Turn,
+                   "the held turn", pt.one_shot, pt.req_id, rows, /*hold_turn=*/false, allow_park);
     } catch (const std::exception &ex) {
         // The held conversation is lost to the cache (it re-prefills if it comes back); the slot must not carry
         // a half-saved state into the next conversation, so it starts clean. A failed reset propagates.
@@ -967,10 +963,6 @@ void Engine::flush_pending_turn(Slot &sl, const char *why, bool allow_park) {
                  "returns; the slot resets", ex.what());
         sl.seq.clear();
         sl.be->reset();
-    }
-    if (saved) {
-        std::lock_guard<std::mutex> lock(mu_);
-        ++stats_.ram_saves;
     }
 }
 
@@ -1040,41 +1032,112 @@ void log_footer(const GenerationResult &r) {
 
 }  // namespace
 
+namespace {
+// Bins a sample into a histogram: the first bucket whose edge reaches it; the last bucket is the +Inf overflow.
+void hist_add(int64_t *h, double v) {
+    int i = 0;
+    while (i < (int)(sizeof kHistEdges / sizeof *kHistEdges) && v > kHistEdges[i]) ++i;
+    ++h[i];
+}
+}  // namespace
+
+// The 60-second ring. A bin holds one second; win_sec_ is the second of the last rotation, and a rotation clears
+// every bin the clock passed (a silent minute leaves nothing behind). All under mu_.
+void Engine::win_rotate(double t) const {
+    const int64_t sec = (int64_t)std::floor(t);
+    if (win_sec_ < 0) {  // the first touch: nothing to clear, start folding from here
+        win_sec_ = sec, wall_flush_t_ = t;
+        return;
+    }
+    for (int64_t s = std::max(win_sec_ + 1, sec - 59); s <= sec; ++s) win_bins_[((s % 60) + 60) % 60] = WinBin{};
+    if (sec > win_sec_) win_sec_ = sec;
+}
+
+// Folds [wall_flush_t_, t] into the bins' wall_* with the current active counts - so callers fold before changing
+// the counts, and the union of the slots' intervals lands in the bins exactly (ticks at >= 25 Hz keep any
+// within-tick change of state invisible at this resolution).
+void Engine::wall_fold(double t) const {
+    win_rotate(t);
+    if (t <= wall_flush_t_) return;  // a cross-thread now_s() race must never roll the flush point back
+    for (double a = std::max(wall_flush_t_, (double)(win_sec_ - 59)); a < t;) {
+        const double b = std::min(std::floor(a) + 1.0, t);
+        const int64_t sec = (int64_t)std::floor(a);
+        WinBin &bin = win_bins_[((sec % 60) + 60) % 60];
+        if (active_decodes_ > 0) bin.wall_decode_s += b - a;
+        if (active_turns_ > 0) bin.wall_turn_s += b - a;
+        a = b;
+    }
+    wall_flush_t_ = t;
+}
+
+void Engine::win_step(Slot &sl, double t, int64_t tokens, int64_t steps) {
+    wall_fold(t);
+    const double dt = std::max(0.0, t - sl.last_step_t);
+    sl.last_step_t = t;
+    WinBin &bin = win_bins_[((win_sec_ % 60) + 60) % 60];
+    bin.decode_s += dt, bin.turn_s += dt, bin.tokens += tokens, bin.verify_steps += steps;
+}
+
+void Engine::win_finish(double t, double ttft_s, double turn_dur_s, double decode_dur_s, int64_t steps,
+                        bool has_ttft) {
+    wall_fold(t);
+    WinBin &bin = win_bins_[((win_sec_ % 60) + 60) % 60];
+    bin.turn_s += std::max(0.0, turn_dur_s - decode_dur_s);  // the prefill part: decode's was ticked per step
+    bin.verify_steps += steps;
+    bin.turn_dur_s += turn_dur_s, bin.reqs += 1;
+    if (has_ttft) bin.ttft_s += ttft_s;
+}
+
 void Engine::begin_turn(Slot &sl, double t) {
     std::lock_guard<std::mutex> lock(mu_);
     if (sl.in_turn) return;
+    wall_fold(t);  // before the counts change: [flush, t] belongs to the old state
     sl.in_turn = true;
     sl.turn_start = t;
+    if (active_prefills_++ == 0) prefill_busy_since_ = t;
     if (active_turns_++ == 0) turn_busy_since_ = t;
 }
 
 void Engine::end_turn(Slot &sl, double t) {
     std::lock_guard<std::mutex> lock(mu_);
     if (!sl.in_turn) return;
+    wall_fold(t);
     sl.in_turn = false;
     const double dt = std::max(0.0, t - sl.turn_start);
     stats_.turn_seconds += dt;
-    stats_.last_turn_seconds = dt;
     sl.turn_seconds += dt;
     sl.last_turn_seconds = dt;
+    if (!sl.in_decode && --active_prefills_ == 0) stats_.prefill_wall_seconds += std::max(0.0, t - prefill_busy_since_);
     if (--active_turns_ == 0) stats_.turn_wall_seconds += std::max(0.0, t - turn_busy_since_);
 }
 
 void Engine::begin_decode(Slot &sl, double t) {
     std::lock_guard<std::mutex> lock(mu_);
     if (sl.in_decode) return;
+    wall_fold(t);
     sl.in_decode = true;
     sl.decode_start = t;
+    sl.last_step_t = t;  // the ring's first tick measures from here
+    if (sl.in_turn && --active_prefills_ == 0) stats_.prefill_wall_seconds += std::max(0.0, t - prefill_busy_since_);
     if (active_decodes_++ == 0) decode_busy_since_ = t;
 }
 
 void Engine::end_decode(Slot &sl, double t) {
     std::lock_guard<std::mutex> lock(mu_);
     if (!sl.in_decode) return;
+    wall_fold(t);
     sl.in_decode = false;
     const double dt = std::max(0.0, t - sl.decode_start);
     stats_.decode_seconds += dt;
     sl.decode_seconds += dt;
+    // The ring's decode tail: the time since the last step tick (its forwards land at finish).
+    {
+        const double sdt = std::max(0.0, t - sl.last_step_t);
+        sl.last_step_t = t;
+        WinBin &bin = win_bins_[((win_sec_ % 60) + 60) % 60];
+        bin.decode_s += sdt, bin.turn_s += sdt;
+    }
+    if (sl.in_turn && active_prefills_++ == 0) prefill_busy_since_ = t;  // the turn ends right after; momentary, never folded
     if (--active_decodes_ == 0) stats_.decode_wall_seconds += std::max(0.0, t - decode_busy_since_);
 }
 
@@ -1086,6 +1149,7 @@ void Engine::run(Job &job, Slot &sl) {
     GenerationSink &sink = *job.sink;
     GenerationResult res;
     int64_t generated_counted = 0;  // of res.completion_tokens, already in stats_.generated_tokens (per decode step)
+    int64_t forwards_counted = 0;   // of res.decode_forwards, already in stats_.mtp_verify_steps (per decode step)
     const double t_start = now_s();
     struct TurnGuard {
         Engine &e;
@@ -1126,6 +1190,8 @@ void Engine::run(Job &job, Slot &sl) {
     } block_end{res};
     bool finished = false;  // finish() ran once: the stats counted, the result delivered (or its delivery was
                             // attempted) - it is never re-counted and never re-delivered
+    double cache_load_s = 0;  // the state-restore phase (measured around resume_point); finish() books it
+    int resume_src = kResumeCold;  // where resume_point found the state (strix_agg_resume_total{source})
     const auto finish = [&](const std::string &reason) {
         if (finished) {  // the catch reached finish a second time: the first one's delivery happened (or threw in
                          // the sink - result_sent then says) - keep the first result, log the second trouble
@@ -1169,16 +1235,26 @@ void Engine::run(Job &job, Slot &sl) {
             stats_.think_closed_for_call += res.think_closed_for_call;
             stats_.mtp_accepted_tokens += res.mtp_accepted_tokens;
             sl.mtp_accepted += res.mtp_accepted_tokens;
-            stats_.mtp_rollbacks += res.mtp_rollbacks;
-            for (int64_t i = 0; i < kMtpMaxDraft; ++i) stats_.mtp_reject_at[i] += res.mtp_reject_at[i];
             ++stats_.completed_requests;
             ++sl.turn_requests;
             if (sl.last_turn_seconds > 0) sl.last_turn_tps = (double)res.completion_tokens / sl.last_turn_seconds;
-            if (res.decode_ms > 0 && res.completion_tokens > 1) {
-                const double tps = (double)(res.completion_tokens - 1) / (res.decode_ms / 1e3);
-                stats_.last_decode_tps = tps;
-                sl.last_decode_tps = tps;
+            if (res.decode_ms > 0 && res.completion_tokens > 1)
+                sl.last_decode_tps = (double)(res.completion_tokens - 1) / (res.decode_ms / 1e3);
+            // The time contract (serve/engine.hpp EngineStats): ttft is measured (first token - enqueue), the
+            // components beside it were measured at their sites; the forwards after the last step tick close the
+            // verify count; the ring gets the request's ttft and turn duration.
+            const double q_s = res.queue_ms / 1e3, ttft_s = res.first_token_ms / 1e3;
+            stats_.queue_seconds += q_s, sl.queue_seconds += q_s;
+            if (ttft_s > 0) {
+                stats_.ttft_seconds += ttft_s, sl.ttft_seconds += ttft_s, sl.last_ttft_seconds = ttft_s;
+                hist_add(stats_.ttft_hist, ttft_s), stats_.ttft_hist_sum += ttft_s, ++stats_.ttft_hist_n;
             }
+            hist_add(stats_.turn_hist, sl.last_turn_seconds), stats_.turn_hist_sum += sl.last_turn_seconds;
+            ++stats_.resume_by[resume_src];
+            const int64_t fwd = res.decode_forwards - forwards_counted;
+            forwards_counted = res.decode_forwards;
+            stats_.mtp_verify_steps += fwd, sl.verify_steps += fwd;
+            win_finish(t_done, ttft_s, sl.last_turn_seconds, res.decode_ms / 1e3, fwd, ttft_s > 0);
         }
         log_detail(res);
         job.result_sent = true;  // the worker's guard leaves the one-delivery duty to this call
@@ -1231,12 +1307,13 @@ void Engine::run(Job &job, Slot &sl) {
         }
         const std::vector<int32_t> &prompt = has_images ? req.cache_key : req.prompt;
         const int64_t P = (int64_t)prompt.size();
-        bool from_disk = false, from_ram = false;
         int64_t live_common = 0;  // before resume_point moves the live session
         while (live_common < (int64_t)sl.seq.size() && live_common < P && sl.seq[(size_t)live_common] == prompt[(size_t)live_common])
             ++live_common;
         const int64_t live_n = (int64_t)sl.seq.size();
-        int64_t start = resume_point(sl, prompt, req.id, from_disk, from_ram);
+        const double t_resume0 = now_s();
+        int64_t start = resume_point(sl, prompt, req.id, resume_src);
+        cache_load_s = now_s() - t_resume0;  // the state-restore phase (lookup + load; nothing for a live resume)
         if (has_images && start > 0) {  // a state saved mid-image (or a key collision): the image rows would
             bool mid_image = false;     // not be in it - prefill the whole prompt instead
             for (const PrefillImage &im : req.prefill_images)
@@ -1244,6 +1321,7 @@ void Engine::run(Job &job, Slot &sl) {
             if (mid_image) {
                 sl.be->reset();
                 sl.seq.clear();
+                resume_src = kResumeCold;  // the booked resume source must match what actually runs: a full prefill
                 slog_row(LogLevel::Info, "resume", "lost: a saved state ends inside an image block - all %s "
                          "tokens prefilled", fmt_n(P).c_str());
                 start = 0;
@@ -1413,16 +1491,18 @@ void Engine::run(Job &job, Slot &sl) {
         slog_row(LogLevel::Info, "prefill", "%s   %s new tokens in %s s", rate, fmt_n(P - start).c_str(),
                  fmt_rate(res.prompt_ms / 1e3, 2).c_str());
         {
+            // prompt_ms spans cache_load + prefill (vision runs inside the prefill forwards): the contract
+            // (EngineStats) splits it into cache_load + vision + prefill, all measured, summing to ttft - queue.
+            const double v_s = std::max(0.0, sl.be->backend_stats().vision_tower_seconds - b0.vision_tower_seconds);
+            const double prefill_s = std::max(0.0, res.prompt_ms / 1e3 - cache_load_s - v_s);
             std::lock_guard<std::mutex> lock(mu_);
             stats_.prompt_tokens += P, stats_.cached_tokens += start;  // prefill_tokens: per chunk above
-            (start > 0 ? stats_.cache_hits : stats_.cache_misses)++;
-            if (from_disk) ++stats_.disk_hits, stats_.disk_tokens += start, stats_.ram_hits += from_ram;
-            stats_.prefill_seconds += res.prompt_ms / 1e3;
-            sl.prefill_seconds += res.prompt_ms / 1e3;
-            if (P > start) {
-                const double ptps = (double)(P - start) / (res.prompt_ms / 1e3);
-                stats_.last_prefill_tps = ptps;
-                sl.last_prefill_tps = ptps;
+            stats_.cache_load_seconds += cache_load_s, sl.cache_load_seconds += cache_load_s;
+            stats_.vision_seconds += v_s;
+            stats_.prefill_seconds += prefill_s, sl.prefill_seconds += prefill_s;
+            if (P - start >= 1024 && prefill_s > 0) {  // the log's "-" gate: below it the rate is fixed cost
+                stats_.prefill_tokens_big += P - start, stats_.prefill_seconds_big += prefill_s;
+                sl.last_prefill_tps = (double)(P - start) / prefill_s;
             }
         }
 
@@ -1625,6 +1705,10 @@ void Engine::run(Job &job, Slot &sl) {
             if (res.completion_tokens > generated_counted) {  // /metrics' generated counter moves per step
                 std::lock_guard<std::mutex> lock(mu_);
                 const int64_t step_gen = res.completion_tokens - generated_counted;
+                const int64_t steps = res.decode_forwards - forwards_counted;  // verify forwards since the last tick
+                forwards_counted = res.decode_forwards;
+                win_step(sl, now_s(), step_gen, steps);
+                stats_.mtp_verify_steps += steps, sl.verify_steps += steps;  // counted here, not re-counted at finish
                 stats_.generated_tokens += step_gen;
                 sl.decode_tokens += step_gen;
                 generated_counted = res.completion_tokens;
@@ -1976,10 +2060,9 @@ void Engine::run(Job &job, Slot &sl) {
         // After the response: the new prefixes go to the prompt cache's RAM tier (the disk only later, if at all).
         if (cache_ && reason != "cancelled") {
             const double t0 = now_s();
-            int saved = 0, rows = 0;  // rows: the first gets the "cache" label
+            int rows = 0;  // the first cache row gets the label
             const auto save = [&](int slot, int64_t n, PromptCache::Kind kind, const char *what) {
-                if (save_state(sl, prompt.data(), slot, n, kind, what, req.one_shot, req.id, rows, /*hold_turn=*/true))
-                    ++saved;
+                save_state(sl, prompt.data(), slot, n, kind, what, req.one_shot, req.id, rows, /*hold_turn=*/true);
             };
             // Resume points first: the saves below may take the snapshots' K/V out of the slot (a park). Past the
             // system prompt only (a point there would be the System entry again), never for a one-shot request.
@@ -1998,7 +2081,7 @@ void Engine::run(Job &job, Slot &sl) {
             // machine wants back.
             drain_parked(sl);
             std::lock_guard<std::mutex> lock(mu_);
-            stats_.ram_saves += saved, stats_.export_seconds += now_s() - t0;
+            stats_.export_seconds += now_s() - t0;
         }
     } catch (const GpuFatalError &e) {
         // The GPU context is gone (upstream issue #6: an aperture violation, then hipErrorIllegalAddress on every

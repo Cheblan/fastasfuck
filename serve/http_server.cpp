@@ -1470,15 +1470,17 @@ void HttpServer::routes() {
     svr_->Get("/cache", [this](const httplib::Request &, httplib::Response &res) {
         const EngineStats s = engine_.stats();
         json::Value b = json::Value::object();
-        b.set("hits", json::Value::integer(s.cache_hits));
-        b.set("misses", json::Value::integer(s.cache_misses));
+        int64_t resume_hits = 0;  // everything but a cold prefill
+        for (int i = 0; i < kResumeCold; ++i) resume_hits += s.resume_by[i];
+        b.set("hits", json::Value::integer(resume_hits));
+        b.set("misses", json::Value::integer(s.resume_by[kResumeCold]));
         b.set("prompt_tokens_saved", json::Value::integer(s.cached_tokens));
         b.set("live_tokens", json::Value::integer(s.live_tokens));
         json::Value snaps = json::Value::array();  // per slot (-1: none)
         for (int64_t v : s.slot_snapshot_pos) snaps.push(json::Value::integer(v));
         b.set("snapshot_pos", std::move(snaps));
-        b.set("disk_hits", json::Value::integer(s.disk_hits));
-        b.set("disk_tokens_saved", json::Value::integer(s.disk_tokens));
+        b.set("ram_hits", json::Value::integer(s.resume_by[kResumeRam]));
+        b.set("disk_hits", json::Value::integer(s.resume_by[kResumeDisk]));
         if (const PromptCache *pc = engine_.prompt_cache()) {
             const PromptCacheStats d = pc->stats();
             json::Value disk = json::Value::object();
@@ -1584,89 +1586,23 @@ void HttpServer::routes() {
             std::snprintf(buf, sizeof buf, "%s%s %.17g\n", name, labels, v);
             m += buf;
         };
-        metric("strix_requests_total", "counter", "Chat completion requests by outcome.", (double)s.requests_ok, "{outcome=\"ok\"}");
-        sample("strix_requests_total", "{outcome=\"error\"}", (double)s.requests_error);
-        sample("strix_requests_total", "{outcome=\"cancelled\"}", (double)s.requests_cancelled);
-        metric("strix_prompt_tokens_total", "counter", "Prompt tokens of finished prefills.", (double)s.prompt_tokens);
-        metric("strix_prompt_tokens_cached_total", "counter", "Prompt tokens reused from the session.", (double)s.cached_tokens);
-        metric("strix_prefill_tokens_total", "counter", "Prompt tokens prefilled.", (double)s.prefill_tokens);
-        metric("strix_generated_tokens_total", "counter", "Tokens generated.", (double)s.generated_tokens);
-        metric("strix_mtp_drafted_tokens_total", "counter", "MTP candidate tokens drafted.", (double)s.mtp_drafted_tokens);
-        metric("strix_think_nudges_total", "counter", "Thinking nudges fed into a think block going in circles.",
-               (double)s.think_nudges);
-        metric("strix_think_end_blocked_total", "counter",
-               "Ends of turn the guard took out inside the think block or a tool call while they were the top token.", (double)s.think_end_blocked);
-        metric("strix_think_closed_for_call_total", "counter",
-               "Think blocks the engine closed ahead of a tool call the model began inside them.", (double)s.think_closed_for_call);
-        metric("strix_mtp_accepted_tokens_total", "counter", "MTP candidate tokens accepted.", (double)s.mtp_accepted_tokens);
-        metric("strix_mtp_rollbacks_total", "counter", "MTP speculation rollbacks on rejection.", (double)s.mtp_rollbacks);
-        metric("strix_mtp_rejections_total", "counter",
-               "MTP rollbacks by the number of drafts accepted before the rejected one.", (double)s.mtp_reject_at[0],
-               "{accepted=\"0\"}");
-        for (int64_t i = 1; i < kMtpMaxDraft; ++i) {
-            const std::string l = "{accepted=\"" + std::to_string(i) + (i == kMtpMaxDraft - 1 ? "+" : "") + "\"}";
-            sample("strix_mtp_rejections_total", l.c_str(), (double)s.mtp_reject_at[i]);
-        }
-        const BackendStats bs = engine_.backend_stats();
-        metric("strix_ngram_rows_requested_total", "counter", "PLE n-gram rows requested by forwards.",
-               (double)bs.ngram_rows_requested);
-        metric("strix_ngram_rows_unique_total", "counter", "Distinct PLE n-gram rows per gather, summed.",
-               (double)bs.ngram_rows_unique);
-        metric("strix_ngram_rows_cached_total", "counter", "Distinct rows served from the row cache.",
-               (double)bs.ngram_rows_cached);
-        metric("strix_ngram_rows_read_total", "counter", "Distinct rows read from the table file (SSD / page cache).",
-               (double)bs.ngram_rows_read);
-        metric("strix_ngram_rows_prefetched_total", "counter",
-               "Rows read from the table file into the row cache ahead of their gather (gathers count them as cached).",
-               (double)bs.ngram_rows_prefetched);
-        metric("strix_ngram_rows_deduped_total", "counter",
-               "Distinct PLE row lookups deduplicated while an identical read was already in flight.",
-               (double)bs.ngram_rows_deduped);
-        metric("strix_ple_prefetches_total", "counter", "PLE row prefetch jobs run.", (double)bs.ple_prefetches);
-        metric("strix_ple_prefetch_seconds_total", "counter", "Time spent in PLE row prefetches.", bs.ple_prefetch_seconds);
-        metric("strix_ple_prefetch_skipped_total", "counter", "PLE row prefetches skipped (queue full).",
-               (double)bs.ple_prefetch_skipped);
-        metric("strix_ple_gathers_total", "counter", "PLE row gathers.", (double)bs.ple_gathers);
-        metric("strix_ple_gather_seconds_total", "counter", "Time spent gathering PLE rows.", bs.ple_gather_seconds);
-        metric("strix_ple_wait_seconds_total", "counter", "Time forwards waited for PLE rows (the GPU idle).",
-               bs.ple_wait_seconds);
-        metric("strix_ple_wait_max_seconds", "gauge", "Longest single wait for PLE rows.", bs.ple_wait_max_seconds);
-        metric("strix_vision_images_total", "counter", "Images through the vision tower (one forward each).",
-               (double)bs.vision_images);
-        metric("strix_vision_patches_total", "counter", "Patches the tower forwards ran over.",
-               (double)bs.vision_patches);
-        metric("strix_vision_merged_tokens_total", "counter", "Merged image tokens scattered into prompts by the tower.",
-               (double)bs.vision_merged_tokens);
-        metric("strix_vision_tower_seconds_total", "counter",
-               "Time in vision tower runs (upload, tower, scatter; the journal line's span).", bs.vision_tower_seconds);
-        metric("strix_vision_tower_max_seconds", "gauge", "Longest single vision tower run.", bs.vision_tower_max_seconds);
-        metric("strix_mtp_acceptance_rate", "gauge", "MTP acceptance rate [0, 1].",
-               s.mtp_drafted_tokens > 0 ? (double)s.mtp_accepted_tokens / (double)s.mtp_drafted_tokens : 0.0);
-        metric("strix_prefill_seconds_total", "counter", "Cumulative per-slot time spent prefilling.", s.prefill_seconds);
-        metric("strix_decode_seconds_total", "counter", "Cumulative per-slot time spent generating.", s.decode_seconds);
-
-        // --- Class 1: wall (aggregate server wall-clock time, concurrency, and cluster throughput) ---
-        metric("strix_wall_decode_seconds_total", "counter",
-               "Wall-clock seconds with at least one slot generating.", s.decode_wall_seconds);
-        metric("strix_wall_turn_seconds_total", "counter",
-               "Wall-clock seconds with at least one slot executing a turn (post-cache prefill + generation).",
-               s.turn_wall_seconds);
-        metric("strix_wall_decode_tokens_per_second", "gauge",
-               "Aggregate server generation rate across concurrent slots (generated_tokens / wall_decode_seconds).",
-               s.decode_wall_seconds > 0 ? (double)s.generated_tokens / s.decode_wall_seconds : 0.0);
-        metric("strix_wall_turn_tokens_per_second", "gauge",
-               "Aggregate server turn output rate across concurrent slots (generated_tokens / wall_turn_seconds).",
-               s.turn_wall_seconds > 0 ? (double)s.generated_tokens / s.turn_wall_seconds : 0.0);
-        metric("strix_wall_turn_seconds_avg", "gauge",
-               "Aggregate wall-clock turn time per completed request (wall_turn_seconds / completed_requests).",
-               s.completed_requests > 0 ? s.turn_wall_seconds / (double)s.completed_requests : 0.0);
-        metric("strix_wall_decode_concurrency", "gauge",
-               "Average number of concurrently generating slots while decoding (decode_seconds / wall_decode_seconds).",
-               s.decode_wall_seconds > 0 ? s.decode_seconds / s.decode_wall_seconds : 0.0);
-        metric("strix_wall_turn_concurrency", "gauge",
-               "Average number of concurrently active slots during turns (sum(turn_seconds) / wall_turn_seconds).",
-               s.turn_wall_seconds > 0 ? s.turn_seconds / s.turn_wall_seconds : 0.0);
-
+        const auto ratio = [](double num, double den) { return den > 0 ? num / den : 0.0; };
+        // A Prometheus histogram: cumulative buckets, then _sum and _count.
+        const auto hist = [&](const char *name, const char *help, const int64_t *buckets, double sum, int64_t count) {
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "# HELP %s %s\n# TYPE %s histogram\n", name, help, name);
+            m += buf;
+            int64_t cum = 0;
+            for (int i = 0; i < kHistBuckets - 1; ++i) {
+                cum += buckets[i];
+                std::snprintf(buf, sizeof buf, "%s_bucket{le=\"%g\"} %lld\n", name, kHistEdges[i], (long long)cum);
+                m += buf;
+            }
+            cum += buckets[kHistBuckets - 1];
+            std::snprintf(buf, sizeof buf, "%s_bucket{le=\"+Inf\"} %lld\n%s_sum %.17g\n%s_count %lld\n", name,
+                          (long long)cum, name, sum, name, (long long)count);
+            m += buf;
+        };
         std::vector<BackendStats> slot_bs;
         slot_bs.reserve(s.slot_stats.size());
         for (size_t k = 0; k < s.slot_stats.size(); ++k) slot_bs.push_back(engine_.backend().backend_stats((int)k));
@@ -1681,21 +1617,166 @@ void HttpServer::routes() {
             }
         };
 
-        // --- Class 2: turn (per-slot post-cache prefill + generation, excluding queue & post-save) ---
+        // --- wall: server throughput on the clock (union of the slots' active intervals) ---
+        metric("strix_wall_prefill_seconds_total", "counter", "Wall-clock seconds with at least one slot prefilling.",
+               s.prefill_wall_seconds);
+        metric("strix_wall_decode_seconds_total", "counter", "Wall-clock seconds with at least one slot generating.",
+               s.decode_wall_seconds);
+        metric("strix_wall_turn_seconds_total", "counter",
+               "Wall-clock seconds with at least one slot executing a turn (no queue, no post-finish export).",
+               s.turn_wall_seconds);
+        metric("strix_wall_decode_tokens_per_second", "gauge",
+               "Aggregate server generation rate across concurrent slots (generated_tokens / wall_decode_seconds).",
+               ratio(s.generated_tokens, s.decode_wall_seconds));
+        metric("strix_wall_turn_tokens_per_second", "gauge",
+               "Aggregate server turn output rate across concurrent slots (generated_tokens / wall_turn_seconds).",
+               ratio(s.generated_tokens, s.turn_wall_seconds));
+        metric("strix_wall_decode_tokens_per_second_60s", "gauge",
+               "Same over the last 60 seconds (live bins; ticks per decode step, so it reads live mid-decode).",
+               ratio(s.win_tokens, s.win_wall_decode_s));
+        metric("strix_wall_turn_tokens_per_second_60s", "gauge", "Same over the last 60 seconds.",
+               ratio(s.win_tokens, s.win_wall_turn_s));
+        metric("strix_wall_decode_concurrency", "gauge",
+               "Average number of concurrently generating slots while decoding (decode_seconds / wall_decode_seconds).",
+               ratio(s.decode_seconds, s.decode_wall_seconds));
+        metric("strix_wall_turn_concurrency", "gauge",
+               "Average number of concurrently active slots during turns (turn_seconds / wall_turn_seconds).",
+               ratio(s.turn_seconds, s.turn_wall_seconds));
+
+        // --- agg: the whole server as one view (every rate a ratio of sums: idle slots carry zero weight, so
+        // wall_tps = agg_tps * wall_concurrency holds exactly) ---
+        const BackendStats bs = engine_.backend_stats();
+        metric("strix_agg_requests_total", "counter", "Chat completion requests by outcome.", (double)s.requests_ok,
+               "{outcome=\"ok\"}");
+        sample("strix_agg_requests_total", "{outcome=\"error\"}", (double)s.requests_error);
+        sample("strix_agg_requests_total", "{outcome=\"cancelled\"}", (double)s.requests_cancelled);
+        metric("strix_agg_prompt_tokens_total", "counter", "Prompt tokens of finished prefills.", (double)s.prompt_tokens);
+        metric("strix_agg_prompt_tokens_cached_total", "counter", "Prompt tokens reused (live session or prompt cache).",
+               (double)s.cached_tokens);
+        metric("strix_agg_prefill_tokens_total", "counter", "Prompt tokens prefilled.", (double)s.prefill_tokens);
+        metric("strix_agg_prefill_seconds_total", "counter", "Cumulative prefill seconds (pure: no cache load, no vision).",
+               s.prefill_seconds);
+        metric("strix_agg_decode_tokens_total", "counter", "Tokens generated.", (double)s.generated_tokens);
+        metric("strix_agg_decode_seconds_total", "counter", "Cumulative generation seconds.", s.decode_seconds);
+        metric("strix_agg_turn_seconds_total", "counter",
+               "Cumulative turn seconds (the slot's active time: no queue, no post-finish export).", s.turn_seconds);
+        metric("strix_agg_ttft_seconds_total", "counter", "Cumulative TTFT (measured: enqueue to first token).",
+               s.ttft_seconds);
+        metric("strix_agg_queue_seconds_total", "counter", "Cumulative queue wait.", s.queue_seconds);
+        metric("strix_agg_cache_load_seconds_total", "counter", "Cumulative state-restore time (resume lookup + load).",
+               s.cache_load_seconds);
+        metric("strix_agg_vision_seconds_total", "counter", "Cumulative vision tower time (it runs inside prefill).",
+               s.vision_seconds);
+        metric("strix_agg_mtp_drafted_tokens_total", "counter", "MTP candidate tokens drafted.",
+               (double)s.mtp_drafted_tokens);
+        metric("strix_agg_mtp_accepted_tokens_total", "counter", "MTP candidate tokens accepted.",
+               (double)s.mtp_accepted_tokens);
+        metric("strix_agg_mtp_verify_steps_total", "counter",
+               "MTP verify forwards (decode_tokens / verify_steps = the real commit per round).",
+               (double)s.mtp_verify_steps);
+        metric("strix_agg_ple_rows_unique_total", "counter", "Distinct PLE n-gram rows per gather, summed.",
+               (double)bs.ngram_rows_unique);
+        metric("strix_agg_ple_rows_cached_total", "counter", "Distinct rows served from the row cache.",
+               (double)bs.ngram_rows_cached);
+        metric("strix_agg_ple_rows_read_total", "counter", "Distinct rows read from the table file (SSD / page cache).",
+               (double)bs.ngram_rows_read);
+        metric("strix_agg_ple_wait_seconds_total", "counter", "Time forwards waited for PLE rows (the GPU idle).",
+               bs.ple_wait_seconds);
+        metric("strix_agg_think_nudges_total", "counter", "Thinking nudges fed into a think block going in circles.",
+               (double)s.think_nudges);
+        metric("strix_agg_think_end_blocked_total", "counter",
+               "Ends of turn the guard took out inside the think block or a tool call while they were the top token.",
+               (double)s.think_end_blocked);
+        metric("strix_agg_think_closed_for_call_total", "counter",
+               "Think blocks the engine closed ahead of a tool call the model began inside them.",
+               (double)s.think_closed_for_call);
+        metric("strix_agg_vision_images_total", "counter", "Images through the vision tower (one forward each).",
+               (double)bs.vision_images);
+        // Lifetime means (since the server started; for live rates use rate() on the counters or the _60s below).
+        metric("strix_agg_turn_seconds_avg", "gauge", "Average turn duration across completed requests.",
+               ratio(s.turn_seconds, s.completed_requests));
+        metric("strix_agg_ttft_seconds_avg", "gauge", "Average TTFT across requests that reached a first token.",
+               ratio(s.ttft_seconds, s.ttft_hist_n));
+        metric("strix_agg_queue_seconds_avg", "gauge", "Average queue wait across completed requests.",
+               ratio(s.queue_seconds, s.completed_requests));
+        metric("strix_agg_cache_load_seconds_avg", "gauge", "Average state-restore time across completed requests.",
+               ratio(s.cache_load_seconds, s.completed_requests));
+        metric("strix_agg_turn_tokens_per_second", "gauge", "Effective turn output rate on one stream (generated / turn_seconds).",
+               ratio(s.generated_tokens, s.turn_seconds));
+        metric("strix_agg_decode_tokens_per_second", "gauge", "Average generation rate of one stream (generated / decode_seconds).",
+               ratio(s.generated_tokens, s.decode_seconds));
+        metric("strix_agg_prefill_tokens_per_second", "gauge",
+               "Average prefill rate over real prefills only (>= 1024 new tokens; micro-continuations are fixed cost).",
+               ratio(s.prefill_tokens_big, s.prefill_seconds_big));
+        metric("strix_agg_mtp_acceptance_rate", "gauge", "MTP acceptance rate [0, 1].",
+               ratio(s.mtp_accepted_tokens, s.mtp_drafted_tokens));
+        metric("strix_agg_mtp_tokens_per_step", "gauge", "Accepted tokens per verify round (decode_tokens / verify_steps).",
+               ratio(s.generated_tokens, s.mtp_verify_steps));
+        metric("strix_agg_ple_cache_hit_rate", "gauge", "PLE row cache hit rate [0, 1].",
+               ratio(bs.ngram_rows_cached, bs.ngram_rows_unique));
+        // The live 60-second window (a curl sees the last minute, not the uptime average).
+        metric("strix_agg_decode_tokens_per_second_60s", "gauge", "Generation rate of the active streams over the last 60 s.",
+               ratio(s.win_tokens, s.win_decode_s));
+        metric("strix_agg_turn_tokens_per_second_60s", "gauge", "Turn output rate over the last 60 s.",
+               ratio(s.win_tokens, s.win_turn_s));
+        metric("strix_agg_ttft_seconds_avg_60s", "gauge", "Average TTFT of requests finished in the last 60 s.",
+               ratio(s.win_ttft_s, s.win_reqs));
+        metric("strix_agg_turn_seconds_avg_60s", "gauge", "Average turn duration of requests finished in the last 60 s.",
+               ratio(s.win_turn_dur_s, s.win_reqs));
+        metric("strix_agg_mtp_tokens_per_step_60s", "gauge", "Commit per verify round over the last 60 s.",
+               ratio(s.win_tokens, s.win_verify_steps));
+        // Occupancy and context.
+        metric("strix_agg_active_slots", "gauge", "Requests running now (0..slots_total).", (double)s.busy);
+        int64_t populated = 0;
+        for (const auto &ss : s.slot_stats)
+            if (ss.live_tokens > 0) ++populated;
+        metric("strix_agg_populated_slots", "gauge", "Slots holding live state (live_tokens > 0).", (double)populated);
+        metric("strix_agg_slots_total", "gauge", "Conversations served at once (total-slots).", (double)s.slots);
+        metric("strix_agg_slot_capacity_tokens", "gauge", "Positions one slot's session holds.",
+               (double)engine_.capacity());
+        metric("strix_agg_queue_depth", "gauge", "Requests waiting.", (double)s.queued);
+        metric("strix_agg_idle_seconds", "gauge",
+               "Seconds since the last request finished; 0 while one runs or waits. Batch clients: wait for a gap here.",
+               s.idle_seconds);
+        metric("strix_agg_live_tokens_total", "gauge", "Tokens held across all slots.", (double)s.live_tokens);
+        metric("strix_agg_live_tokens_avg", "gauge", "Tokens per populated slot (0 when none).",
+               ratio(s.live_tokens, populated));
+        // Where requests' state came from (the dispatcher's hit rates; vram_user: the user-turn snapshot).
+        static const char *kResumeLabels[kResumeSources] = {"live", "vram_turn", "vram_user", "vram_sys", "ram",
+                                                            "disk", "cold"};
+        for (int i = 0; i < kResumeSources; ++i) {
+            const std::string lbl = std::string("{source=\"") + kResumeLabels[i] + "\"}";
+            if (i == 0)
+                metric("strix_agg_resume_total", "counter", "Requests by where their state came from.",
+                       (double)s.resume_by[i], lbl.c_str());
+            else
+                sample("strix_agg_resume_total", lbl.c_str(), (double)s.resume_by[i]);
+        }
+        hist("strix_agg_ttft_seconds", "TTFT per request (seconds): queue + cache load + vision + prefill.",
+             s.ttft_hist, s.ttft_hist_sum, s.ttft_hist_n);
+        hist("strix_agg_turn_seconds", "Turn duration per request (seconds): no queue, no post-finish export.",
+             s.turn_hist, s.turn_hist_sum, s.completed_requests);
+
+        // --- turn: per-slot client view of a turn (the request's own timings) ---
         emit_slots("strix_turn_seconds_total", "counter",
-                   "Per-slot cumulative turn seconds (post-cache prefill + generation).",
+                   "Per-slot cumulative turn seconds (the slot's active time: no queue, no post-finish export).",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.turn_seconds; });
-        emit_slots("strix_turn_requests_total", "counter",
-                   "Per-slot completed requests.",
+        emit_slots("strix_turn_requests_total", "counter", "Per-slot completed requests.",
                    [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.turn_requests; });
-        emit_slots("strix_turn_seconds_avg", "gauge",
-                   "Per-slot average turn duration across completed requests (seconds).",
+        emit_slots("strix_turn_seconds_avg", "gauge", "Per-slot average turn duration across completed requests.",
                    [](size_t, const EngineStats::SlotStats &ss) {
                        return ss.turn_requests > 0 ? ss.turn_seconds / (double)ss.turn_requests : 0.0;
                    });
-        emit_slots("strix_turn_last_seconds", "gauge",
-                   "Per-slot turn duration of the last completed request (seconds).",
+        emit_slots("strix_turn_last_seconds", "gauge", "Per-slot turn duration of the last completed request.",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.last_turn_seconds; });
+        emit_slots("strix_turn_ttft_seconds_total", "counter", "Per-slot cumulative TTFT (enqueue to first token).",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.ttft_seconds; });
+        emit_slots("strix_turn_last_ttft_seconds", "gauge", "Per-slot TTFT of the last completed request.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.last_ttft_seconds; });
+        emit_slots("strix_turn_queue_seconds_total", "counter", "Per-slot cumulative queue wait.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.queue_seconds; });
+        emit_slots("strix_turn_cache_load_seconds_total", "counter", "Per-slot cumulative state-restore time.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return ss.cache_load_seconds; });
         emit_slots("strix_turn_tokens_per_second", "gauge",
                    "Per-slot average end-to-end turn generation rate (decode_tokens / turn_seconds).",
                    [](size_t, const EngineStats::SlotStats &ss) {
@@ -1705,189 +1786,80 @@ void HttpServer::routes() {
                    "Per-slot effective turn generation rate of the last completed request.",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.last_turn_tps; });
 
-        // --- Class 3: raw (per-slot isolated prefill/decode phases, MTP & PLE counters) ---
-        emit_slots("strix_raw_prefill_seconds_total", "counter",
-                   "Per-slot cumulative prefill seconds.",
+        // --- raw: per-slot hardware phases ---
+        emit_slots("strix_raw_prefill_seconds_total", "counter", "Per-slot cumulative prefill seconds.",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.prefill_seconds; });
-        emit_slots("strix_raw_prefill_tokens_total", "counter",
-                   "Per-slot prefilled new tokens.",
+        emit_slots("strix_raw_prefill_tokens_total", "counter", "Per-slot prefilled new tokens.",
                    [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.prefill_tokens; });
-        emit_slots("strix_raw_prefill_tokens_per_second", "gauge",
-                   "Per-slot average prefill rate (prefill_tokens / prefill_seconds).",
+        emit_slots("strix_raw_prefill_tokens_per_second", "gauge", "Per-slot average prefill rate (prefill_tokens / prefill_seconds).",
                    [](size_t, const EngineStats::SlotStats &ss) {
                        return ss.prefill_seconds > 0 ? (double)ss.prefill_tokens / ss.prefill_seconds : 0.0;
                    });
         emit_slots("strix_raw_prefill_last_tokens_per_second", "gauge",
-                   "Per-slot prefill rate of the last request.",
+                   "Per-slot prefill rate of the last request with >= 1024 new tokens (micro-prefills keep the old value).",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.last_prefill_tps; });
-        emit_slots("strix_raw_decode_seconds_total", "counter",
-                   "Per-slot cumulative generation seconds.",
+        emit_slots("strix_raw_decode_seconds_total", "counter", "Per-slot cumulative generation seconds.",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.decode_seconds; });
-        emit_slots("strix_raw_decode_tokens_total", "counter",
-                   "Per-slot generated tokens.",
+        emit_slots("strix_raw_decode_tokens_total", "counter", "Per-slot generated tokens.",
                    [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.decode_tokens; });
-        emit_slots("strix_raw_decode_tokens_per_second", "gauge",
-                   "Per-slot average generation rate (decode_tokens / decode_seconds).",
+        emit_slots("strix_raw_decode_tokens_per_second", "gauge", "Per-slot average generation rate (decode_tokens / decode_seconds).",
                    [](size_t, const EngineStats::SlotStats &ss) {
                        return ss.decode_seconds > 0 ? (double)ss.decode_tokens / ss.decode_seconds : 0.0;
                    });
-        emit_slots("strix_raw_decode_last_tokens_per_second", "gauge",
-                   "Per-slot generation rate of the last completed request.",
+        emit_slots("strix_raw_decode_last_tokens_per_second", "gauge", "Per-slot generation rate of the last completed request.",
                    [](size_t, const EngineStats::SlotStats &ss) { return ss.last_decode_tps; });
-        emit_slots("strix_raw_live_tokens", "gauge",
-                   "Per-slot live tokens currently held in KV/state.",
+        emit_slots("strix_raw_live_tokens", "gauge", "Per-slot live tokens currently held in KV/state.",
                    [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.live_tokens; });
-        emit_slots("strix_raw_mtp_drafted_tokens_total", "counter",
-                   "Per-slot MTP candidate tokens drafted.",
+        emit_slots("strix_raw_mtp_drafted_tokens_total", "counter", "Per-slot MTP candidate tokens drafted.",
                    [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.mtp_drafted; });
-        emit_slots("strix_raw_mtp_accepted_tokens_total", "counter",
-                   "Per-slot MTP candidate tokens accepted.",
+        emit_slots("strix_raw_mtp_accepted_tokens_total", "counter", "Per-slot MTP candidate tokens accepted.",
                    [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.mtp_accepted; });
-        emit_slots("strix_raw_mtp_acceptance_rate", "gauge",
-                   "Per-slot MTP acceptance rate [0, 1].",
+        emit_slots("strix_raw_mtp_acceptance_rate", "gauge", "Per-slot MTP acceptance rate [0, 1].",
                    [](size_t, const EngineStats::SlotStats &ss) {
                        return ss.mtp_drafted > 0 ? (double)ss.mtp_accepted / (double)ss.mtp_drafted : 0.0;
                    });
-        emit_slots("strix_raw_ple_rows_unique_total", "counter",
-                   "Per-slot distinct PLE n-gram rows per gather, summed.",
+        emit_slots("strix_raw_mtp_verify_steps_total", "counter", "Per-slot MTP verify forwards.",
+                   [](size_t, const EngineStats::SlotStats &ss) { return (double)ss.verify_steps; });
+        emit_slots("strix_raw_mtp_tokens_per_step", "gauge", "Per-slot accepted tokens per verify round.",
+                   [](size_t, const EngineStats::SlotStats &ss) {
+                       return ss.verify_steps > 0 ? (double)ss.decode_tokens / (double)ss.verify_steps : 0.0;
+                   });
+        emit_slots("strix_raw_ple_rows_unique_total", "counter", "Per-slot distinct PLE n-gram rows per gather, summed.",
                    [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_unique; });
-        emit_slots("strix_raw_ple_rows_cached_total", "counter",
-                   "Per-slot distinct PLE rows served from the RAM row cache.",
+        emit_slots("strix_raw_ple_rows_cached_total", "counter", "Per-slot distinct PLE rows served from the RAM row cache.",
                    [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_cached; });
-        emit_slots("strix_raw_ple_rows_read_total", "counter",
-                   "Per-slot distinct PLE rows read on demand.",
+        emit_slots("strix_raw_ple_rows_read_total", "counter", "Per-slot distinct PLE rows read on demand.",
                    [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_read; });
-        emit_slots("strix_raw_ple_rows_prefetched_total", "counter",
-                   "Per-slot PLE rows prefetched into the RAM row cache.",
+        emit_slots("strix_raw_ple_rows_prefetched_total", "counter", "Per-slot PLE rows prefetched into the RAM row cache.",
                    [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_prefetched; });
-        emit_slots("strix_raw_ple_rows_deduped_total", "counter",
-                   "Per-slot PLE row lookups deduplicated in-flight.",
+        emit_slots("strix_raw_ple_rows_deduped_total", "counter", "Per-slot PLE row lookups deduplicated in-flight.",
                    [&](size_t k, const EngineStats::SlotStats &) { return (double)slot_bs[k].ngram_rows_deduped; });
-        emit_slots("strix_raw_ple_wait_seconds_total", "counter",
-                   "Per-slot cumulative time forwards waited for PLE rows.",
+        emit_slots("strix_raw_ple_wait_seconds_total", "counter", "Per-slot cumulative time forwards waited for PLE rows.",
                    [&](size_t k, const EngineStats::SlotStats &) { return slot_bs[k].ple_wait_seconds; });
-        emit_slots("strix_raw_ple_gather_seconds_total", "counter",
-                   "Per-slot cumulative PLE gather duration.",
+        emit_slots("strix_raw_ple_gather_seconds_total", "counter", "Per-slot cumulative PLE gather duration.",
                    [&](size_t k, const EngineStats::SlotStats &) { return slot_bs[k].ple_gather_seconds; });
-        emit_slots("strix_raw_ple_prefetch_seconds_total", "counter",
-                   "Per-slot cumulative PLE prefetch duration.",
+        emit_slots("strix_raw_ple_prefetch_seconds_total", "counter", "Per-slot cumulative PLE prefetch duration.",
                    [&](size_t k, const EngineStats::SlotStats &) { return slot_bs[k].ple_prefetch_seconds; });
-        metric("strix_cache_hits_total", "counter", "Requests that reused part of the session.", (double)s.cache_hits);
-        metric("strix_cache_misses_total", "counter", "Requests prefilled from scratch.", (double)s.cache_misses);
-        metric("strix_last_prefill_tokens_per_second", "gauge", "Prefill rate of the last request.", s.last_prefill_tps);
-        metric("strix_last_decode_tokens_per_second", "gauge", "Decode rate of the last request.", s.last_decode_tps);
-        metric("strix_queue_depth", "gauge", "Requests waiting.", (double)s.queued);
-        metric("strix_busy", "gauge", "Requests running (0..strix_slots).", (double)s.busy);
-        metric("strix_slots", "gauge", "Conversations served at once (total-slots).", (double)s.slots);
-        metric("strix_verify_batches_total", "counter", "Batched MTP verifies across slots.", (double)s.verify_batches);
-        metric("strix_verify_batch_runs_total", "counter",
-               "Slots' runs in those batched verifies (/ batches = runs per batched forward).", (double)s.verify_batch_runs);
-        metric("strix_verify_alone_total", "counter",
-               "Verifies run alone because their conversation holds image rows (a shared forward takes scalar "
-               "positions only).", (double)s.verify_alone);
-        metric("strix_draft_batches_total", "counter", "Batched MTP drafts across slots.", (double)s.draft_batches);
-        metric("strix_draft_batch_runs_total", "counter",
-               "Slots' runs in those batched drafts (/ batches = runs per batched draft).", (double)s.draft_batch_runs);
-        metric("strix_cluster_tau_ms", "gauge", "Cluster-wide cost per accepted token (Renewal-Reward tau).", s.cluster_tau);
-        metric("strix_scale_verify", "gauge", "Live EMA scale factor for verify latency.", s.scale_verify);
-        metric("strix_scale_draft", "gauge", "Live EMA scale factor for draft latency.", s.scale_draft);
-        metric("strix_mtp_ema_round_ms", "gauge", "Live solo MTP round latency EMA (actual draft + verify ms).",
-               s.mtp_ema_round_ms);
-        metric("strix_mtp_ema_draft_step_ms", "gauge", "Live solo MTP draft step latency EMA (ms).",
-               s.mtp_ema_draft_step_ms);
-        metric("strix_mtp_tau_global_ms", "gauge", "Effective MTP cost per accepted token tau_global (ms).",
-               s.mtp_tau_global_ms);
-        metric("strix_mtp_solo_verify_scale", "gauge", "Live solo verify latency scale factor vs ctx=0 calibration.",
-               s.mtp_solo_verify_scale);
-        metric("strix_mtp_lut_updates_total", "counter", "Total OnlineMtpLut updates across verified rounds.",
-               (double)s.mtp_lut_updates_total);
-        metric("strix_mtp_tuner_updates_total", "counter",
-               "Total counterfactual OnlineDraftTempTuner updates across verified steps.",
-               (double)s.mtp_tuner_updates_total);
-        const char *tuner_regimes[2] = {"mid", "high"};
-        const char *tuner_sgs[3] = {"0", "1", "2+"};
-        for (int ri = 0; ri < 2; ++ri) {
-            for (int sg = 0; sg < 3; ++sg) {
-                const std::string lbl = std::string("{regime=\"") + tuner_regimes[ri] + "\",step_group=\"" +
-                                        tuner_sgs[sg] + "\"}";
-                if (ri == 0 && sg == 0) {
-                    metric("strix_mtp_tuner_scale", "gauge",
-                           "Active Leviathan draft temperature scale factor (T_draft / T) per (regime, step_group).",
-                           (double)s.mtp_tuner_scale[ri][sg], lbl.c_str());
-                } else {
-                    sample("strix_mtp_tuner_scale", lbl.c_str(), (double)s.mtp_tuner_scale[ri][sg]);
-                }
-            }
-        }
-        metric("strix_idle_seconds", "gauge",
-               "Seconds since the last request finished; 0 while one runs or waits. Batch clients: wait for a gap here.",
-               s.idle_seconds);
-        metric("strix_live_tokens", "gauge", "Tokens held across all slots.", (double)s.live_tokens);
-        metric("strix_kv_generation_used", "gauge", "K/V generation each slot is mapped in (one spent per "
-               "conversation switch; capacity next to exhaustion, which refuses new conversations cleanly).",
-               bs.kv_generation_used.empty() ? 0.0 : (double)bs.kv_generation_used[0],
-               "{slot=\"0\"}");
-        for (size_t k = 1; k < bs.kv_generation_used.size(); ++k) {
-            const std::string l = "{slot=\"" + std::to_string(k) + "\"}";
-            sample("strix_kv_generation_used", l.c_str(), (double)bs.kv_generation_used[k]);
-        }
-        metric("strix_kv_generation_capacity", "gauge", "K/V generations the slot's reservation holds "
-               "(kv-generations; -1: the backend has no generation cursor).",
-               bs.kv_generation_capacity.empty() ? -1.0 : (double)bs.kv_generation_capacity[0],
-               "{slot=\"0\"}");
-         for (size_t k = 1; k < bs.kv_generation_capacity.size(); ++k) {
-             const std::string l = "{slot=\"" + std::to_string(k) + "\"}";
-             sample("strix_kv_generation_capacity", l.c_str(), (double)bs.kv_generation_capacity[k]);
-         }
-         metric("strix_parked_generation_used", "gauge", "Parked K/V generations taken (one shared budget across "
-                "slots, one per park; a resume or eviction never returns one - capacity next to exhaustion, which "
-                "refuses a park cleanly).", (double)bs.parked_generation_used);
-         metric("strix_parked_generation_capacity", "gauge", "Parked generations the reservation holds "
-                "(= kv-generations, the shared budget; -1: the backend has no parked budget).",
-                (double)bs.parked_generation_capacity);
-         metric("strix_kv_renewals_total", "counter", "Soft K/V resets: obsolete / 0 in flat KV.", 0.0);
-         metric("strix_kv_renew_failures_total", "counter", "Soft K/V resets that failed: obsolete / 0 in flat KV.", 0.0);
-         metric("strix_context_length", "gauge", "Positions the session holds.", (double)engine_.capacity());
-        metric("strix_prompt_cache_disk_hits_total", "counter", "Requests resumed from the prompt cache (RAM or disk).", (double)s.disk_hits);
-        metric("strix_prompt_cache_disk_tokens_total", "counter", "Prompt tokens restored from the prompt cache.", (double)s.disk_tokens);
-        metric("strix_prompt_cache_export_seconds_total", "counter", "Time copying states out for the prompt cache.", s.export_seconds);
+
+        // --- prompt cache: the compact health block (resume hits live in strix_agg_resume_total) ---
+        metric("strix_prompt_cache_hit_rate", "gauge", "Prompt tokens reused from cache or VRAM (cached / prompt tokens).",
+               ratio(s.cached_tokens, s.prompt_tokens));
+        metric("strix_prompt_cache_export_seconds_total", "counter",
+               "Post-turn state export time (after finish(), outside the turn).", s.export_seconds);
         if (const PromptCache *pc = engine_.prompt_cache()) {
             const PromptCacheStats d = pc->stats();
-            metric("strix_prompt_cache_entries", "gauge", "Entries on disk.", (double)d.disk_entries);
-            metric("strix_prompt_cache_bytes", "gauge", "Bytes on disk.", (double)d.bytes);
             metric("strix_prompt_cache_ram_entries", "gauge", "Entries in RAM.", (double)d.ram_entries);
             metric("strix_prompt_cache_ram_bytes", "gauge", "Host memory held by RAM entries.", (double)d.ram_bytes);
-            metric("strix_prompt_cache_spare_bytes", "gauge", "Host memory held by spare buffers.", (double)d.spare_bytes);
-            metric("strix_prompt_cache_ram_hits_total", "counter", "Entries resumed from RAM.", (double)d.ram_hits);
-            metric("strix_prompt_cache_ram_evicted_total", "counter", "Entries that left RAM for lack of memory.", (double)d.ram_evicted);
-            metric("strix_prompt_cache_ram_only_dropped_total", "counter",
-                   "One-shot requests' entries that left RAM (never written to disk, by design).", (double)d.ram_only_dropped);
-            metric("strix_prompt_cache_points", "gauge", "Resume points held in RAM (message boundaries, small state only).",
-                   (double)d.points);
-            metric("strix_prompt_cache_point_hits_total", "counter",
-                   "Requests resumed from a resume point (a client edited an older message).", (double)d.point_hits);
-            metric("strix_prompt_cache_room_refused_total", "counter",
-                   "Saves skipped or disk loads refused: no room in RAM above the margin.", (double)d.room_refused);
-            metric("strix_prompt_cache_room_waits_total", "counter",
-                   "Polls make_room_for spent waiting for evicted entries' writes to give their RAM back.", (double)d.room_waits);
-            metric("strix_prompt_cache_buffers_reused_total", "counter",
-                   "Exports / loads given an on-disk entry's RAM buffer instead of a fresh mapping.", (double)d.buffers_reused);
-            metric("strix_prompt_cache_prefaulted_total", "counter", "Spare buffers populated ahead of an export.", (double)d.prefaulted);
+            metric("strix_prompt_cache_ram_spare_bytes", "gauge", "Host memory held by spare buffers.", (double)d.spare_bytes);
+            metric("strix_prompt_cache_ram_evicted_total", "counter", "Entries that left RAM for lack of memory.",
+                   (double)d.ram_evicted);
+            metric("strix_prompt_cache_disk_entries", "gauge", "Entries on disk.", (double)d.disk_entries);
+            metric("strix_prompt_cache_disk_bytes", "gauge", "Bytes on disk.", (double)d.bytes);
             metric("strix_prompt_cache_writes_total", "counter", "Entries written to disk.", (double)d.writes);
-            metric("strix_prompt_cache_writes_by_rule_total", "counter", "Entries written to disk, by write rule.",
-                   (double)d.writes_evict, "{rule=\"evict\"}");
-            sample("strix_prompt_cache_writes_by_rule_total", "{rule=\"idle\"}", (double)d.writes_idle);
-            sample("strix_prompt_cache_writes_by_rule_total", "{rule=\"shutdown\"}", (double)d.writes_shutdown);
-            metric("strix_prompt_cache_bytes_written_total", "counter", "Bytes written to disk.", (double)d.bytes_written);
             metric("strix_prompt_cache_rejected_total", "counter", "Entries leaving RAM that weren't written, by reason.",
                    (double)d.rejected_space, "{reason=\"space\"}");
             sample("strix_prompt_cache_rejected_total", "{reason=\"budget\"}", (double)d.rejected_budget);
             sample("strix_prompt_cache_rejected_total", "{reason=\"queue\"}", (double)d.rejected_queue);
-            metric("strix_prompt_cache_loads_total", "counter", "Entries loaded.", (double)d.loads);
-            metric("strix_prompt_cache_load_seconds_total", "counter", "Time loading entries.", d.load_seconds);
-            metric("strix_prompt_cache_write_seconds_total", "counter", "Time writing entries.", d.write_seconds);
-            metric("strix_prompt_cache_evicted_total", "counter", "Entries evicted for room.", (double)d.evicted);
-            metric("strix_prompt_cache_invalid_total", "counter", "Entries dropped as damaged or foreign.", (double)d.invalid);
         }
         res.set_content(m, "text/plain; version=0.0.4");
     });

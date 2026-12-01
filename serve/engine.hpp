@@ -590,19 +590,33 @@ public:
     virtual bool cancelled() = 0;  // polled between chunks and tokens
 };
 
+// Where a request's state came from (strix_agg_resume_total{source}): the live session, a VRAM snapshot (turn end,
+// user-turn start, system end), the prompt cache's RAM or disk tier, or nothing at all (cold prefill).
+enum ResumeSource : uint8_t { kResumeLive = 0, kResumeVramTurn, kResumeVramUser, kResumeVramSys, kResumeRam,
+                              kResumeDisk, kResumeCold, kResumeSources };
+
+// Histogram bucket edges (seconds) for /metrics; emitted cumulative with a +Inf overflow bucket after them.
+constexpr double kHistEdges[] = {0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300};
+constexpr int kHistBuckets = (int)(sizeof kHistEdges / sizeof *kHistEdges) + 1;  // + the +Inf overflow
+
 struct EngineStats {
     int64_t requests_ok = 0, requests_error = 0, requests_cancelled = 0;
     int64_t prompt_tokens = 0, cached_tokens = 0, prefill_tokens = 0, generated_tokens = 0;
-    int64_t mtp_drafted_tokens = 0, mtp_accepted_tokens = 0, mtp_rollbacks = 0;
-    int64_t mtp_reject_at[kMtpMaxDraft] = {};
+    int64_t mtp_drafted_tokens = 0, mtp_accepted_tokens = 0, mtp_verify_steps = 0;
     int64_t think_nudges = 0;  // thinking nudges fed
     int64_t think_end_blocked = 0;  // GenerationResult::think_end_blocked, summed
     int64_t think_closed_for_call = 0;  // GenerationResult::think_closed_for_call, summed
-    int64_t cache_hits = 0, cache_misses = 0;
-    double prefill_seconds = 0, decode_seconds = 0, decode_wall_seconds = 0;
-    double turn_seconds = 0, turn_wall_seconds = 0, last_turn_seconds = 0;
+    // The time contract (all measured; the phases run back to back, so it sums exactly):
+    //   ttft = queue + cache_load + vision + prefill   (a request's first token, from its enqueue)
+    //   turn = (ttft - queue) + decode                 (the slot's active time, no queue, no post-finish export)
+    double prefill_seconds = 0, decode_seconds = 0, turn_seconds = 0;
+    double ttft_seconds = 0, queue_seconds = 0, cache_load_seconds = 0, vision_seconds = 0;
+    double decode_wall_seconds = 0, turn_wall_seconds = 0, prefill_wall_seconds = 0;  // union-of-intervals wall
     int64_t completed_requests = 0;
-    double last_prefill_tps = 0, last_decode_tps = 0;
+    // Prefill rate over real prefills only (>= 1024 new tokens): micro-continuations are fixed-cost-dominated and
+    // would drag the average to nonsense (the log's "-" gate, same rule).
+    int64_t prefill_tokens_big = 0;
+    double prefill_seconds_big = 0;
     int64_t queued = 0, busy = 0;  // busy: requests running (0..slots)
     int64_t slots = 1;             // conversations served at once (the backend's n_seqs)
     // Per slot: the request it runs (0: idle), the tokens its state holds and its snapshot's position (-1: none).
@@ -612,37 +626,30 @@ struct EngineStats {
         int64_t turn_requests = 0;
         double turn_seconds = 0, last_turn_seconds = 0, last_turn_tps = 0;
         double prefill_seconds = 0, decode_seconds = 0;
-        int64_t prefill_tokens = 0, decode_tokens = 0;
+        double ttft_seconds = 0, last_ttft_seconds = 0, queue_seconds = 0, cache_load_seconds = 0;
+        int64_t prefill_tokens = 0, decode_tokens = 0, verify_steps = 0;
         double last_prefill_tps = 0, last_decode_tps = 0;
         int64_t mtp_drafted = 0, mtp_accepted = 0;
     };
     std::vector<SlotStats> slot_stats;
-    int64_t verify_batches = 0, verify_batch_runs = 0;  // batched MTP verifies (GpuArbiter) and their runs
-    int64_t draft_batches = 0, draft_batch_runs = 0;    // batched MTP drafts (GpuArbiter) and their runs
-    int64_t verify_alone = 0;  // verifies run alone: their conversation holds image rows (GpuArbiter Stats)
-    int64_t decoding_slots = 0;  // slots in their decode loop (GpuArbiter::decoding_count; 0 with one slot)
-    double cluster_tau = 0;
-    double scale_verify = 1.0;
-    double scale_draft = 1.0;
-    double mtp_ema_round_ms = 0;
-    double mtp_ema_draft_step_ms = 0;
-    double mtp_tau_global_ms = 0;
-    double mtp_solo_verify_scale = 1.0;
-    uint64_t mtp_lut_updates_total = 0;
-    uint64_t mtp_tuner_updates_total = 0;
-    float mtp_tuner_scale[2][3] = {};  // regimes: 0=mid (T=0.6), 1=high (T=1.0); step_groups: 0, 1, 2+
+    int64_t resume_by[kResumeSources] = {};  // where each request's state came from
+    // Per-request histograms (counts per bucket, emitted cumulative; _sum and _count beside them). ttft_hist's
+    // _count = ttft_hist_n (requests that reached a first token); turn_hist's = completed_requests.
+    int64_t ttft_hist[kHistBuckets] = {}, turn_hist[kHistBuckets] = {};
+    double ttft_hist_sum = 0, turn_hist_sum = 0;
+    int64_t ttft_hist_n = 0;
+    // The last 60 seconds (a ring of one-second bins, lazily rotated): decode_s/tokens/verify_steps tick per decode
+    // step, turn_s ticks per step with its prefill part backfilled at finish, wall_* fold the union intervals at
+    // every transition - so a curl mid-decode reads live rates. ttft/turn durations and reqs land at finish.
+    double win_decode_s = 0, win_turn_s = 0, win_wall_decode_s = 0, win_wall_turn_s = 0, win_tokens = 0,
+           win_ttft_s = 0, win_turn_dur_s = 0, win_verify_steps = 0;
+    int64_t win_reqs = 0;
     // Seconds since the last request finished (or the engine started); 0 while one runs or waits. `busy` alone reads
     // 1 through a steady agent session, so a batch client sampling it saw a "stuck" flag; this lets it
     // wait for a real gap (e.g. idle_seconds >= 2).
     double idle_seconds = 0;
     int64_t live_tokens = 0;  // the sum of slot_live_tokens: every slot's state, not the last one to finish
-    // Prompts resumed from the prompt cache (either tier; ram_hits: of those, from its RAM tier) / states put in its
-    // RAM tier (the disk gets them later, if at all).
-    int64_t disk_hits = 0, disk_tokens = 0, ram_saves = 0, ram_hits = 0;
-    double export_seconds = 0;
-    // Soft K/V resets (Engine::renew_kv): done, failed, and the last one's wall time (ms; 0 = none yet).
-    int64_t kv_renewals = 0, kv_renew_failures = 0;
-    double kv_renew_last_ms = 0;
+    double export_seconds = 0;  // post-turn cache export: outside the turn (it runs after finish())
 };
 
 class GpuArbiter;  // serve/seq_backend.hpp (it builds on LmBackend above)
@@ -883,9 +890,11 @@ private:
         int64_t turn_requests = 0;    // under mu_
         double turn_seconds = 0, last_turn_seconds = 0, last_turn_tps = 0;    // under mu_
         double prefill_seconds = 0, decode_seconds = 0;                       // under mu_
-        int64_t prefill_tokens = 0, decode_tokens = 0;                        // under mu_
+        double ttft_seconds = 0, last_ttft_seconds = 0, queue_seconds = 0, cache_load_seconds = 0;  // under mu_
+        int64_t prefill_tokens = 0, decode_tokens = 0, verify_steps = 0;      // under mu_
         double last_prefill_tps = 0, last_decode_tps = 0;                     // under mu_
         int64_t mtp_drafted = 0, mtp_accepted = 0;                            // under mu_
+        double last_step_t = 0;       // steady clock at the last decode-step tick (the 60 s ring); under mu_
         PendingTurn pending;          // a held Turn (the slot's thread only; ~Engine after the join)
     };
     void worker(Slot &sl);
@@ -894,14 +903,23 @@ private:
     void end_turn(Slot &sl, double t);
     void begin_decode(Slot &sl, double t);
     void end_decode(Slot &sl, double t);
+    // The 60-second ring (all under mu_): rotate clears the bins the clock passed; wall_fold folds
+    // [wall_flush_t_, t] into the bins' wall_* with the current active counts (call before changing them);
+    // win_step ticks a decode step (its dt, tokens, verify forwards into the current bin); win_finish lands a
+    // finished request (its ttft, turn duration, the turn_s backfill for the prefill part, the forwards after
+    // the last tick).
+    void win_rotate(double t) const;   // touches only the mutable ring
+    void wall_fold(double t) const;    // touches only the mutable ring
+    void win_step(Slot &sl, double t, int64_t tokens, int64_t steps);
+    void win_finish(double t, double ttft_s, double turn_dur_s, double decode_dur_s, int64_t steps, bool has_ttft);
     // Marks the job's result sent and delivers it, logging (never propagating) a throwing sink (GenerationSink's
     // no-throw contract). The one path to on_done outside run()'s finish.
     static void deliver(Job &job, const GenerationResult &r);
     void dispatch_locked();  // queued requests to idle slots (FIFO; continued conversation, else empty, else LRU)
     // Sets the backend up to prefill from the returned position: the longest reusable prefix among the live state,
-    // the two snapshot slots and the prompt cache (restoring / importing / resetting as needed). from_disk: from the
-    // prompt cache (either tier); from_ram: from its RAM tier.
-    int64_t resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, bool &from_disk, bool &from_ram);
+    // the two snapshot slots and the prompt cache (restoring / importing / resetting as needed). src: where the
+    // state came from (ResumeSource) - the live session, a VRAM snapshot, a prompt cache tier, or nothing.
+    int64_t resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src);
     // Logs where the prompt left the state it shared the most with (the live session before resume_point, or a
     // prompt cache entry) when that cost >= kResumeLossReportTokens of prefill (serve/resume_loss.hpp).
     // Writes the finished request's tokens and MTP steps to options_.capture_dir (serve/capture.hpp); logs, never
@@ -956,7 +974,18 @@ private:
     std::string fatal_;  // the GpuFatalError's text once one was thrown; under mu_
     EngineStats stats_;
     int64_t active_turns_ = 0, active_decodes_ = 0;
-    double turn_busy_since_ = 0, decode_busy_since_ = 0;
+    int64_t active_prefills_ = 0;  // slots in a turn but not decoding (turns - decodes); under mu_
+    double turn_busy_since_ = 0, decode_busy_since_ = 0, prefill_busy_since_ = 0;
+    // The 60-second ring: bins indexed by second % 60 (WinBin matches EngineStats' win_* aggregates). Lazily
+    // rotated: a fold or a read clears the bins the clock passed since the last one. mutable: stats() const folds.
+    struct WinBin {
+        double decode_s = 0, turn_s = 0, wall_decode_s = 0, wall_turn_s = 0, tokens = 0, ttft_s = 0, turn_dur_s = 0,
+               verify_steps = 0;
+        int64_t reqs = 0;
+    };
+    mutable WinBin win_bins_[60] = {};
+    mutable int64_t win_sec_ = -1;  // the second of the last rotation; under mu_
+    mutable double wall_flush_t_ = 0;  // the wall intervals are folded up to here; under mu_
     double idle_since_ = 0;  // when the last request finished (steady clock, s); under mu_
     int64_t held_logged_ = 0;  // the request whose wait for its conversation's busy slot was logged; under mu_
 };
