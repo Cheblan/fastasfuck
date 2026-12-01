@@ -38,6 +38,7 @@ RUN mkdir -p /opt/fastasfuck/bin /opt/fastasfuck/share && \
         cp build/strix/$b /opt/fastasfuck/bin/; \
     done && \
     cp deploy/fastasfuck-server.conf /opt/fastasfuck/ && \
+    cp -r presets /opt/fastasfuck/ && \
     cp LICENSE THIRD_PARTY.md /opt/fastasfuck/share/
 
 # --- Stage 2: Runtime ---
