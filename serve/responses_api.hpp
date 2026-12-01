@@ -5,6 +5,7 @@
 #include "serve/json.hpp"
 #include "serve/response_store.hpp"
 #include "serve/tokenizer.hpp"
+#include "serve/vision_request.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -18,11 +19,16 @@ struct ResponsesInputItem {
     enum class Kind { Message, FunctionCall, FunctionCallOutput };
     Kind kind = Kind::Message;
     std::string role = "user";  // "user", "assistant", "system", "developer"
-    std::string content;
+    std::string content;        // the text parts, concatenated (a Message)
     std::string call_id;
     std::string name;
     std::string arguments;
-    std::string output;
+    std::string output;         // a FunctionCallOutput's text parts
+    // The item's images (input_image parts; a FunctionCallOutput's too), stream order. image_at[k] is the byte
+    // offset in content (a Message) or output (a FunctionCallOutput) where image k sits: the prompt builder
+    // renders the vision triplet there. The bytes are the decoded data: URL (parse_data_url, vision_request.hpp).
+    std::vector<size_t> image_at;
+    std::vector<vision::ParsedImage> images;
 };
 
 struct ResponsesRequest {
@@ -44,17 +50,26 @@ struct ResponsesRequest {
 // Compute hash of instructions and tools
 uint64_t compute_responses_config_hash(const std::optional<std::string> &instructions, const json::Value &tools);
 
-// Parses a POST /v1/responses request body
-ResponsesRequest parse_responses_request(const json::Value &body, const SamplingParams &defaults);
+// Parses a POST /v1/responses request body. With vision_enabled, input_image parts (a user message's content
+// parts, a FunctionCallOutput's output parts) decode into the item's images; without, an image part is a 400
+// (the chat path's word). file / file_id parts and remote http(s) URLs are 400s either way - never a silent drop.
+ResponsesRequest parse_responses_request(const json::Value &body, const SamplingParams &defaults,
+                                          bool vision_enabled = false);
 
 // Build tokens: either whole prompt (first turn), or spliced delta on top of previous_response_id.
 // Inherits instructions and tools from previous response if omitted in the new request.
+// Images: the request's items carry their input_image parts; the vision triplet renders where image_at says.
+// new_merged_counts (one per new image, stream order) expands the delta's single pads to their merged rows -
+// the stored turn's pads are expanded already (they sit in prev->tokens), so a continuation expands only the
+// delta, before the splice. Empty counts and no image parts: byte-identical to the text-only path.
 std::vector<int32_t> build_responses_prompt(
     ResponsesRequest &req,
     ResponseStore &store,
     const Tokenizer &tok,
     bool &is_continuation,
-    int64_t &prefix_len
+    int64_t &prefix_len,
+    int32_t image_pad_id = 0,
+    const std::vector<int64_t> &new_merged_counts = {}
 );
 
 // Event formatters

@@ -45,6 +45,52 @@ bool get_boolean(const json::Value &v, const char *name) {
     return v.as_bool(name);
 }
 
+// One content / output parts array, parsed into: text (appended to `text`), the byte offsets of the image
+// parts (`at`, into `text`), and their decoded images (`images`). Image parts are the input_image / image /
+// image_url shapes carrying a data: URL (parse_data_url refuses remote http(s) and malformed base64, naming
+// the field); file / file_id parts refuse too - an image the server cannot fetch is the client's error, never
+// a silent drop. Text parts (text / output_text / a bare text field) concatenate; a refusal part (an assistant
+// echo) renders nothing.
+void parse_content_parts(const std::vector<json::Value> &parts, const std::string &where, bool vision_enabled,
+                         bool images_allowed, std::string &text, std::vector<size_t> &at,
+                         std::vector<vision::ParsedImage> &images) {
+    for (size_t k = 0; k < parts.size(); ++k) {
+        const json::Value &p = parts[k];
+        const std::string pp = where + "[" + std::to_string(k) + "]";
+        if (!p.is_object()) bad_req(pp, "parts must be objects");
+        std::string type;
+        if (const json::Value *t = find_field(p, "type")) type = get_str(*t, "type");
+        const bool image = type == "input_image" || type == "image" || p.find("image_url") || p.find("image");
+        if (image) {
+            if (!images_allowed)
+                bad_req(pp, "image parts are only accepted in user messages and tool outputs");
+            if (!vision_enabled) bad_req(pp, "input_image parts are not supported (no vision tower)");
+            const json::Value *iu = p.find("image_url"), *im = p.find("image");
+            std::string url;
+            if (im && im->is_string()) url = im->as_string(pp + ".image");
+            else if (iu && iu->is_object() && iu->find("url") && iu->find("url")->is_string())
+                url = iu->find("url")->as_string(pp + ".image_url.url");
+            else if (iu && iu->is_string()) url = iu->as_string(pp + ".image_url");
+            else bad_req(pp, "an image part needs image_url (a data: URL string)");
+            at.push_back(text.size());
+            try {
+                images.push_back(vision::parse_data_url(url, pp));
+            } catch (const Error &e) {
+                bad_req(pp, e.what());
+            }
+            continue;
+        }
+        if (type == "file" || type == "input_file" || p.find("file_id"))
+            bad_req(pp, "file parts are not served (data: image URLs only)");
+        if (const json::Value *txt = find_field(p, "text")) {
+            text += get_str(*txt, "text");
+            continue;
+        }
+        if (type == "refusal") continue;
+        bad_req(pp, "unsupported content part type '" + (type.empty() ? "(none)" : type) + "'");
+    }
+}
+
 // Responses API supports flat tools: {"type": "function", "name": "foo", "description": "bar", "parameters": {...}}
 // Wrap into nested {"type": "function", "function": {...}} if flat, preserving backward compatibility with nested.
 json::Value normalize_tools_for_render(const json::Value &tools) {
@@ -86,7 +132,8 @@ uint64_t compute_responses_config_hash(const std::optional<std::string> &instruc
     return h;
 }
 
-ResponsesRequest parse_responses_request(const json::Value &body, const SamplingParams &defaults) {
+ResponsesRequest parse_responses_request(const json::Value &body, const SamplingParams &defaults,
+                                          bool vision_enabled) {
     if (!body.is_object()) bad_req("", "Request body must be a JSON object");
     ResponsesRequest r;
     r.sampling = defaults;
@@ -184,11 +231,9 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
                     if (c->is_string()) {
                         item.content = c->as_string("content");
                     } else if (c->is_array()) {
-                        for (const json::Value &p : c->as_array("content")) {
-                            if (p.is_object()) {
-                                if (const json::Value *txt = find_field(p, "text")) item.content += txt->as_string("text");
-                            }
-                        }
+                        const bool user_role = item.role == "user" || item.role == "developer";
+                        parse_content_parts(c->as_array("content"), "content", vision_enabled, user_role,
+                                            item.content, item.image_at, item.images);
                     }
                 }
                 r.input_items.push_back(std::move(item));
@@ -218,13 +263,10 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
                     if (out->is_string()) {
                         item.output = out->as_string("output");
                     } else if (out->is_array()) {
-                        for (const json::Value &p : out->as_array("output")) {
-                            if (p.is_object()) {
-                                if (const json::Value *txt = find_field(p, "text"); txt && txt->is_string()) {
-                                    item.output += txt->as_string("text");
-                                }
-                            }
-                        }
+                        // Tool outputs carry images too (a screenshot tool's result): input_image parts of the
+                        // output array, their offsets into item.output.
+                        parse_content_parts(out->as_array("output"), "output", vision_enabled, true, item.output,
+                                            item.image_at, item.images);
                     }
                 }
                 r.input_items.push_back(std::move(item));
@@ -245,9 +287,39 @@ std::vector<int32_t> build_responses_prompt(
     ResponseStore &store,
     const Tokenizer &tok,
     bool &is_continuation,
-    int64_t &prefix_len
+    int64_t &prefix_len,
+    int32_t image_pad_id,
+    const std::vector<int64_t> &new_merged_counts
 ) {
     std::vector<std::pair<size_t, size_t>> plain_spans;
+    // A content string as the template's parts: text runs with the image parts between them (render_chat
+    // renders each to the vision triplet; content_of detects the part by its "image" key - the bytes are
+    // parsed already, the value is not read). No images: the plain string, byte-identical to before.
+    const auto set_parts = [](json::Value &m, const std::string &src, const std::vector<size_t> &at) {
+        if (at.empty()) {
+            m.set("content", json::Value::string(src));
+            return;
+        }
+        json::Value parts = json::Value::array();
+        size_t pos = 0;
+        for (size_t k = 0; k <= at.size(); ++k) {
+            const size_t end = k < at.size() ? at[k] : src.size();
+            if (end > pos) {
+                json::Value tp = json::Value::object();
+                tp.set("type", json::Value::string("text"));
+                tp.set("text", json::Value::string(src.substr(pos, end - pos)));
+                parts.push(std::move(tp));
+            }
+            if (k < at.size()) {
+                json::Value ip = json::Value::object();
+                ip.set("type", json::Value::string("image"));
+                ip.set("image", json::Value::string(""));
+                parts.push(std::move(ip));
+            }
+            pos = end;
+        }
+        m.set("content", std::move(parts));
+    };
 
     if (req.previous_response_id.empty()) {
         // Cold session: render full prompt from scratch
@@ -266,7 +338,7 @@ std::vector<int32_t> build_responses_prompt(
                 std::string role = item.role;
                 if (role == "developer") role = "system";
                 m.set("role", json::Value::string(role));
-                m.set("content", json::Value::string(item.content));
+                set_parts(m, item.content, item.image_at);
                 msg_list.push_back(std::move(m));
             } else if (item.kind == ResponsesInputItem::Kind::FunctionCall) {
                 json::Value tc = json::Value::object();
@@ -304,7 +376,7 @@ std::vector<int32_t> build_responses_prompt(
             } else if (item.kind == ResponsesInputItem::Kind::FunctionCallOutput) {
                 json::Value m = json::Value::object();
                 m.set("role", json::Value::string("tool"));
-                m.set("content", json::Value::string(item.output));
+                set_parts(m, item.output, item.image_at);  // a tool result's screenshot renders its triplet too
                 m.set("tool_call_id", json::Value::string(item.call_id));
                 msg_list.push_back(std::move(m));
             }
@@ -315,10 +387,14 @@ std::vector<int32_t> build_responses_prompt(
         }
 
         const json::Value *tools_ptr = req.tools.is_array() && !req.tools.as_array("tools").empty() ? &req.tools : nullptr;
-        std::string rendered = render_chat(messages, tools_ptr, req.template_options, &plain_spans, false);
+        std::string rendered =
+            render_chat(messages, tools_ptr, req.template_options, &plain_spans, !new_merged_counts.empty());
         is_continuation = false;
         prefix_len = 0;
-        return tok.encode(rendered, plain_spans);
+        std::vector<int32_t> ids = tok.encode(rendered, plain_spans);
+        // A cold turn: every image of the prompt is new, so the counts cover the whole prompt.
+        if (!new_merged_counts.empty()) ids = vision::expand_image_pads(ids, image_pad_id, new_merged_counts);
+        return ids;
     }
 
     // Continuation with previous_response_id
@@ -338,10 +414,13 @@ std::vector<int32_t> build_responses_prompt(
                 "previous_response_not_found");
     }
 
-    // Splicing: previous turn tokens + delta
+    // Splicing: previous turn tokens + delta. The real-id stream (prompt_tokens: expanded pads where the
+    // session's images sit); a text session's equals its cache-key stream, and an entry stored before
+    // prompt_tokens existed falls back to it.
     std::string delta_str;
     const int32_t im_end_id = tok.id_of("<|im_end|>");
-    if (prev->tokens.empty() || prev->tokens.back() != im_end_id) {
+    const std::vector<int32_t> &base = prev->prompt_tokens.empty() ? prev->tokens : prev->prompt_tokens;
+    if (base.empty() || base.back() != im_end_id) {
         delta_str += "<|im_end|>\n";
     }
 
@@ -351,13 +430,27 @@ std::vector<int32_t> build_responses_prompt(
         if (item.kind == ResponsesInputItem::Kind::FunctionCallOutput) tool_outputs.push_back(&item);
     }
 
+    // Text runs go in as plain spans; an image part's vision triplet between them, outside the spans (server
+    // control tokens, like the template's). No images: one span over the whole text, byte-identical to before.
+    const auto append_with_pads = [&](const std::string &src, const std::vector<size_t> &at) {
+        size_t pos = 0;
+        for (size_t k = 0; k <= at.size(); ++k) {
+            const size_t end = k < at.size() ? at[k] : src.size();
+            if (end > pos) {
+                const size_t s = delta_str.size();
+                delta_str.append(src, pos, end - pos);
+                plain_spans.emplace_back(s, delta_str.size());
+            }
+            if (k < at.size()) delta_str += kVisionTriplet;
+            pos = end;
+        }
+    };
+
     if (!tool_outputs.empty()) {
         delta_str += "<|im_start|>user";
         for (const auto *item : tool_outputs) {
             delta_str += "\n<tool_response>\n";
-            const size_t s = delta_str.size();
-            delta_str += item->output;
-            plain_spans.emplace_back(s, delta_str.size());
+            append_with_pads(item->output, item->image_at);
             delta_str += "\n</tool_response>";
         }
         delta_str += "<|im_end|>\n";
@@ -369,9 +462,7 @@ std::vector<int32_t> build_responses_prompt(
             std::string role = item.role;
             if (role == "developer") role = "system";
             delta_str += "<|im_start|>" + role + "\n";
-            const size_t s = delta_str.size();
-            delta_str += item.content;
-            plain_spans.emplace_back(s, delta_str.size());
+            append_with_pads(item.content, item.image_at);
             delta_str += "<|im_end|>\n";
         }
     }
@@ -383,8 +474,11 @@ std::vector<int32_t> build_responses_prompt(
     else delta_str += "<think>\n\n</think>\n\n";
 
     std::vector<int32_t> delta_tokens = tok.encode(delta_str, plain_spans);
+    // Expand only the delta: the stored turn's pads sit expanded in prev->tokens already.
+    if (!new_merged_counts.empty())
+        delta_tokens = vision::expand_image_pads(delta_tokens, image_pad_id, new_merged_counts);
 
-    std::vector<int32_t> prompt = prev->tokens;
+    std::vector<int32_t> prompt = base;
     prefix_len = (int64_t)prompt.size();
     prompt.insert(prompt.end(), delta_tokens.begin(), delta_tokens.end());
     is_continuation = true;

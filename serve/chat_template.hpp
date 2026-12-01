@@ -21,6 +21,12 @@
 
 namespace strix {
 
+// The template's vision triplet: the three control tokens one image renders to (the pad between is expanded
+// to the merged-token count by the caller, serve/vision_request.cpp). The chat template emits it for image
+// parts; the Responses API's delta builder (serve/responses_api.cpp) appends the same bytes outside its
+// plain spans.
+inline constexpr const char *kVisionTriplet = "<|vision_start|><|image_pad|><|vision_end|>";
+
 struct ChatTemplateOptions {
     bool add_generation_prompt = true;
     std::optional<bool> enable_thinking;          // unset = the template's default (thinking on)

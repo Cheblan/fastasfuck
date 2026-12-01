@@ -62,7 +62,7 @@ bool ends_with(const std::string &s, const std::string &p) {
 // result that printed a binary file): those bytes are plain text, never an image.
 // With vision off the v1 refusal stands, word for word.
 constexpr char kVisionPlaceholder = '\x01';
-constexpr const char *kVisionTokens = "<|vision_start|><|image_pad|><|vision_end|>";
+constexpr const char *kVisionTokens = kVisionTriplet;  // serve/chat_template.hpp
 
 struct Content {
     std::string text;
