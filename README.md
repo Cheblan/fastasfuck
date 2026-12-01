@@ -105,6 +105,7 @@ On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 un
 
 - **OpenAI Responses API (`/v1/responses`)** — HTTP (JSON/SSE) and WebSocket routes with stateful sessions (`previous_response_id`) for zero-overhead multi-turn agent turns.
 - **OpenAI-Compatible Chat Server** — `/v1/chat/completions` with streaming, function calling, reasoning, and structured JSON output.
+- **Vision Input** — `image_url` content parts (base64 `data:` URLs) through the in-engine Qwen vision tower, on by default (`vision = on`).
 - **Drop-in `.strixw` Compatibility** — natively loads legacy `.strixw` weight packages and tables out of the box with zero reconversion needed.
 - **Deficit Round Robin (DRR) GpuArbiter** — quantum prefill slicing (`chunk-shared`) guarantees non-blocking decode streaming during heavy repository prefill.
 - **Multi-Token Prediction (MTP) & Two-Stage Act-PCA (`draft2s` / `lm2s`)** — native decoupled draft heads with escalating margin gates, n-gram table assist, and default-enabled two-stage Act-PCA vocabulary heads (`--draft-head-2stage`, `--lm-head-2stage`).
@@ -131,6 +132,25 @@ On Strix Halo (32 MiB MALL, 273 GB/s LPDDR5X), dense 248k-vocab projections (`67
 * **`--draft-head-2stage off`**: rarely needed — keep it on unless you are A/B-benchmarking against the legacy Q4 draft head.
 
 For full details, see Section 5 of [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+---
+
+## Vision Input
+
+fastasfuck serves multimodal input on `/v1/chat/completions` and `/v1/responses`: a message can mix text with OpenAI-shaped `image_url` parts, and the image goes through the Qwen vision tower inside the engine — no external encoder server:
+
+```sh
+curl -s localhost:5300/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "messages": [{"role": "user", "content": [
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,<...>"}},
+    {"type": "text", "text": "What is in this image?"}]}]}'
+```
+
+- **On by default** — `vision = on`; the tower (`vision.faf`, 857 MB) loads from the weights directory and ships in the Hugging Face quantization repos. Without the file (or with `vision = off`), image parts return HTTP 400.
+- **`data:` URLs only** — the server decodes base64 payloads inline and never fetches remote URLs; `file` / `file_id` parts return HTTP 400.
+- **Responses API** — `input_image` parts work in user messages and in `function_call_output` output (a screenshot tool's result). A continuation through `previous_response_id` keeps the session's images: even after the slot is evicted, a cold prefill forwards real pixels over the stored image rows, and a repeat of the same image skips the decode (grid memo).
+- **Bounded RAM** — `vision-preprocess-limit` (default 2, max 16) caps concurrent image preprocessing (decode, resize, patch packing) across request threads; requests over the limit get a retryable HTTP 503.
+- **Telemetry** — `strix_agg_vision_images_total` / `strix_agg_vision_seconds_total` on `/metrics`, plus a `vision` row in each request's log block.
 
 ---
 

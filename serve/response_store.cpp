@@ -9,6 +9,8 @@ namespace {
 size_t calc_bytes(const StoredResponse &r) {
     size_t b = sizeof(StoredResponse) + r.id.size();
     b += r.tokens.size() * sizeof(int32_t);
+    b += r.prompt_tokens.size() * sizeof(int32_t);
+    for (const StoredImage &im : r.images) b += im.bytes.size() + im.mime.size();
     if (r.instructions.has_value()) b += r.instructions->size();
     return b;
 }
