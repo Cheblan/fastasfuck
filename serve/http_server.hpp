@@ -22,6 +22,8 @@ class Server;
 
 namespace strix {
 
+struct ResponsesRequest;
+
 struct ServerConfig {
     std::string host = "0.0.0.0";
     int port = 5300;
@@ -73,6 +75,13 @@ private:
     static constexpr int kMaxActiveWsConns = 16;
     std::unique_ptr<httplib::Server> svr_;
     void routes();
+    // The /v1/responses vision path (the chat path's vision block, serve/vision_request.hpp): preprocess the
+    // stored turn's images and this turn's (memoized grids, gated decodes), build the prompt with the delta's
+    // pads expanded, walk it, fill gen's image fields (image_pos3 / cache_key / prefill_images). session_images
+    // gets the session's bytes for the store: a continuation must re-attach them when a cold prefill (slot
+    // evicted) reaches the stored turn's pad rows. Throws ApiError (400 client, 503 load).
+    std::vector<int32_t> responses_vision(GenerationRequest &gen, ResponsesRequest &rr, bool &is_continuation,
+                                           int64_t &prefix_len, std::vector<StoredImage> &session_images);
 };
 
 }  // namespace strix

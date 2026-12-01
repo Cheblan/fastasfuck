@@ -254,6 +254,94 @@ void HttpServer::stop() {
     if (svr_) svr_->stop();
 }
 
+// The /v1/responses vision path - the chat path's vision block (above, in routes()) for the Responses API.
+// The stored turn's images (the store's bytes) and this turn's input_image parts, preprocessed once (a repeat
+// takes its grid from vision_memo_ and decodes nothing; the gate bounds the transient RAM, 503 when full), the
+// delta's pads expanded to their merged rows, then the walk and the cache-key stream. A continuation
+// re-attaches the stored images even when its own turn sends none: prev->tokens hold their expanded pads, and
+// a cold prefill (the slot evicted) must forward real pixels over those rows, never bare pads.
+std::vector<int32_t> HttpServer::responses_vision(GenerationRequest &gen, ResponsesRequest &rr,
+                                                   bool &is_continuation, int64_t &prefix_len,
+                                                   std::vector<StoredImage> &session_images) {
+    std::vector<vision::ParsedImage> prev_images, new_images;
+    if (!rr.previous_response_id.empty())
+        if (auto prev = response_store_.get(rr.previous_response_id))
+            for (StoredImage &si : prev->images)
+                prev_images.push_back(vision::ParsedImage{std::move(si.bytes), si.mime});
+    // Image order must match the renderer's stream order, or pad runs get the wrong pixels. A continuation
+    // renders every tool output before every message (build_responses_prompt); the cold path renders items
+    // in order, so item order is stream order there.
+    const auto collect = [&](ResponsesInputItem::Kind kind) {
+        for (const auto &item : rr.input_items)
+            if (item.kind == kind)
+                for (const auto &im : item.images) new_images.push_back(im);  // copies: prepare_images consumes
+    };
+    if (rr.previous_response_id.empty()) {
+        for (const auto &item : rr.input_items)
+            for (const auto &im : item.images) new_images.push_back(im);
+    } else {
+        collect(ResponsesInputItem::Kind::FunctionCallOutput);
+        collect(ResponsesInputItem::Kind::Message);
+    }
+    if (prev_images.empty() && new_images.empty())
+        return build_responses_prompt(rr, response_store_, tok_, is_continuation, prefix_len);
+    if (cfg_.vision == nullptr)
+        throw ApiError(400, "image parts need the server's vision tower (config vision)", "input");
+    // What the store keeps for the next turn: every image's bytes, the stored ones first (stream order),
+    // copied before prepare_images consumes the parsed list.
+    session_images.clear();
+    session_images.reserve(prev_images.size() + new_images.size());
+    for (const auto &imgs : {prev_images, new_images})
+        for (const auto &im : imgs) session_images.push_back(StoredImage{im.bytes, im.mime});
+    vision::PreprocessGate::Slot preprocess_slot;
+    try {
+        preprocess_slot = vision_gate_.acquire(cfg_.vision_preprocess_limit);
+    } catch (const Error &e) {
+        throw ApiError(503, e.what(), "input");
+    }
+    std::vector<vision::ServedImage> served;
+    try {
+        std::vector<vision::ParsedImage> all = prev_images;
+        all.insert(all.end(), new_images.begin(), new_images.end());
+        served = vision::prepare_images(std::move(all), *cfg_.vision, &vision_memo_);
+    } catch (const std::exception &e) {
+        throw ApiError(400, e.what(), "input");
+    }
+    std::vector<int64_t> counts;
+    counts.reserve(served.size());
+    for (const vision::ServedImage &im : served) counts.push_back(im.merged_tokens);
+    const auto n_new = (int64_t)new_images.size();
+    std::vector<int64_t> new_counts(counts.end() - n_new, counts.end());  // cold: prev is empty, so all of them
+    std::vector<int32_t> prompt = build_responses_prompt(rr, response_store_, tok_, is_continuation, prefix_len,
+                                                          cfg_.vision->image_token_id, new_counts);
+    int64_t decoded = 0;
+    for (const vision::ServedImage &im : served) decoded += !im.prefill.pixel_values.empty();
+    try {
+        vision::VisionPromptPlan plan = vision::plan_vision_prompt(prompt, served, cfg_.vision->cfg,
+                                                                   cfg_.vision->image_token_id,
+                                                                   engine_.backend().max_positions());
+        gen.image_pos3 = std::move(plan.pos3);
+        gen.cache_key = std::move(plan.cache_prompt);
+        gen.prefill_images.clear();
+        for (vision::ServedImage &im : served)
+            gen.prefill_images.push_back(PrefillImage{std::move(im.prefill), im.row_start, im.rows});
+    } catch (const std::exception &e) {
+        throw ApiError(400, e.what(), "input");
+    }
+    // An image block is forwarded whole in one forward (the session's forward limit is the chunk size).
+    const int64_t max_block = engine_.backend().max_chunk();
+    for (const PrefillImage &im : gen.prefill_images)
+        if (im.rows > max_block)
+            throw ApiError(400,
+                           cat("the image expands to ", im.rows, " rows, past this server's forward chunk of ",
+                               max_block, " (config chunk) - it cannot be forwarded in one piece"),
+                           "input");
+    gen.log_header.emplace_back(
+        "vision", cat(served.size(), " image", served.size() == 1 ? "" : "s", " (", decoded, " decoded, ",
+                      served.size() - decoded, " known), ", prompt.size(), " tokens"));
+    return prompt;
+}
+
 void HttpServer::routes() {
     svr_->Post("/v1/chat/completions", [this](const httplib::Request &req, httplib::Response &res) {
         const int64_t id = ++next_id_;
@@ -571,6 +659,8 @@ void HttpServer::routes() {
         const int64_t created_at = unix_now();
         bool is_continuation = false;
         int64_t prefix_len = 0;
+        std::vector<StoredImage> session_images;  // what this turn's store entry keeps (vision)
+        std::vector<int32_t> prompt_ids;          // the real-id prompt, for the store's prompt_tokens
         auto tools = std::make_shared<json::Value>();
 
         try {
@@ -581,13 +671,14 @@ void HttpServer::routes() {
                 throw ApiError(400, std::string("request body: ") + e.what());
             }
 
-            rr = parse_responses_request(body, cfg_.defaults);
+            rr = parse_responses_request(body, cfg_.defaults, cfg_.vision != nullptr);
             if (!cfg_.thinking_default && !rr.template_options.enable_thinking.has_value()) {
                 rr.template_options.enable_thinking = false;
             }
             *tools = rr.tools;
 
-            gen.prompt = build_responses_prompt(rr, response_store_, tok_, is_continuation, prefix_len);
+            gen.prompt = responses_vision(gen, rr, is_continuation, prefix_len, session_images);
+            prompt_ids = gen.prompt;  // real ids for the store (gen moves into the engine)
             gen.sampling = rr.sampling;
             gen.stream = rr.stream;
             gen.id = id;
@@ -662,9 +753,16 @@ void HttpServer::routes() {
             }
 
             if (!r.tokens.empty()) {
+                // The real-id stream: this turn's real prompt + the generated tail (r.tokens is the cache-key
+                // stream - equal to this except at image blocks, where it holds pseudo-id runs).
+                std::vector<int32_t> real = prompt_ids;
+                if (r.tokens.size() > prompt_ids.size())
+                    real.insert(real.end(), r.tokens.begin() + (int64_t)prompt_ids.size(), r.tokens.end());
                 response_store_.put({
                     resp_id,
                     r.tokens,
+                    std::move(real),
+                    std::move(session_images),
                     rr.instructions,
                     rr.tools,
                     compute_responses_config_hash(rr.instructions, rr.tools),
@@ -713,7 +811,9 @@ void HttpServer::routes() {
         // Streaming SSE
         res.set_header("Content-Type", "text/event-stream");
         res.set_header("Cache-Control", "no-cache");
-        res.set_chunked_content_provider("text/event-stream", [this, sink, resp_id, created_at, rr, tools](size_t, httplib::DataSink &out) {
+        res.set_chunked_content_provider("text/event-stream",
+                                         [this, sink, resp_id, created_at, rr, tools, session_images,
+                                          prompt_ids](size_t, httplib::DataSink &out) {
             int64_t seq = 0;
             const auto send_ev = [&](const std::string &ev_name, const std::string &json_data) {
                 const std::string frame = "event: " + ev_name + "\ndata: " + json_data + "\n\n";
@@ -856,15 +956,24 @@ void HttpServer::routes() {
                     }
 
                     std::vector<int32_t> tokens_to_save = r.tokens;
+                    std::vector<int32_t> real_to_save = prompt_ids;
+                    if (r.tokens.size() > prompt_ids.size())
+                        real_to_save.insert(real_to_save.end(), r.tokens.begin() + (int64_t)prompt_ids.size(),
+                                            r.tokens.end());
+                    std::vector<StoredImage> images_to_save = session_images;
                     if (tokens_to_save.empty() && !rr.previous_response_id.empty()) {
                         if (auto prev = response_store_.get(rr.previous_response_id)) {
                             tokens_to_save = prev->tokens;
+                            real_to_save = prev->prompt_tokens;
+                            images_to_save = prev->images;  // the delta (its images too) never made the tokens
                         }
                     }
                     if (!tokens_to_save.empty()) {
                         response_store_.put({
                             resp_id,
                             std::move(tokens_to_save),
+                            std::move(real_to_save),
+                            std::move(images_to_save),
                             rr.instructions,
                             rr.tools,
                             compute_responses_config_hash(rr.instructions, rr.tools),
@@ -967,15 +1076,18 @@ void HttpServer::routes() {
             gen.capture_tokens = true;
             bool is_continuation = false;
             int64_t prefix_len = 0;
+            std::vector<StoredImage> session_images;  // what this turn's store entry keeps (vision)
+            std::vector<int32_t> prompt_ids;          // the real-id prompt, for the store's prompt_tokens
             auto tools = std::make_shared<json::Value>();
             try {
-                rr = parse_responses_request(req_obj, cfg_.defaults);
+                rr = parse_responses_request(req_obj, cfg_.defaults, cfg_.vision != nullptr);
                 if (!cfg_.thinking_default && !rr.template_options.enable_thinking.has_value()) {
                     rr.template_options.enable_thinking = false;
                 }
                 *tools = rr.tools;
 
-                gen.prompt = build_responses_prompt(rr, response_store_, tok_, is_continuation, prefix_len);
+                gen.prompt = responses_vision(gen, rr, is_continuation, prefix_len, session_images);
+                prompt_ids = gen.prompt;  // real ids for the store (gen moves into the engine)
                 gen.sampling = rr.sampling;
                 gen.stream = true;
                 gen.id = id;
@@ -1044,7 +1156,8 @@ void HttpServer::routes() {
             }
 
             // Spawn streamer worker for this turn
-            state->worker = std::thread([this, &ws, state, sink, tools, resp_id, created_at, rr]() mutable {
+            state->worker = std::thread([this, &ws, state, sink, tools, resp_id, created_at, rr, session_images,
+                                         prompt_ids]() mutable {
                 int64_t seq = 0;
                 const auto send_ev = [&](const std::string &, const std::string &json_data) {
                     if (state->closed.load() || !ws.send(json_data)) {
@@ -1227,15 +1340,24 @@ void HttpServer::routes() {
                         }
 
                         std::vector<int32_t> tokens_to_save = r.tokens;
+                        std::vector<int32_t> real_to_save = prompt_ids;
+                        if (r.tokens.size() > prompt_ids.size())
+                            real_to_save.insert(real_to_save.end(),
+                                                r.tokens.begin() + (int64_t)prompt_ids.size(), r.tokens.end());
+                        std::vector<StoredImage> images_to_save = session_images;
                         if (tokens_to_save.empty() && !rr.previous_response_id.empty()) {
                             if (auto prev = response_store_.get(rr.previous_response_id)) {
                                 tokens_to_save = prev->tokens;
+                                real_to_save = prev->prompt_tokens;
+                                images_to_save = prev->images;  // the delta (its images too) never made the tokens
                             }
                         }
                         if (!tokens_to_save.empty()) {
                             response_store_.put({
                                 resp_id,
                                 std::move(tokens_to_save),
+                                std::move(real_to_save),
+                                std::move(images_to_save),
                                 rr.instructions,
                                 rr.tools,
                                 compute_responses_config_hash(rr.instructions, rr.tools),

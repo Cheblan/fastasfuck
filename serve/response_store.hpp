@@ -12,9 +12,23 @@
 
 namespace strix {
 
+// One session image's bytes as the client sent them (PNG / JPEG, already compressed). A continuation's prompt
+// carries the stored turn's expanded image_pad runs in its tokens; these bytes are what re-attach the real
+// pixels when a cold prefill (slot evicted) reaches those rows - the vision path's contract with the engine
+// (serve/vision_request.hpp). The store's byte budget covers them, so the LRU prunes image weight like tokens.
+struct StoredImage {
+    std::vector<uint8_t> bytes;
+    std::string mime;
+};
+
 struct StoredResponse {
     std::string id;
-    std::vector<int32_t> tokens;
+    std::vector<int32_t> tokens;        // the session's cache-key stream (what sl.seq holds): image blocks are
+                                        // pseudo-id runs, never pads - the resume / prompt-cache matching space
+    std::vector<int32_t> prompt_tokens; // the same session's real ids (what forwards consume): expanded pads
+                                        // where the images sit. A continuation splices on this; == tokens for
+                                        // a text session.
+    std::vector<StoredImage> images;    // every image of the session, stream order (empty: a text session)
     std::optional<std::string> instructions;
     std::optional<json::Value> tools;
     uint64_t config_hash = 0;
