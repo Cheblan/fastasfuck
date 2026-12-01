@@ -1,7 +1,10 @@
 // Evaluator and ground-truth validation tool for PPL (Perplexity) and KLD (Kullback-Leibler Divergence)
 // Compares Baseline Q8 vs Hybrid Q6 token-by-token and dumps raw logits / statistics.
+// --uncensor: phase 2 runs the SAME weights with the runtime refusal-direction projection on, so KLD
+// measures the projection's own shift relative to uncensor = off (P = off, Q = on).
 
 #include "runtime/qwen4exp.hpp"
+#include "serve/qwen4exp_backend.hpp"
 #include "serve/tokenizer.hpp"
 #include "common/check.hpp"
 
@@ -99,6 +102,8 @@ int main(int argc, char **argv) {
     std::string output_dir = "/models/ppl_kld_eval";
     int64_t num_eval_tokens = 2048;
     int64_t chunk_size = 16;
+    bool uncensor = false;
+    std::string uncensor_spec;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -108,8 +113,14 @@ int main(int argc, char **argv) {
         else if (arg == "--tokenizer" && i + 1 < argc) tokenizer_path = argv[++i];
         else if (arg == "--text" && i + 1 < argc) text_path = argv[++i];
         else if (arg == "--tokens" && i + 1 < argc) num_eval_tokens = std::stoll(argv[++i]);
-        else if (arg == "--chunk-size" && i + 1 < argc) { chunk_size = std::stoll(argv[++i]); if (chunk_size > 16) chunk_size = 16; }
+        else if (arg == "--chunk-size" && i + 1 < argc) { chunk_size = std::stoll(argv[++i]); if (chunk_size > 16) chunk_size = 16; }  // forward() caps n_logits at kMaxLogits=24
         else if (arg == "--output-dir" && i + 1 < argc) output_dir = argv[++i];
+        else if (arg == "--uncensor") uncensor = true;
+        else if (arg == "--uncensor-spec" && i + 1 < argc) uncensor_spec = argv[++i];
+    }
+    if (uncensor) {
+        weights_q6 = weights_q8;  // same weights: the candidate differs only by the runtime projection
+        if (uncensor_spec.empty()) uncensor_spec = resolve_ablit_spec_path(weights_q8);
     }
 
     std::filesystem::create_directories(output_dir);
@@ -119,7 +130,8 @@ int main(int argc, char **argv) {
     std::cout << "  FASTASFUCK GROUND-TRUTH ACCURACY & DIVERGENCE BENCHMARK (PPL/KLD)" << std::endl;
     std::cout << "=================================================================" << std::endl;
     std::cout << "Q8 Baseline Weights : " << weights_q8 << std::endl;
-    std::cout << "Hybrid Q6 Weights   : " << weights_q6 << std::endl;
+    std::cout << "Hybrid Q6 Weights   : " << weights_q6 << (uncensor ? "  (+ uncensor projection)" : "") << std::endl;
+    if (uncensor) std::cout << "Uncensor spec       : " << uncensor_spec << std::endl;
     std::cout << "Evaluation Corpus   : " << text_path << std::endl;
     std::cout << "Tokens to evaluate  : " << num_eval_tokens << " (chunk size: " << chunk_size << ")" << std::endl;
     std::cout << "Output Directory    : " << output_dir << std::endl;
@@ -212,6 +224,7 @@ int main(int argc, char **argv) {
         prec.gdn = kernels::DrPrecision::HalfU;
         prec.attention = kernels::AttnPrecision::Fast;
         session_q6.set_precision(prec);
+        if (uncensor) session_q6.set_ablit(load_ablit_spec(uncensor_spec));
 
         std::vector<float> q8_chunk_buf(chunk_size * V);
         int64_t processed = 0;

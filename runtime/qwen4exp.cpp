@@ -8,6 +8,7 @@
 #include "common/hip_check.hpp"
 #include "common/log.hpp"
 #include "common/trace.hpp"
+#include "kernels/ablit.hpp"
 #include "kernels/attention_gqa.hpp"
 #include "kernels/gdn.hpp"
 #include "kernels/hc.hpp"
@@ -3342,6 +3343,8 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             show(L + "attn_core", core_.get(), D.hq * D.hd, pt);
             lin(core_.get(), l.o_proj, y_.get(), T, act);
         }
+        if (ablit_ && ablit_->attn_w[(size_t)i] != 0.0f)
+            kernels::ablit_project(y_.get(), ablit_->r.get(), ablit_->attn_w[(size_t)i], T, D.d, act, stream_);
         show(L + "mixer", y_.get(), D.d, pt);
         inv_ready = inject_y();
 
@@ -3375,9 +3378,11 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         };
         // Prefill (the grouped combine, then the injection's fused form): the shared expert's gated add rides in the
         // combine's reduce (kernels::MoeSharedAdd, bit-identical to moe_shared_add after it), so it runs first.
+        const float mlp_w = ablit_ ? ablit_->mlp_w[(size_t)i] : 0.0f;
         const bool fold_shared = sep && fuse_inv && T >= kGroupedMinTokens;
         if (fold_shared) shared_expert();
-        const bool can_fuse_inject = fold_shared && !probe && act == Act::BF16 && D.d == 2560 && D.H == 4;
+        const bool can_fuse_inject =
+            fold_shared && mlp_w == 0.0f && !probe && act == Act::BF16 && D.d == 2560 && D.H == 4;
         const kernels::MoeSharedAdd shared_add{
             sh_y_.get(),
             router_logits_.get() + D.experts,
@@ -3426,7 +3431,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         if (sep && !fold_shared) shared_expert();  // then y += sigmoid(its gate logit) * its output
         if (can_fuse_inject) {
             inv_ready = true;
-        } else if (sep && !fuse_inv) {  // decode / verify: the gated add and the injection in one launch (bit-identical)
+        } else if (sep && !fuse_inv && mlp_w == 0.0f) {  // decode / verify: gated add + injection in one launch (bit-identical)
             kernels::moe_shared_add_inject(y_.get(), sh_y_.get(), router_logits_.get() + D.experts, D.experts + 1, T,
                                            D.d, (uint32_t)D.experts, x_.get(), w_in_.get(), D.H, act,
                                            l_router_err, stream_);
@@ -3436,6 +3441,8 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             if (sep && !fold_shared)
                 kernels::moe_shared_add(y_.get(), sh_y_.get(), router_logits_.get() + D.experts, D.experts + 1, T,
                                         D.d, (uint32_t)D.experts, act, l_router_err, stream_);
+            if (mlp_w != 0.0f)
+                kernels::ablit_project(y_.get(), ablit_->r.get(), mlp_w, T, D.d, act, stream_);
             show(L + "moe", y_.get(), D.d, pt);
             inv_ready = inject_y();
         }
@@ -3891,6 +3898,25 @@ void Qwen4ExpSession::keep_verify_prefix_seq(Qwen4ExpSeqState &sq, int64_t rows)
         throw;
     }
 }
+
+void Qwen4ExpSession::set_ablit(const AblitSpec &spec) {
+    const Qwen4ExpDims &D = m_.dims();
+    STRIX_CHECK(spec.hidden == D.d, "Qwen4ExpSession::set_ablit: spec hidden ", spec.hidden,
+                " != model hidden ", D.d);
+    STRIX_CHECK((int64_t)spec.r.size() == D.d, "Qwen4ExpSession::set_ablit: direction length ", spec.r.size(),
+                " != model hidden ", D.d);
+    STRIX_CHECK((int64_t)spec.attn_w.size() >= D.layers && (int64_t)spec.mlp_w.size() >= D.layers,
+                "Qwen4ExpSession::set_ablit: spec layer weights shorter than model layers (", D.layers, ")");
+    AblitState st_ablit;
+    st_ablit.attn_w.assign(spec.attn_w.begin(), spec.attn_w.begin() + (size_t)D.layers);
+    st_ablit.mlp_w.assign(spec.mlp_w.begin(), spec.mlp_w.begin() + (size_t)D.layers);
+    st_ablit.r = DeviceBuffer<float>((size_t)D.d, "ablit refusal direction");
+    STRIX_HIP_CHECK(hipMemcpy(st_ablit.r.get(), spec.r.data(), (size_t)D.d * sizeof(float), hipMemcpyHostToDevice),
+                    "Qwen4ExpSession::set_ablit: upload direction");
+    ablit_ = std::move(st_ablit);
+}
+
+void Qwen4ExpSession::clear_ablit() { ablit_.reset(); }
 
 void Qwen4ExpSession::set_mtp_vocab(int64_t n) {
     STRIX_CHECK(n >= 1 && n <= m_.dims().vocab, "Qwen4ExpSession::set_mtp_vocab: ", n, ", expected 1..",

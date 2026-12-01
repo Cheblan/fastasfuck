@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -220,6 +221,10 @@ public:
     std::string state_fingerprint() const override;
     std::string describe() const override;
 
+    void set_ablit(const AblitSpec &spec);
+    void clear_ablit();
+    bool has_ablit() const { return ablit_.has_value(); }
+
 private:
     LogitRows candidate_rows(int64_t rows) const;  // session_->candidates() of the last forward, checked
     static MtpDraftCands to_draft_cands(const Qwen4ExpSession::MtpCands &c);  // session's cands -> LmBackend's
@@ -243,11 +248,17 @@ private:
     const KvFormat kv_;
     const int64_t n_seqs_, kv_generations_;
     std::string draft_vocab_filter_;
+    std::optional<AblitSpec> ablit_;
     std::function<void(uint64_t)> kv_budget_;
     std::unique_ptr<Qwen4ExpSession> session_;
     std::vector<std::vector<Qwen4ExpSnapshot>> snapshots_;  // [seq][snapshot slot]
     Qwen4ExpSnapshot &snap(int seq, int slot);
     const Qwen4ExpSnapshot &snap(int seq, int slot) const;
 };
+
+// Loads an uncensor_spec.json + direction safetensors/.st file (normalizes r to unit norm).
+AblitSpec load_ablit_spec(const std::string &spec_path);
+// Resolves uncensor_spec.json next to the model weights or in presets/qwen-uncensor-think/.
+std::string resolve_ablit_spec_path(const std::string &weights_path);
 
 }  // namespace strix

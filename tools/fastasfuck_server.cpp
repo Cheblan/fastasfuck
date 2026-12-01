@@ -336,10 +336,20 @@ int run(int argc, char **argv) {
              served_vision->cfg.std[0], served_vision->cfg.std[1], served_vision->cfg.std[2],
              (long long)cfg.vision_preprocess_limit);
     }
+    const bool use_uncensor = settings.on("uncensor");
+    const std::string uncensor_spec_path = use_uncensor ? resolve_ablit_spec_path(weights) : std::string();
+    const std::optional<AblitSpec> ablit_spec =
+        use_uncensor ? std::optional<AblitSpec>(load_ablit_spec(uncensor_spec_path)) : std::nullopt;
+
     const int64_t kv_generations = 1;
     Qwen4ExpBackend backend(model, slot_capacity, chunk, use_mtp, /*mtp_vocab=*/0, precision, kv_format, total_slots,
                             kv_generations);
     backend.set_draft_vocab_filter(filter_spec.canonical);
+    if (ablit_spec) {
+        backend.set_ablit(*ablit_spec);
+        slog(LogLevel::Info, "startup: uncensor on (%s, hidden=%lld, layers=%zu)", uncensor_spec_path.c_str(),
+             (long long)ablit_spec->hidden, ablit_spec->attn_w.size());
+    }
     if (total_capacity > 0) backend.set_total_capacity(total_capacity);
     if (kv_precommit) {
         backend.precommit();

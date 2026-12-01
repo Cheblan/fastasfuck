@@ -1,13 +1,21 @@
 #include "serve/qwen4exp_backend.hpp"
 
+#include "common/bf16.hpp"
 #include "common/check.hpp"
 #include "common/log.hpp"
 #include "formats/faf.hpp"
+#include "formats/safetensors.hpp"
 #include "runtime/ngram_table.hpp"
+#include "serve/json.hpp"
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <unistd.h>
 
 namespace strix {
 
@@ -39,6 +47,17 @@ void Qwen4ExpBackend::build_session() {
     session_->set_precision(precision_);
     if (mtp_vocab_ > 0) session_->set_mtp_vocab(mtp_vocab_);
     if (kv_budget_) session_->set_kv_budget(kv_budget_);
+    if (ablit_) session_->set_ablit(*ablit_);
+}
+
+void Qwen4ExpBackend::set_ablit(const AblitSpec &spec) {
+    ablit_ = spec;
+    session_->set_ablit(*ablit_);
+}
+
+void Qwen4ExpBackend::clear_ablit() {
+    ablit_.reset();
+    session_->clear_ablit();
 }
 
 void Qwen4ExpBackend::set_kv_budget(std::function<void(uint64_t)> f) {
@@ -242,6 +261,7 @@ std::string Qwen4ExpBackend::describe() const {
                return s;
            }() : std::string()) +
            (model_.has_lm_head_2s() ? ", lm_head_2s" : "") +
+           (ablit_.has_value() ? ", uncensor" : "") +
            (model_.has_vision() ? ", vision tower on" : "") + [&] {
                const NgramTableRows *t = ngram_table();
                return t ? ", n-gram row cache " + std::to_string(t->cache_rows()) + " rows" : std::string();
@@ -428,6 +448,137 @@ std::vector<LogitRows> Qwen4ExpBackend::verify_batch(const std::vector<VerifyRun
         at += n;
     }
     return out;
+}
+
+namespace {
+
+std::string read_text_file(const std::string &path, const char *who) {
+    std::ifstream f(path, std::ios::binary);
+    STRIX_CHECK(f.is_open(), who, ": cannot open '", path, "'");
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+float fp16_bits_to_f32(uint16_t h) {
+    const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu;
+    const uint32_t mant = h & 0x03ffu;
+    uint32_t u = 0;
+    if (exp == 0) {
+        if (mant == 0) u = sign;
+        else {
+            uint32_t m = mant, e = 127 - 14;
+            while ((m & 0x0400u) == 0) { m <<= 1; --e; }
+            u = sign | (e << 23) | ((m & 0x03ffu) << 13);
+        }
+    } else if (exp == 31) {
+        u = sign | 0x7f800000u | (mant << 13);
+    } else {
+        u = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &u, 4);
+    return out;
+}
+
+std::string exe_dir() {
+    char buf[PATH_MAX];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    buf[n] = '\0';
+    return std::filesystem::path(buf).parent_path().string();
+}
+
+}  // namespace
+
+std::string resolve_ablit_spec_path(const std::string &weights_path) {
+    std::vector<std::filesystem::path> candidates;
+    if (!weights_path.empty()) {
+        candidates.push_back(std::filesystem::path(weights_path).parent_path() / "uncensor_spec.json");
+    }
+    const std::string ed = exe_dir();
+    if (!ed.empty()) {
+        const std::filesystem::path p(ed);
+        candidates.push_back(p / "presets/qwen-uncensor-think/uncensor_spec.json");
+        candidates.push_back(p.parent_path() / "presets/qwen-uncensor-think/uncensor_spec.json");
+        candidates.push_back(p.parent_path().parent_path() / "presets/qwen-uncensor-think/uncensor_spec.json");
+    }
+    candidates.push_back("presets/qwen-uncensor-think/uncensor_spec.json");
+
+    for (const auto &c : candidates) {
+        std::error_code ec;
+        if (!c.empty() && std::filesystem::is_regular_file(c, ec)) return c.string();
+    }
+    std::string tried;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        if (i > 0) tried += ", ";
+        tried += candidates[i].string();
+    }
+    STRIX_FAIL("uncensor = on, but uncensor_spec.json was not found (checked: ", tried, ")");
+}
+
+AblitSpec load_ablit_spec(const std::string &spec_path) {
+    const std::string text = read_text_file(spec_path, "load_ablit_spec");
+    const json::Value root = json::Value::parse(text);
+    const auto need = [&](const char *k) -> const json::Value & {
+        const json::Value *v = root.find(k);
+        STRIX_CHECK(v != nullptr, "load_ablit_spec: '", spec_path, "' missing field '", k, "'");
+        return *v;
+    };
+
+    AblitSpec spec;
+    spec.hidden = need("hidden").as_int(spec_path + ".hidden");
+    const int64_t n_layers = need("n_layers").as_int(spec_path + ".n_layers");
+    STRIX_CHECK(spec.hidden > 0 && n_layers > 0, "load_ablit_spec: invalid hidden/n_layers in '", spec_path, "'");
+
+    const auto &aw = need("attn_w").as_array(spec_path + ".attn_w");
+    const auto &mw = need("mlp_w").as_array(spec_path + ".mlp_w");
+    STRIX_CHECK((int64_t)aw.size() >= n_layers && (int64_t)mw.size() >= n_layers,
+                "load_ablit_spec: attn_w/mlp_w shorter than n_layers=", n_layers);
+    spec.attn_w.reserve((size_t)n_layers);
+    spec.mlp_w.reserve((size_t)n_layers);
+    for (int64_t i = 0; i < n_layers; ++i) {
+        spec.attn_w.push_back((float)aw[(size_t)i].as_double(spec_path + ".attn_w"));
+        spec.mlp_w.push_back((float)mw[(size_t)i].as_double(spec_path + ".mlp_w"));
+    }
+
+    const std::filesystem::path dir = std::filesystem::absolute(spec_path).parent_path();
+    std::filesystem::path r_path;
+    if (const json::Value *rf = root.find("r_file"); rf != nullptr && !rf->is_null()) {
+        const std::filesystem::path rp(rf->as_string(spec_path + ".r_file"));
+        r_path = rp.is_absolute() ? rp : (dir / rp);
+    } else {
+        const std::filesystem::path st_sib = std::filesystem::path(spec_path).replace_extension(".safetensors");
+        const std::filesystem::path bundled = dir / "uncensor_direction.st";
+        r_path = std::filesystem::is_regular_file(bundled) ? bundled : st_sib;
+    }
+    STRIX_CHECK(std::filesystem::is_regular_file(r_path), "load_ablit_spec: direction file not found: '",
+                r_path.string(), "'");
+
+    SafetensorsFile sf(r_path.string());
+    const TensorInfo &t = sf.get("r");
+    STRIX_CHECK(t.shape.size() == 1 && t.shape[0] == spec.hidden, "load_ablit_spec: direction 'r' in '",
+                r_path.string(), "' has wrong shape (expected [", spec.hidden, "])");
+
+    const void *raw = sf.data(t);
+    std::vector<double> r_d((size_t)spec.hidden);
+    double norm2 = 0.0;
+    for (int64_t d = 0; d < spec.hidden; ++d) {
+        double v = 0.0;
+        if (t.dtype == Dtype::F32) v = (double)static_cast<const float *>(raw)[d];
+        else if (t.dtype == Dtype::F64) v = static_cast<const double *>(raw)[d];
+        else if (t.dtype == Dtype::F16) v = (double)fp16_bits_to_f32(static_cast<const uint16_t *>(raw)[d]);
+        else if (t.dtype == Dtype::BF16) v = (double)bf16_bits_to_f32(static_cast<const uint16_t *>(raw)[d]);
+        else STRIX_FAIL("load_ablit_spec: unsupported direction dtype ", dtype_name(t.dtype));
+        r_d[(size_t)d] = v;
+        norm2 += v * v;
+    }
+    STRIX_CHECK(std::isfinite(norm2) && norm2 > 0.0, "load_ablit_spec: zero or non-finite direction norm");
+    const double inv = 1.0 / std::sqrt(norm2);
+    spec.r.resize((size_t)spec.hidden);
+    for (int64_t d = 0; d < spec.hidden; ++d) spec.r[(size_t)d] = (float)(r_d[(size_t)d] * inv);
+    return spec;
 }
 
 }  // namespace strix
