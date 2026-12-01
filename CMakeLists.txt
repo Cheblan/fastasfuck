@@ -296,5 +296,8 @@ target_link_libraries(bench_threshold_gemv_vs_wmma PRIVATE strix_kernels strix_f
 add_executable(test_draft2s tools/test_draft2s.cpp)
 target_link_libraries(test_draft2s PRIVATE strix_model strix_kernels strix_formats strix_runtime)
 
+add_executable(test_ablit tools/test_ablit.cpp)
+target_link_libraries(test_ablit PRIVATE strix_serve_model)
+
 
 
