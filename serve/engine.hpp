@@ -858,6 +858,9 @@ private:
         std::vector<int32_t> running_key;  // the running request's prompt (its cache key); empty when idle; under mu_
         double last_used = 0;         // when it was last given a request (steady clock, s); under mu_
         int64_t turn_pos = -1;        // its turn snapshot's position after its last request (-1: none); under mu_
+        int64_t user_pos = -1;        // its user-turn snapshot's position, fresh and validated (-1: none); under mu_
+        bool exporting = false;       // the response went out, the post-turn cache export still runs (the slot is
+                                      // busy): a prompt rewriting the last user message waits for it; under mu_
         std::string fatal_pending;    // set by run()'s handler (the slot's thread only)
         bool needs_reset = false;     // the worker's guard saw an error escape the request path: reset before the
                                       // next job (the slot's thread only) - an unclean state must not carry over

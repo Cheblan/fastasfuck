@@ -260,11 +260,24 @@ void Engine::dispatch_locked() {
         if (slots_.size() > 1) {
             const Slot *mine = nullptr;
             int64_t mine_point = 0;
+            bool mine_user = false;
             for (const auto &sl : slots_) {
                 const std::vector<int32_t> &rk = sl->running_key;
                 if (sl->busy && !rk.empty() && rk.size() < key.size() && std::equal(rk.begin(), rk.end(), key.begin()))
                     mine = sl.get(), mine_point = 0;
             }
+            // A rewrite of the last user message while its slot still exports the states (the response is out,
+            // the RAM entries are not): that slot's kUserSlot snapshot at user_pos is where the rewrite resumes,
+            // and its export is what the next turn must not miss. Only while exporting: a sidebar fork that
+            // arrives mid-decode takes another slot rather than hold the queue for the whole reply.
+            if (mine == nullptr)
+                for (const auto &sl : slots_) {
+                    const std::vector<int32_t> &rk = sl->running_key;
+                    if (!sl->busy || !sl->exporting || sl->user_pos <= 0 || rk.empty()) continue;
+                    int64_t c = 0;
+                    while (c < (int64_t)rk.size() && c < (int64_t)key.size() && rk[(size_t)c] == key[(size_t)c]) ++c;
+                    if (c >= sl->user_pos && c < (int64_t)rk.size()) { mine = sl.get(), mine_user = true; break; }
+                }
             // The same for a rewrite: the busy slot running this conversation's previous version (a client sends
             // the edited history right after the reply, while that slot still saves its states) holds the K/V a
             // point lies on - elsewhere the point needs an entry loaded, or finds none (a held Turn stays live).
@@ -279,6 +292,10 @@ void Engine::dispatch_locked() {
                         slog(LogLevel::Info, "Request %lld waits for slot %d: it rewrote Request %lld's conversation, "
                              "and a resume point at %s tokens lies on that slot's K/V", (long long)req.id, mine->index,
                              (long long)mine->running_id, fmt_n(mine_point).c_str());
+                    else if (mine_user)
+                        slog(LogLevel::Info, "Request %lld waits for slot %d: it rewrote Request %lld's last user "
+                             "message while that slot saves its states (its user-turn snapshot at %s tokens)",
+                             (long long)req.id, mine->index, (long long)mine->running_id, fmt_n(mine->user_pos).c_str());
                     else
                         slog(LogLevel::Info, "Request %lld waits for slot %d: it continues Request %lld's conversation "
                              "(%s tokens), still running there", (long long)req.id, mine->index, (long long)mine->running_id,
@@ -297,10 +314,12 @@ void Engine::dispatch_locked() {
                 continue;
             }
             // The same conversation: the prompt continues the state, or reaches its last turn point (the client
-            // re-rendered the reply: the engine resumes from that snapshot).
+            // re-rendered the reply: the engine resumes from that snapshot), or reaches its user-turn point (the
+            // client rewrote that message's tail: resume_point restores the kUserSlot snapshot from ust).
             int64_t c = 0;
             while (c < (int64_t)n && c < (int64_t)key.size() && sl->seq[(size_t)c] == key[(size_t)c]) ++c;
-            const bool same = (c == (int64_t)n && n < key.size()) || (sl->turn_pos > 0 && c >= sl->turn_pos);
+            const bool same = (c == (int64_t)n && n < key.size()) || (sl->turn_pos > 0 && c >= sl->turn_pos) ||
+                              (sl->user_pos > 0 && c >= sl->user_pos);
             if (same && (!cont || c > cont_common)) cont = sl.get(), cont_common = c;
             if (!same)
                 if (const int64_t k = point_on(*sl, sl->seq); k > pointed_at) pointed = sl.get(), pointed_at = k;
@@ -430,7 +449,7 @@ void Engine::worker(Slot &sl) {
         }
         bool released = false;  // the slot's busy bookkeeping ran (normal path, fatal path, or the guard)
         // The per-job bookkeeping under mu_ (the slot goes idle, stats move, the queue gets its chance).
-        const auto release_slot = [&](int64_t snap) {
+        const auto release_slot = [&](int64_t snap, int64_t user_snap) {
             if (released) return;
             released = true;
             std::lock_guard<std::mutex> lock(mu_);
@@ -438,6 +457,10 @@ void Engine::worker(Slot &sl) {
             be_.set_slot_busy(sl.index, false);
             idle_since_ = now_s();
             sl.turn_pos = snap;
+            // The dispatcher may keep routing by the user-turn snapshot only while a fresh kUserSlot snapshot
+            // still sits at that position (user_snap was checked outside the lock, like snap).
+            if (sl.user_pos <= 0 || user_snap != sl.user_pos) sl.user_pos = -1;
+            sl.exporting = false;
             stats_.slot_request[(size_t)sl.index] = 0,
                 stats_.slot_live_tokens[(size_t)sl.index] = (int64_t)sl.seq.size();
             stats_.slot_snapshot_pos[(size_t)sl.index] = snap;
@@ -466,7 +489,7 @@ void Engine::worker(Slot &sl) {
             sl.seq.clear();
             sl.pending = PendingTurn();  // a suspect state is never saved
             sl.needs_reset = true;  // its state is suspect: reset before anything runs on it again
-            release_slot(-1);        // no trustworthy snapshot position after an escape
+            release_slot(-1, -1);    // no trustworthy snapshot position after an escape (clears user_pos too)
             cv_.notify_all();
         };
         try {
@@ -481,6 +504,8 @@ void Engine::worker(Slot &sl) {
                          ex.what());
                 }
                 sl.seq.clear();
+                std::lock_guard<std::mutex> lock(mu_);  // under mu_ like every dispatcher-read field
+                sl.user_pos = -1, sl.exporting = false;
             }
             run(*job, sl);
             if (!sl.fatal_pending.empty()) {
@@ -491,6 +516,7 @@ void Engine::worker(Slot &sl) {
                     failed.swap(queue_);
                     stats_.queued = 0, --stats_.busy;
                     sl.busy = false, sl.running_id = 0, sl.running_key.clear(), stats_.slot_request[(size_t)sl.index] = 0;
+                    sl.user_pos = -1, sl.exporting = false;  // nothing of this slot's state is trustworthy now
                     be_.set_slot_busy(sl.index, false);
                 }
                 released = true;  // that was this slot's idle bookkeeping; the guard must not redo it
@@ -505,7 +531,12 @@ void Engine::worker(Slot &sl) {
             }
             const int64_t snap = sl.be->snapshot_pos(LmBackend::kTurnSlot);  // -1 when poisoned (a Hint): turn_pos
                                                                              // "none", never a save against it
-            release_slot(snap);
+            // A stale position is not -1 after a reset/import: can_restore is the freshness check (runtime/
+            // qwen4exp.cpp), snapshot_pos only names the position; both from the worker, outside mu_.
+            const int64_t user_snap = sl.be->can_restore_snapshot(LmBackend::kUserSlot)
+                                          ? sl.be->snapshot_pos(LmBackend::kUserSlot)
+                                          : -1;
+            release_slot(snap, user_snap);
             cv_.notify_all();
         } catch (const std::exception &ex) {
             escape(ex.what());
@@ -1078,6 +1109,10 @@ void Engine::run(Job &job, Slot &sl) {
     };
     try {
         sink.on_start();
+        {  // this request decides user_pos (before its finish): nothing of the previous one carries over
+            std::lock_guard<std::mutex> lock(mu_);
+            sl.user_pos = -1;
+        }
         // Parked records retired since the last drain go back now, before this request's K/V growth asks
         // the prompt cache for RAM those pages still hold (they are not cache entries any more - only a
         // drain can free them).
@@ -1818,6 +1853,19 @@ void Engine::run(Job &job, Slot &sl) {
         if (res.think_end_blocked > 0)
             slog_row(LogLevel::Debug, "guard", "end of turn blocked inside the think block or a tool call %s time%s (it was the top token)",
                      fmt_n(res.think_end_blocked).c_str(), res.think_end_blocked == 1 ? "" : "s");
+        // The dispatcher's user-turn routing, set before the response goes out: a client rewriting the last user
+        // message sends its next turn while the export below still runs, and waits for this slot (exporting) or
+        // resumes on it after (user_pos). Only a fresh kUserSlot snapshot at this turn's ust counts: can_restore
+        // rules out a stale position (a reset/import leaves it set but dead), snapshot_pos == ust pins the turn.
+        // A cancel before pos == ust never gets here: no unreachable position is ever advertised.
+        const int64_t upos = ust > 0 && sl.be->can_restore_snapshot(LmBackend::kUserSlot) &&
+                                     sl.be->snapshot_pos(LmBackend::kUserSlot) == ust
+                                 ? ust
+                                 : -1;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            sl.exporting = true, sl.user_pos = upos;
+        }
         finish(reason);
         // Captures replay token streams - an image prompt's stream carries image_pad rows without their
         // pixels, so image requests are not captured.
