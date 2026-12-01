@@ -49,6 +49,7 @@
 #include <mutex>
 #include <thread>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -603,6 +604,14 @@ struct Qwen4ExpSeqState {
     friend class Qwen4ExpSession;
 };
 
+// Runtime directional ablation spec (uncensor): per-layer weights + unit direction vector r [D.d].
+struct AblitSpec {
+    int64_t hidden = 0;
+    std::vector<float> attn_w;
+    std::vector<float> mlp_w;
+    std::vector<float> r;
+};
+
 class Qwen4ExpSession {
 public:
     // One serving slot = one Qwen4ExpSeqState; n_slots >= 1 (today's server: n_slots 1, the forward API is
@@ -974,7 +983,18 @@ public:
     std::vector<uint16_t> capture_calibration_hidden_states(const std::vector<int32_t> &prompt_ids,
                                                             int mtp_probe_steps = 64);
 
+    void set_ablit(const AblitSpec &spec);
+    void clear_ablit();
+    bool has_ablit() const { return ablit_.has_value(); }
+
 private:
+    struct AblitState {
+        std::vector<float> attn_w;
+        std::vector<float> mlp_w;
+        DeviceBuffer<float> r;
+    };
+    std::optional<AblitState> ablit_;
+
     const Qwen4ExpModel &m_;
     KvReservationLayout kv_layout_;
     std::vector<std::unique_ptr<Qwen4ExpSeqState>> seqs_;
