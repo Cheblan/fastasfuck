@@ -86,9 +86,7 @@ __global__ void __launch_bounds__(kThreads)
     preview_hist1_kernel(const float *__restrict__ scores, int64_t ld, int64_t n_valid, uint32_t *__restrict__ hist1,
                          uint32_t *__restrict__ row_nan) {
     __shared__ uint32_t lhist[kBins];
-    __shared__ uint32_t lnan;
     for (int i = threadIdx.x; i < kBins; i += kThreads) lhist[i] = 0u;
-    if (threadIdx.x == 0) lnan = 0u;
     __syncthreads();
 
     const int64_t t = blockIdx.y;
@@ -103,14 +101,13 @@ __global__ void __launch_bounds__(kThreads)
             atomicAdd(&lhist[order_key(v) >> 20], 1u);
         }
     }
-    if (my_nan) atomicOr(&lnan, 1u);
+    if (__any(my_nan != 0u) && (threadIdx.x % warpSize) == 0) atomicOr(&row_nan[t], 1u);
     __syncthreads();
     uint32_t *ghist = hist1 + t * kBins;
     for (int i = threadIdx.x; i < kBins; i += kThreads) {
         const uint32_t c = lhist[i];
         if (c) atomicAdd(&ghist[i], c);
     }
-    if (threadIdx.x == 0 && lnan) atomicOr(&row_nan[t], 1u);
 }
 
 __global__ void __launch_bounds__(kThreads)
@@ -279,8 +276,9 @@ __global__ void __launch_bounds__(kThreads)
                                  const uint32_t *__restrict__ expert_err, const uint32_t *__restrict__ attn_err,
                                  const EmbeddingError *__restrict__ emb_err, LogitCand *__restrict__ out_cands,
                                  uint32_t *__restrict__ out_cands_nan, MtpPick *__restrict__ out_picks) {
-    __shared__ float s_val[kDraft2SMaxCap];
-    __shared__ int32_t s_id[kDraft2SMaxCap];
+    extern __shared__ uint32_t smem_cand[];
+    float *s_val = reinterpret_cast<float *>(smem_cand);
+    int32_t *s_id = reinterpret_cast<int32_t *>(smem_cand + cap);
     __shared__ float w_best_v[8];
     __shared__ int32_t w_best_id[8];
     __shared__ int32_t w_best_pos[8];
@@ -570,7 +568,8 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
         static_cast<const uint16_t *>(x_bf16), p.W_q8, p.row_map, cand_idx, cand_cnt, p.cap, row_nan, row_nan,
         exact_vals, exact_ids);
 
-    gather_top20_and_pick_kernel<<<(unsigned)T, kThreads, 0, stream>>>(
+    const size_t gather_lds = (size_t)p.cap * (sizeof(float) + sizeof(int32_t));
+    gather_top20_and_pick_kernel<<<(unsigned)T, kThreads, gather_lds, stream>>>(
         exact_vals, exact_ids, cand_cnt, row_nan, p.cap, inv_T_dev, router_err, expert_err, attn_err, emb_err,
         out_cands, out_cands_nan, out_picks);
 
