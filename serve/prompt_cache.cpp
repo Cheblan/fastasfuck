@@ -181,12 +181,14 @@ PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string finger
 PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string fingerprint, Options options)
     : dir_(std::move(dir)), fingerprint_(std::move(fingerprint)), max_bytes_(max_bytes), opt_(std::move(options)),
       gov_(opt_.ram_margin, [this] { return mem_available(); }) {
-    STRIX_CHECK(!dir_.empty(), "PromptCache: empty directory");
-    STRIX_CHECK(max_bytes >= (1ull << 20), "PromptCache: max_bytes ", max_bytes, ", expected >= 1 MiB");
+    if (opt_.disk) {
+        STRIX_CHECK(!dir_.empty(), "PromptCache: empty directory");
+        STRIX_CHECK(max_bytes >= (1ull << 20), "PromptCache: max_bytes ", max_bytes, ", expected >= 1 MiB");
+    }
     STRIX_CHECK(!fingerprint_.empty() && fingerprint_.size() < kFpBytes, "PromptCache: fingerprint of ",
                 fingerprint_.size(), " chars, expected 1..", kFpBytes - 1);
-    STRIX_CHECK(std::isfinite(opt_.idle_seconds) && opt_.idle_seconds > 0, "PromptCache: idle_seconds ",
-                opt_.idle_seconds, ", expected > 0");
+    STRIX_CHECK(std::isfinite(opt_.idle_seconds) && opt_.idle_seconds >= 0, "PromptCache: idle_seconds ",
+                opt_.idle_seconds, ", expected >= 0 (0 = evict-only)");
     STRIX_CHECK(std::isfinite(opt_.ram_watch_seconds) && opt_.ram_watch_seconds > 0 && opt_.ram_watch_seconds <= 60,
                 "PromptCache: ram_watch_seconds ", opt_.ram_watch_seconds, ", expected 0 < s <= 60");
     STRIX_CHECK(std::isfinite(opt_.room_wait_seconds) && opt_.room_wait_seconds >= 0 && opt_.room_wait_seconds <= 600,
@@ -202,60 +204,62 @@ PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string finger
     STRIX_CHECK(opt_.max_points >= 0, "PromptCache: max_points ", opt_.max_points, ", expected >= 0 (0 = no points)");
     STRIX_CHECK(opt_.max_spares >= 0 && opt_.max_spares <= kMaxSpares, "PromptCache: max_spares ", opt_.max_spares,
                 ", expected 0..", kMaxSpares);
-    fs::create_directories(dir_);
-    // Probe both once, so a broken probe fails here and not on the request path.
+    // Probe memory once, so a broken probe fails here and not on the request path.
     (void)mem_available();
-    (void)disk_free();
     budget_bytes_ = opt_.write_gib_per_hour * (double)(1ull << 30), budget_at_ = now_s();
-    // The disk index: every entry's header and tokens. Anything that doesn't check out goes.
-    std::vector<fs::path> files;
-    for (const auto &de : fs::directory_iterator(dir_)) files.push_back(de.path());
-    std::sort(files.begin(), files.end());
-    const double t = now_s();
-    std::vector<std::pair<EntryPtr, uint64_t>> deltas;  // (entry, base_n): linked to their bases below
-    for (const fs::path &p : files) {
-        const std::string path = p.string();
-        if (p.extension() == ".partial") {  // a write that never finished
-            fs::remove(p);
-            continue;
-        }
-        if (p.extension() != ".pcache") continue;
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        try {
-            STRIX_CHECK(fd >= 0, path, ": open failed: ", std::strerror(errno));
-            const uint64_t size = fs::file_size(p);
-            const Header h = read_header(fd, path, fingerprint_, size);
-            auto e = std::make_shared<Entry>();
-            e->tokens.resize(h.tokens);
-            read_all(fd, e->tokens.data(), e->tokens.size() * 4, kHeaderBytes, path);
-            STRIX_CHECK(strix_hash64(e->tokens.data(), e->tokens.size() * 4) == h.token_hash, path, ": token hash mismatch");
-            e->kind = (Kind)h.kind, e->last_used = ++clock_, e->touched_s = t, e->path = path, e->file_bytes = size;
-            if (h.base_n > 0) deltas.emplace_back(e, h.base_n);
-            entries_.push_back(std::move(e));
-            disk_bytes_ += size;
-        } catch (const std::exception &e) {
-            slog(LogLevel::Warning, "prompt cache: dropping %s", e.what());
-            fs::remove(p);
-            ++stats_.invalid;
-        }
-        if (fd >= 0) ::close(fd);
-    }
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        // Deltas onto their bases: the whole entry of the delta's first base_n tokens. Without it a delta is useless.
-        for (const auto &[d, base_n] : deltas) {
-            const int i = find_locked(d->tokens.data(), (int64_t)base_n);
-            if (i >= 0 && entries_[(size_t)i]->base == nullptr) {
-                d->base = entries_[(size_t)i];
-                ++d->base->dependents;
+    if (opt_.disk) {
+        fs::create_directories(dir_);
+        (void)disk_free();
+        // The disk index: every entry's header and tokens. Anything that doesn't check out goes.
+        std::vector<fs::path> files;
+        for (const auto &de : fs::directory_iterator(dir_)) files.push_back(de.path());
+        std::sort(files.begin(), files.end());
+        const double t = now_s();
+        std::vector<std::pair<EntryPtr, uint64_t>> deltas;  // (entry, base_n): linked to their bases below
+        for (const fs::path &p : files) {
+            const std::string path = p.string();
+            if (p.extension() == ".partial") {  // a write that never finished
+                fs::remove(p);
                 continue;
             }
-            slog(LogLevel::Warning, "prompt cache: dropping %s: a delta whose %s-token base isn't there", d->path.c_str(),
-                 fmt_n((long long)base_n).c_str());
-            remove_locked((size_t)find_locked(d.get()));
-            ++stats_.invalid, ++stats_.deltas_dropped;
+            if (p.extension() != ".pcache") continue;
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            try {
+                STRIX_CHECK(fd >= 0, path, ": open failed: ", std::strerror(errno));
+                const uint64_t size = fs::file_size(p);
+                const Header h = read_header(fd, path, fingerprint_, size);
+                auto e = std::make_shared<Entry>();
+                e->tokens.resize(h.tokens);
+                read_all(fd, e->tokens.data(), e->tokens.size() * 4, kHeaderBytes, path);
+                STRIX_CHECK(strix_hash64(e->tokens.data(), e->tokens.size() * 4) == h.token_hash, path, ": token hash mismatch");
+                e->kind = (Kind)h.kind, e->last_used = ++clock_, e->touched_s = t, e->path = path, e->file_bytes = size;
+                if (h.base_n > 0) deltas.emplace_back(e, h.base_n);
+                entries_.push_back(std::move(e));
+                disk_bytes_ += size;
+            } catch (const std::exception &e) {
+                slog(LogLevel::Warning, "prompt cache: dropping %s", e.what());
+                fs::remove(p);
+                ++stats_.invalid;
+            }
+            if (fd >= 0) ::close(fd);
         }
-        (void)disk_room_locked(0, UINT64_MAX);  // trims the directory to the cap (and the free-space margin)
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            // Deltas onto their bases: the whole entry of the delta's first base_n tokens. Without it a delta is useless.
+            for (const auto &[d, base_n] : deltas) {
+                const int i = find_locked(d->tokens.data(), (int64_t)base_n);
+                if (i >= 0 && entries_[(size_t)i]->base == nullptr) {
+                    d->base = entries_[(size_t)i];
+                    ++d->base->dependents;
+                    continue;
+                }
+                slog(LogLevel::Warning, "prompt cache: dropping %s: a delta whose %s-token base isn't there", d->path.c_str(),
+                     fmt_n((long long)base_n).c_str());
+                remove_locked((size_t)find_locked(d.get()));
+                ++stats_.invalid, ++stats_.deltas_dropped;
+            }
+            (void)disk_room_locked(0, UINT64_MAX);  // trims the directory to the cap (and the free-space margin)
+        }
     }
     thread_ = std::thread([this] { writer(); });
 }
@@ -265,20 +269,22 @@ PromptCache::~PromptCache() {
     const double t0 = now_s();
     std::unique_lock<std::mutex> lock(mu_);
     shutting_down_ = true;
-    std::vector<EntryPtr> todo;
-    for (const EntryPtr &e : entries_)
-        if (e->in_ram() && e->path.empty() && !e->queued && !e->ram_only) todo.push_back(e);
-    std::sort(todo.begin(), todo.end(), [](const EntryPtr &a, const EntryPtr &b) { return a->last_used > b->last_used; });
-    for (const EntryPtr &e : todo)
-        if (!e->queued) enqueue_locked(e, Why::Shutdown);  // (a delta's enqueue may have queued its base already)
-    cv_.notify_all();
-    const bool done = idle_cv_.wait_for(lock, std::chrono::duration<double>(opt_.shutdown_seconds),
-                                        [&] { return queue_.empty() && !writing_; });
-    if (!done)
-        slog(LogLevel::Warning, "prompt cache: shutdown flush stopped after %s s, %s writes not done",
-                     fmt_rate(now_s() - t0, 0).c_str(), fmt_n((long long)queue_.size()).c_str());
-    for (Job &j : queue_) j.e->queued = false;
-    queue_.clear(), pending_bytes_ = 0;
+    if (opt_.disk) {
+        std::vector<EntryPtr> todo;
+        for (const EntryPtr &e : entries_)
+            if (e->in_ram() && e->path.empty() && !e->queued && !e->ram_only) todo.push_back(e);
+        std::sort(todo.begin(), todo.end(), [](const EntryPtr &a, const EntryPtr &b) { return a->last_used > b->last_used; });
+        for (const EntryPtr &e : todo)
+            if (!e->queued) enqueue_locked(e, Why::Shutdown);  // (a delta's enqueue may have queued its base already)
+        cv_.notify_all();
+        const bool done = idle_cv_.wait_for(lock, std::chrono::duration<double>(opt_.shutdown_seconds),
+                                            [&] { return queue_.empty() && !writing_; });
+        if (!done)
+            slog(LogLevel::Warning, "prompt cache: shutdown flush stopped after %s s, %s writes not done",
+                         fmt_rate(now_s() - t0, 0).c_str(), fmt_n((long long)queue_.size()).c_str());
+        for (Job &j : queue_) j.e->queued = false;
+        queue_.clear(), pending_bytes_ = 0;
+    }
     stop_ = true;
     lock.unlock();
     cv_.notify_all();
@@ -298,6 +304,7 @@ uint64_t PromptCache::mem_available() const {
 }
 
 uint64_t PromptCache::disk_free() const {
+    if (!opt_.disk) return 0;
     if (opt_.disk_free) return opt_.disk_free();
     struct statvfs s {};
     STRIX_CHECK(::statvfs(dir_.c_str(), &s) == 0, "PromptCache: statvfs('", dir_, "') failed: ", std::strerror(errno));
@@ -367,6 +374,14 @@ void PromptCache::release_locked(Entry &e) {
     // (drop_ram, deferring as in remove_locked). An import_state whose base was dropped over it used to get a
     // moved-from buffer and fail the request with "null input".
     if (--e.readers == 0 && (e.dead || e.drop_ram)) {
+        if (!e.dead && e.path.empty()) {
+            // Never leave a live entry with neither RAM nor a disk file (e.g. its disk file was unlinked while a
+            // deferred drop_ram was pending). Remove it from the index and cascade to any dependent deltas.
+            if (const int i = find_locked(&e); i >= 0) {
+                remove_locked((size_t)i, true);
+                return;
+            }
+        }
         drop_ram_locked(e, true);
         if (!e.dead) e.drop_ram = false;  // a kept entry can come back to RAM (a disk read promotes it) and leave again
     }
@@ -748,12 +763,12 @@ bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer st
     if (const int i = find_locked(tokens.data(), (int64_t)tokens.size()); i >= 0) {
         Entry &e = *entries_[(size_t)i];
         e.last_used = ++clock_, e.touched_s = now_s(), e.no_room = false;  // already there
-        if (!ram_only) e.ram_only = false;  // a request that may continue it wants it on disk too
-        if (!e.in_ram() && !e.dead) {  // on disk only: this copy saves the next hit a read
+        if (!ram_only && opt_.disk) e.ram_only = false;  // a request that may continue it wants it on disk too
+        if (!e.in_ram() && !e.dead && (paged.empty() || e.dependents == 0)) {  // on disk only: this copy saves the next hit a read
             ram_bytes_ += state.capacity() + page_bytes;
             e.ram = std::move(state), e.paged = std::move(paged);
             make_room_locked();
-        } else {  // it has a state already: this copy is surplus, and its pages go back
+        } else {  // it has a state already (or paged over a base with deltas): this copy is surplus, and its pages go back
             keep_spare_locked(std::move(state));
             if (!paged.empty()) retired_.push_back(paged.parked_id), paged = PagedState();
         }
@@ -798,7 +813,7 @@ bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer st
     if (!base) prefault_bytes_ = state.size() + page_bytes + opt_.prefault_headroom;
     auto e = std::make_shared<Entry>();
     e->tokens = std::move(tokens), e->kind = kind, e->last_used = ++clock_, e->touched_s = now_s();
-    e->ram_only = ram_only, e->saved_by = saved_by;
+    e->ram_only = ram_only || !opt_.disk, e->saved_by = saved_by;
     if (base) {
         e->base = base, ++base->dependents;
         ++stats_.delta_puts, stats_.delta_bytes += (int64_t)(state.size() + page_bytes);
@@ -849,7 +864,9 @@ bool PromptCache::disk_room_locked(uint64_t need, uint64_t last_used) {
         STRIX_CHECK(lru != nullptr, "PromptCache: ", disk_bytes_, " bytes on disk, ", need, " more wanted under a cap of ",
                     cap, ", and no entry left to evict (the evictable count said ", evictable, ")");
         ++stats_.evicted;
-        if (lru->in_ram() || lru->queued) unlink_locked(*lru), lru->no_room = true;  // RAM keeps it
+        const bool ram_keeps =
+            (lru->in_ram() && !lru->drop_ram && (lru->paged.empty() || lru->dependents == 0)) || lru->queued;
+        if (ram_keeps) unlink_locked(*lru), lru->no_room = true;  // RAM keeps it
         else remove_locked((size_t)find_locked(lru));
     }
     return true;
@@ -862,6 +879,7 @@ uint64_t PromptCache::write_bytes_locked(const Entry &e) const {
 }
 
 void PromptCache::enqueue_locked(const EntryPtr &e, Why why) {
+    STRIX_CHECK(opt_.disk, "PromptCache::enqueue_locked called in RAM-only mode");
     // A delta reaches the disk only with its base: the base's write goes first (the queue is FIFO).
     if (e->base && e->base->path.empty() && !e->base->queued) {
         STRIX_CHECK(e->base->in_ram(), "PromptCache: a delta's base of ", e->base->tokens.size(),
@@ -1146,6 +1164,10 @@ void PromptCache::summary_locked(double now) {
          fmt_n(ram_n).c_str(), fmt_rate(ram_bytes_ / 1e9, 1).c_str(), fmt_rate(spare_bytes_ / 1e9, 1).c_str(),
          fmt_rate(gov_.available() / gib, 1).c_str(), fmt_rate(gov_.floor() / gib, 0).c_str(),
          opt_.status_note.empty() ? "" : "; ", opt_.status_note.c_str());
+    if (!opt_.disk) {
+        slog(LogLevel::Debug, "%sdisk off (RAM-only mode)", kCont);
+        return;
+    }
     char budget[64] = "no write budget";
     if (opt_.write_gib_per_hour > 0)
         std::snprintf(budget, sizeof budget, "write budget %s of %s GiB left this hour",
@@ -1159,7 +1181,7 @@ void PromptCache::summary_locked(double now) {
 }
 
 void PromptCache::write_idle_locked(double now) {
-    if (shutting_down_) return;
+    if (shutting_down_ || !opt_.disk || opt_.idle_seconds <= 0) return;
     const uint64_t reserve = idle_write_reserve_locked();
     for (const EntryPtr &e : entries_) {
         if (!e->in_ram() || !e->path.empty() || e->queued || e->no_room || e->ram_only ||
@@ -1301,7 +1323,8 @@ PromptCacheStats PromptCache::stats() const {
 void PromptCache::writer() {
     set_idle_io_priority();
     // The idle rule's scan: a quarter of idle_seconds, between 0.05 and 30 s. The margin watch runs more often.
-    const double scan_s = std::clamp(opt_.idle_seconds / 4, 0.05, 30.0);
+    const double scan_s =
+        (opt_.disk && opt_.idle_seconds > 0) ? std::clamp(opt_.idle_seconds / 4, 0.05, 30.0) : 30.0;
     const double wake_s = std::min(scan_s, opt_.ram_watch_seconds);
     double scan_at = now_s() + scan_s, watch_at = now_s() + opt_.ram_watch_seconds;
     for (;;) {
@@ -1360,7 +1383,7 @@ void PromptCache::writer() {
             std::lock_guard<std::mutex> lock(mu_);
             ++stats_.write_failures;
             // An eviction's entry can't stay in RAM (that's why it left) and has no file: it's gone.
-            if (job.e->drop_ram && !job.e->dead)
+            if (!job.e->dead && (job.e->drop_ram || (!job.e->in_ram() && job.e->path.empty())))
                 if (const int i = find_locked(job.e.get()); i >= 0) remove_locked((size_t)i);
             hb.take(this);
         }
@@ -1609,9 +1632,15 @@ void PromptCache::write_entry(Job &job) {
         fs::rename(partial, path);
         ok = true;
     } catch (...) {
+        Handback hb;
         std::lock_guard<std::mutex> lock(mu_);
+        const bool must_remove = e.drop_ram || releasing;
         e.queued = false, e.releasing = false;
         release_locked(e);
+        if (must_remove && !e.dead && e.path.empty()) {
+            if (const int i = find_locked(&e); i >= 0) remove_locked((size_t)i);
+        }
+        hb.take(this);
         throw;
     }
     Handback hb;

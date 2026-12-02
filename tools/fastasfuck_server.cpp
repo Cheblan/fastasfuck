@@ -176,9 +176,14 @@ int run(int argc, char **argv) {
     const int64_t chunk_shared = settings.integer("chunk-shared");
     const float yarn_factor = (float)settings.number("rope-yarn-factor");
     const std::string cache_dir = settings.text("prompt-cache-dir");
-    const bool prompt_cache_enabled = settings.on("prompt-cache");
-    const int64_t cache_gib = prompt_cache_enabled ? settings.integer("prompt-cache-gib") : 0;
+    const std::string prompt_cache_mode = settings.text("prompt-cache");
+    STRIX_CHECK(prompt_cache_mode == "on" || prompt_cache_mode == "ram" || prompt_cache_mode == "off",
+                "fastasfuck_server: --prompt-cache '", prompt_cache_mode, "', expected on, ram or off");
+    const bool prompt_cache_ram_only = (prompt_cache_mode == "ram");
+    const int64_t cache_gib = prompt_cache_mode == "on" ? settings.integer("prompt-cache-gib") : 0;
+    const bool use_prompt_cache = prompt_cache_ram_only || cache_gib > 0;
     PromptCache::Options cache_opts;
+    cache_opts.disk = !prompt_cache_ram_only;
     cache_opts.ram_margin = (uint64_t)settings.integer("prompt-cache-ram-margin-gib") << 30;
     cache_opts.idle_seconds = settings.number("prompt-cache-idle-s");
     cache_opts.write_gib_per_hour = settings.number("prompt-cache-write-gib-per-hour");
@@ -391,7 +396,7 @@ int run(int argc, char **argv) {
         mi.adapt = parse_low_memory(settings.text("low-memory"));
         mi.mem_available = proc_mem_available();
         mi.gpu_bytes = (uint64_t)gpu_total;
-        mi.prompt_cache = cache_gib > 0;
+        mi.prompt_cache = use_prompt_cache;
         mi.ram_margin = cache_opts.ram_margin;
         mi.capacity = slot_capacity;
         mi.state_bytes = [&backend](int64_t n) { return backend.state_bytes_at(n); };
@@ -420,13 +425,20 @@ int run(int argc, char **argv) {
         degraded = plan.status;
     }
     std::unique_ptr<PromptCache> cache;
-    if (cache_gib > 0) {
+    if (prompt_cache_ram_only) {
+        cache = std::make_unique<PromptCache>("", 0, backend.state_fingerprint(), cache_opts);
+        slog(LogLevel::Info, "startup: prompt cache: RAM-only mode (zero disk I/O), margin %.0f GiB",
+             (double)cache_opts.ram_margin / (1ull << 30));
+    } else if (cache_gib > 0) {
         cache = std::make_unique<PromptCache>(cache_dir, (uint64_t)cache_gib << 30, backend.state_fingerprint(), cache_opts);
         const PromptCacheStats s = cache->stats();
         slog(LogLevel::Info, "startup: prompt cache %s: %lld entries, %.1f of %lld GiB (%lld invalid dropped)",
              cache_dir.c_str(), (long long)s.entries, (double)s.bytes / (1ull << 30), (long long)cache_gib, (long long)s.invalid);
-        slog(LogLevel::Info, "startup: prompt cache RAM tier: margin %.0f GiB, idle write after %.0f s, budget %.0f GiB/h, "
-             "disk free margin %.0f GiB", (double)cache_opts.ram_margin / (1ull << 30), cache_opts.idle_seconds,
+        const std::string idle_desc =
+            cache_opts.idle_seconds <= 0 ? "idle write off (evict-only)"
+                                         : "idle write after " + std::to_string((long long)cache_opts.idle_seconds) + " s";
+        slog(LogLevel::Info, "startup: prompt cache RAM tier: margin %.0f GiB, %s, budget %.0f GiB/h, "
+             "disk free margin %.0f GiB", (double)cache_opts.ram_margin / (1ull << 30), idle_desc.c_str(),
              cache_opts.write_gib_per_hour, (double)cache_opts.disk_free_margin / (1ull << 30));
         // Disk space (logged only; whether low space should adapt too is open): the cap is reachable when the
         // filesystem's free space minus the free margin covers what the cache doesn't hold yet. Short of it, the cache

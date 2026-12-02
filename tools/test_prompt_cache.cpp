@@ -1,0 +1,296 @@
+#include "common/check.hpp"
+#include "serve/engine.hpp"
+#include "serve/prompt_cache.hpp"
+#include "serve/server_config.hpp"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace strix;
+namespace fs = std::filesystem;
+
+struct TempDir {
+    std::string path;
+    explicit TempDir(const std::string &tag) {
+        path = "/var/tmp/strix_test_pcache_" + tag + "_" + std::to_string((long long)::getpid());
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        ::chmod(path.c_str(), 0755);
+        fs::remove_all(path, ec);
+    }
+};
+
+std::vector<int32_t> make_tokens(int64_t n, int32_t seed = 100) {
+    std::vector<int32_t> t((size_t)n);
+    for (int64_t i = 0; i < n; ++i) t[(size_t)i] = seed + (int32_t)i;
+    return t;
+}
+
+HostBuffer make_state(size_t bytes, uint8_t fill) {
+    HostBuffer b(bytes);
+    std::memset(b.data(), fill, bytes);
+    return b;
+}
+
+// Regression test for Bug #1:
+// Base B is evicted from RAM (drop_ram = true) and queued to write_entry(), which fails (EACCES on dir).
+// write_entry()'s catch(...) used to call release_locked(B) which cleared B.drop_ram = false, so writer()'s
+// catch skipped remove_locked(B), leaving B alive with neither RAM nor disk file while delta D still referenced B.
+void test_bug1_write_failure_drops_base_and_delta() {
+    TempDir dir("bug1");
+    std::atomic<uint64_t> fake_avail{1ull << 30};
+
+    PromptCache::Options opts;
+    opts.ram_margin = 100ull << 20;
+    opts.idle_seconds = 3600;
+    opts.write_gib_per_hour = 0;
+    opts.disk_free_margin = 0;
+    opts.prefault = false;
+    opts.max_spares = 0;
+    opts.room_wait_seconds = 0.2;
+    opts.mem_available = [&] { return fake_avail.load(); };
+    opts.disk_free = [] { return 100ull << 30; };
+
+    PromptCache cache(dir.path, 64ull << 20, "test-fp-bug1", opts);
+    const std::vector<int32_t> base_tok = make_tokens(500, 10);
+    const std::vector<int32_t> delta_tok = make_tokens(600, 10);  // extends base_tok
+
+    STRIX_CHECK(cache.put(base_tok, PromptCache::Kind::System, make_state(256 << 10, 0x11)), "put base failed");
+    STRIX_CHECK(cache.put(delta_tok, PromptCache::Kind::Turn, make_state(64 << 10, 0x22), false, 500),
+                "put delta failed");
+
+    // Make directory read-only so write_entry() fails on open(partial, O_CREAT).
+    STRIX_CHECK(::chmod(dir.path.c_str(), 0555) == 0, "chmod 0555 failed");
+
+    // Trigger RAM eviction of base_tok (and/or delta_tok).
+    fake_avail.store(50ull << 20);
+    (void)cache.make_room_for(128 << 10);
+    cache.flush();
+
+    ::chmod(dir.path.c_str(), 0755);
+    fake_avail.store(1ull << 30);
+
+    const PromptCacheStats st = cache.stats();
+    STRIX_CHECK(st.write_failures >= 1, "expected at least 1 write failure, got ", st.write_failures);
+    STRIX_CHECK(!cache.contains(base_tok.data(), (int64_t)base_tok.size()),
+                "zombie base still in cache after eviction write failure");
+    STRIX_CHECK(!cache.contains(delta_tok.data(), (int64_t)delta_tok.size()),
+                "orphaned delta still in cache after base write failure");
+
+    // Subsequent operations must not crash.
+    cache.write_idle();
+    cache.flush();
+    std::printf("  [PASS] test_bug1_write_failure_drops_base_and_delta\n");
+}
+
+// Regression test for Bug #2:
+// Base B has drop_ram = true (evicted from RAM while queued/writing) AND readers > 0 (a concurrent with_state
+// holds its RAM). Once B finishes writing to disk, disk_room_locked() evicts B's file from disk while B->readers > 0.
+// When the reader exits, release_locked(B) must remove B (and cascade to D) instead of dropping RAM and leaving
+// a zombie base in entries_.
+void test_bug2_disk_evict_with_deferred_drop_ram() {
+    TempDir dir("bug2");
+    std::atomic<uint64_t> fake_avail{1ull << 30};
+
+    PromptCache::Options opts;
+    opts.ram_margin = 100ull << 20;
+    opts.idle_seconds = 0.02;
+    opts.write_gib_per_hour = 0;
+    opts.disk_free_margin = 0;
+    opts.prefault = false;
+    opts.max_spares = 0;
+    opts.room_wait_seconds = 0.05;
+    opts.mem_available = [&] { return fake_avail.load(); };
+    opts.disk_free = [] { return 100ull << 30; };
+
+    // Small 2.2 MiB disk cap so a newer 1.2 MiB entry evicts B (1 MiB) from disk.
+    PromptCache cache(dir.path, (2200ull << 10), "test-fp-bug2", opts);
+
+    // Slow entry S_slow (1.5 MiB) queued ahead of B keeps the writer busy while we pin B in with_state().
+    // Wait: S_slow would also consume disk cap, so keep S_slow smaller or let S_slow be 1 MiB and B be 1 MiB,
+    // and let X be 1.5 MiB so X evicts both S_slow and B!
+    const std::vector<int32_t> slow_tok = make_tokens(400, 10000);
+    const std::vector<int32_t> base_tok = make_tokens(500, 10);
+    const std::vector<int32_t> delta_tok = make_tokens(600, 10);
+    const std::vector<int32_t> newer_tok = make_tokens(700, 20000);
+
+    STRIX_CHECK(cache.put(slow_tok, PromptCache::Kind::System, make_state(1 << 20, 0x01)), "put slow failed");
+    STRIX_CHECK(cache.put(base_tok, PromptCache::Kind::System, make_state(1 << 20, 0x11)), "put base failed");
+    STRIX_CHECK(cache.put(delta_tok, PromptCache::Kind::Turn, make_state(128 << 10, 0x22), false, 500),
+                "put delta failed");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    cache.write_idle();  // queues slow_tok, base_tok, delta_tok
+
+    bool hit = cache.with_state(base_tok, (int64_t)base_tok.size(), [&](const HostBuffer &, int64_t, int64_t) {
+        // B is now pinned with readers >= 1. Mark B for drop_ram while it's queued/writing, then flush to disk.
+        fake_avail.store(50ull << 20);
+        (void)cache.make_room_for(64 << 10);
+        cache.flush();
+        fake_avail.store(1ull << 30);
+
+        // Now put a newer 1.5 MiB entry and write it to disk, forcing disk_room_locked to evict B.
+        STRIX_CHECK(cache.put(newer_tok, PromptCache::Kind::System, make_state(1536 << 10, 0x33)), "put newer failed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        cache.write_idle();
+        cache.flush();
+    });
+    STRIX_CHECK(hit, "expected with_state(base_tok) to hit");
+
+    // Regardless of whether B was still queued when make_room_for ran or was evicted directly,
+    // B must never be left in a zombie state (neither in RAM nor on disk) with D still in the cache.
+    const bool has_b = cache.contains(base_tok.data(), (int64_t)base_tok.size());
+    const bool has_d = cache.contains(delta_tok.data(), (int64_t)delta_tok.size());
+    if (has_b) {
+        STRIX_CHECK(cache.in_ram(base_tok.data(), (int64_t)base_tok.size()) ||
+                        cache.on_disk(base_tok.data(), (int64_t)base_tok.size()),
+                    "zombie base left in cache after reader release");
+    } else {
+        STRIX_CHECK(!has_d, "orphaned delta left in cache after base removal");
+    }
+    cache.write_idle();
+    cache.flush();
+    std::printf("  [PASS] test_bug2_disk_evict_with_deferred_drop_ram\n");
+}
+
+void test_ram_only_mode() {
+    std::atomic<uint64_t> fake_avail{1ull << 30};
+
+    PromptCache::Options opts;
+    opts.disk = false;
+    opts.ram_margin = 100ull << 20;
+    opts.idle_seconds = 0.01;
+    opts.prefault = false;
+    opts.max_spares = 0;
+    opts.room_wait_seconds = 0.05;
+    opts.mem_available = [&] { return fake_avail.load(); };
+
+    // Empty dir and 0 max_bytes must be accepted in RAM-only mode without touching any filesystem.
+    PromptCache cache("", 0, "test-fp-ram", opts);
+    const std::vector<int32_t> base_tok = make_tokens(500, 10);
+    const std::vector<int32_t> delta_tok = make_tokens(600, 10);
+
+    STRIX_CHECK(cache.put(base_tok, PromptCache::Kind::System, make_state(256 << 10, 0x11)), "put base failed");
+    STRIX_CHECK(cache.put(delta_tok, PromptCache::Kind::Turn, make_state(64 << 10, 0x22), false, 500),
+                "put delta failed");
+
+    bool from_ram = false;
+    bool hit = cache.with_state(delta_tok, (int64_t)delta_tok.size(),
+                                [&](const HostBuffer &, int64_t, int64_t) {}, &from_ram);
+    STRIX_CHECK(hit && from_ram, "expected RAM hit in RAM-only mode");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    cache.write_idle();
+    cache.flush();
+    PromptCacheStats st = cache.stats();
+    STRIX_CHECK(st.writes == 0 && st.disk_entries == 0 && st.bytes == 0,
+                "RAM-only mode must never write to disk");
+
+    // Evict from RAM under memory pressure -> dropped cleanly without disk writes.
+    fake_avail.store(50ull << 20);
+    (void)cache.make_room_for(64 << 10);
+    cache.flush();
+    st = cache.stats();
+    STRIX_CHECK(st.ram_only_dropped >= 1 && st.writes == 0,
+                "RAM-only eviction should drop entries without disk writes");
+    std::printf("  [PASS] test_ram_only_mode\n");
+}
+
+void test_evict_only_mode() {
+    TempDir dir("evict_only");
+    std::atomic<uint64_t> fake_avail{1ull << 30};
+
+    PromptCache::Options opts;
+    opts.disk = true;
+    opts.ram_margin = 100ull << 20;
+    opts.idle_seconds = 0;  // evict-only: never write on idle timer
+    opts.write_gib_per_hour = 0;
+    opts.disk_free_margin = 0;
+    opts.prefault = false;
+    opts.max_spares = 0;
+    opts.room_wait_seconds = 0.5;
+    opts.mem_available = [&] { return fake_avail.load(); };
+    opts.disk_free = [] { return 100ull << 30; };
+
+    PromptCache cache(dir.path, 64ull << 20, "test-fp-evict-only", opts);
+    const std::vector<int32_t> tok = make_tokens(500, 77);
+    STRIX_CHECK(cache.put(tok, PromptCache::Kind::System, make_state(256 << 10, 0x44)), "put failed");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    cache.write_idle();
+    cache.flush();
+    STRIX_CHECK(cache.stats().writes == 0 && !cache.on_disk(tok.data(), (int64_t)tok.size()),
+                "evict-only mode must not write on idle");
+
+    fake_avail.store(50ull << 20);
+    (void)cache.make_room_for(64 << 10);
+    cache.flush();
+    const PromptCacheStats st = cache.stats();
+    STRIX_CHECK(st.writes_evict >= 1 && cache.on_disk(tok.data(), (int64_t)tok.size()),
+                "evict-only mode must write on RAM eviction");
+    std::printf("  [PASS] test_evict_only_mode\n");
+}
+
+void test_config_options() {
+    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    STRIX_CHECK(s.text("prompt-cache") == "on", "default prompt-cache should be 'on'");
+    STRIX_CHECK(s.number("prompt-cache-idle-s") == 3600.0, "default prompt-cache-idle-s should be 3600");
+
+    s.load({"--prompt-cache", "ram", "--prompt-cache-idle-s", "0"});
+    STRIX_CHECK(s.text("prompt-cache") == "ram", "expected prompt-cache=ram");
+    STRIX_CHECK(s.number("prompt-cache-idle-s") == 0.0, "expected prompt-cache-idle-s=0");
+    std::printf("  [PASS] test_config_options\n");
+}
+
+void test_slot_lru_scoring() {
+    // 1. Small 16k (idle 20s, heat 1) vs large 500k (idle 60s, heat 1): 16k has higher eff_idle -> evicted first.
+    const double s_16k = slot_evict_effective_idle(20.0, 16384, 1.0);
+    const double s_500k = slot_evict_effective_idle(60.0, 500000, 1.0);
+    STRIX_CHECK(s_16k > s_500k, "16k idle 20s should evict before 500k idle 60s");
+
+    // 2. 3x 500k (idle 120s, heat 1) vs active 250k (idle 30s, heat 6): 500k evicted first.
+    const double s_500k_120 = slot_evict_effective_idle(120.0, 500000, 1.0);
+    const double s_250k_hot = slot_evict_effective_idle(30.0, 250000, 6.0);
+    STRIX_CHECK(s_500k_120 > s_250k_hot, "stale 500k should evict before active hot 250k");
+
+    // 3. Anti-stickiness: abandoned hot 250k (idle 900s, heat 10) vs fresh 32k (idle 60s, heat 1): 250k evicted first.
+    const double s_250k_abandoned = slot_evict_effective_idle(900.0, 250000, 10.0);
+    const double s_32k_fresh = slot_evict_effective_idle(60.0, 32768, 1.0);
+    STRIX_CHECK(s_250k_abandoned > s_32k_fresh, "abandoned hot 250k must not stick forever");
+
+    // 4. Equal freshness & heat: 250k vs 500k (both idle 30s, heat 3): 250k evicted first.
+    const double s_250k_eq = slot_evict_effective_idle(30.0, 250000, 3.0);
+    const double s_500k_eq = slot_evict_effective_idle(30.0, 500000, 3.0);
+    STRIX_CHECK(s_250k_eq > s_500k_eq, "equal freshness & heat should evict smaller 250k before 500k");
+    std::printf("  [PASS] test_slot_lru_scoring\n");
+}
+
+}  // namespace
+
+int main() {
+    std::printf("Running prompt cache & slot LRU tests...\n");
+    test_bug1_write_failure_drops_base_and_delta();
+    test_bug2_disk_evict_with_deferred_drop_ram();
+    test_ram_only_mode();
+    test_evict_only_mode();
+    test_config_options();
+    test_slot_lru_scoring();
+    std::printf("All prompt cache & slot LRU tests passed!\n");
+    return 0;
+}
