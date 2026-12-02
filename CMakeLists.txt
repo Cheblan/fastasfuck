@@ -182,7 +182,8 @@ add_library(strix_kernels STATIC)
 strix_hip_sources(strix_kernels kernels/norm.hip kernels/embedding.hip kernels/linear.hip kernels/linear_q4.hip kernels/linear_q5.hip kernels/linear_q6.hip kernels/linear_q8.hip
     kernels/swiglu.hip kernels/rope.hip kernels/attention_gqa.hip kernels/gdn.hip
     kernels/residual.hip kernels/ablit.hip kernels/moe_router.hip kernels/moe_grouped.hip kernels/wmma.hip kernels/linear_wmma.hip kernels/hc_wmma.hip kernels/hc.hip kernels/ple.hip kernels/qsa_indexer.hip
-    kernels/mtp_pick.hip kernels/logits_topk.hip kernels/logits_bias.hip kernels/draft2s.hip kernels/vision.hip kernels/kv8.hip)
+    kernels/mtp_pick.hip kernels/logits_topk.hip kernels/logits_bias.hip kernels/draft2s.hip kernels/vision.hip kernels/kv8.hip
+    kernels/fwht.hip kernels/linear_ht4.hip kernels/moe_ht4.hip)
 target_include_directories(strix_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
 target_link_libraries(strix_kernels PUBLIC strix_rocm strix_formats)
 
@@ -303,6 +304,9 @@ target_link_libraries(test_draft2s PRIVATE strix_model strix_kernels strix_forma
 
 add_executable(test_ablit tools/test_ablit.cpp)
 target_link_libraries(test_ablit PRIVATE strix_serve_model)
+
+add_executable(bench_ht4 tools/bench_ht4.cpp)
+target_link_libraries(bench_ht4 PRIVATE strix_kernels strix_formats strix_runtime)
 
 
 
