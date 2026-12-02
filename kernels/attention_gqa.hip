@@ -532,6 +532,7 @@ __global__ void __launch_bounds__(kWWaves * 32) __attribute__((amdgpu_waves_per_
         const int32_t k1 = k0 + 16;
         if (k1 < ke32) {
             if (GATHER && (uint32_t)(k1 - kb32) % kKeyChunk == 0) {
+                if constexpr (kDeferK) lds_barrier();
                 fill_table(k1);
                 lds_barrier();
             }
@@ -597,6 +598,7 @@ __global__ void __launch_bounds__(kWWaves * 32) __attribute__((amdgpu_waves_per_
     // The block's partial for rows < G: m, l from the wave owning the row, O from each wave's dims.
     if constexpr (SingleSplit) {
         (void)ws;
+        lds_barrier();  // all waves done reading the last tile's s_alpha
 #pragma unroll
         for (int v = 0; v < 8; ++v) {
             const int r = 2 * v + half;
