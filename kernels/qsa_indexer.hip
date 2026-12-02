@@ -163,13 +163,13 @@ __global__ void __launch_bounds__(kThreads)
 // 1 / sqrt(D) scale and the causal visibility (row t keeps its (pos0 + t + 1) / 4 complete blocks) at the store. The
 // products are exact in FP32 as in scores_kernel; only the summation order and the matrix units' accumulation differ
 // (FP32 noise, wmma.hpp). The scalar kernel above stays for decode / verify (small T) and F32 activations.
-constexpr int kSwKeys = 64, kSwQ = 64, kSwWaves = kSwQ / 16, kSwThreads = kSwWaves * 32;
+constexpr int kSwKeys = 64, kSwQ = 128, kSwWaves = kSwQ / 16, kSwThreads = kSwWaves * 32;
 constexpr int64_t kQsaScoresWmmaMinT = 64;  // below: the scalar kernel (decode, MTP verifies, short prefill tails)
 
 __global__ void __launch_bounds__(kSwThreads)
     scores_wmma_kernel(const uint16_t *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t pos0, int H, int D,
                        const uint16_t *bk, int64_t cap, int64_t nb, float *scores, int64_t ld) {
-    __shared__ __attribute__((aligned(16))) uint16_t ks[kSwKeys * (kMaxD + 8)];
+    extern __shared__ __attribute__((aligned(16))) uint16_t ks[];  // kSwKeys * (D + 8)
     const int kld = D + 8;  // padded row (16-byte multiple)
     const int64_t b0 = (int64_t)blockIdx.x * kSwKeys;
     // The 64 keys' rows: element (b, d) of the block-key cache sits at ((d / 8) * cap + b) * 8 + d % 8.
@@ -961,7 +961,8 @@ void qsa_scores(const void *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t po
         STRIX_CHECK(wmma_ok, fn, ": the matrix-unit path needs BF16 activations, D % 16 == 0 and 16-byte aligned query "
                     "rows (act ", act_name(act), ", D = ", D, ", q_ts = ", q_ts, ", q_hs = ", q_hs, ", q = ", q, ")");
         // The scale before the relu sum is applied after it, as in scores_kernel: s / sqrt(D).
-        scores_wmma_kernel<<<(unsigned)((nb + kSwKeys - 1) / kSwKeys), kSwThreads, 0, stream>>>(
+        const size_t ks_bytes = (size_t)kSwKeys * (size_t)(D + 8) * sizeof(uint16_t);
+        scores_wmma_kernel<<<(unsigned)((nb + kSwKeys - 1) / kSwKeys), kSwThreads, ks_bytes, stream>>>(
             static_cast<const uint16_t *>(q), q_ts, q_hs, T, pos0, (int)H, (int)D,
             static_cast<const uint16_t *>(block_keys), cap_blocks, nb, scores, ld);
         STRIX_HIP_CHECK_LAUNCH(fn, " wmma T=", T, " pos0=", pos0, " blocks=", nb);

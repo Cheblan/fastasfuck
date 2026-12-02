@@ -308,7 +308,7 @@ static_assert(kDW % 32 == 0 && 8 % kWWaves == 0, "wave split: whole 32-dim steps
 // Row stride (BF16 elements) of the transposed V tile [kDW][16 keys] and of P [16][16] in LDS: 10 words, so the 16
 // rows a WMMA fragment load reads fall in distinct banks (a stride of 16 elements put rows l and l + 4 in one bank).
 constexpr int kTLd = 20;
-constexpr int kKeyChunk = 256;  // keys per position-table fill (a multiple of the 16-key tile)
+constexpr int kKeyChunk = 128;  // keys per position-table fill (a multiple of the 16-key tile)
 // The 8-bit K's deferred path (kDeferK) up to this many tokens a call: unstaged, gathered at 96k it is -4 .. -8% at
 // M = 16-48, flat at 64, +1% from 96 (where staging usually takes over anyway: kv8_stage_pays).
 constexpr int64_t kDeferKMaxTokens = 64;
@@ -337,9 +337,9 @@ __global__ void __launch_bounds__(kWWaves * 32) __attribute__((amdgpu_waves_per_
                                   uint32_t *err, const uint16_t *gate = nullptr, uint16_t *out = nullptr) {
     __shared__ __attribute__((aligned(16))) float sp[kWWaves][8][32];  // S partials, [wave][element v][lane]
     __shared__ __attribute__((aligned(16))) uint16_t vt[kWWaves][kDW * kTLd];
-    __shared__ __attribute__((aligned(16))) uint16_t ps[2][16 * kTLd];  // P hi, lo [row][key] (shared)
+    __shared__ __attribute__((aligned(16))) uint16_t ps[One ? 1 : 2][16 * kTLd];  // P hi, lo [row][key] (shared)
     __shared__ float s_alpha[16];                                        // this tile's rescale factor per row
-    __shared__ int32_t kpos[kKeyChunk];  // positions of the current chunk's keys (GATHER), resolved once
+    __shared__ int32_t kpos[GATHER ? kKeyChunk : 1];  // positions of the current chunk's keys (GATHER), resolved once
     // 8-bit K through Kv8Reader (kDeferK): a tile's K loads only raw codes (or a BF16 exact row) a tile ahead, and its
     // per-channel params once per 4-key quad into this wave's slot here; the F16 values are made at use. Loading 8
     // param words per 8 values per lane, unpacked at once, made the 8-bit attention ~25% slower than BF16 at verify
@@ -397,7 +397,7 @@ __global__ void __launch_bounds__(kWWaves * 32) __attribute__((amdgpu_waves_per_
     for (int e = 0; e < kEPW; ++e) m[e] = -INFINITY, l[e] = 0.f;
 #pragma unroll
     for (int j = 0; j < kDW / 16; ++j) o[j] = wmma_f32x8{};
-    uint16_t *vtw = vt[w], *ph = ps[0], *pl = ps[1];
+    uint16_t *vtw = vt[w], *ph = ps[0], *pl = One ? ps[0] : ps[1];
     // The tile loop's key indices and positions in 32 bits (positions < kMaxPos = 2^24, check_shape): 64-bit
     // compares and adds were ~20 of a tile's ~217 non-WMMA VALU instructions.
     const int32_t kb32 = (int32_t)kb, ke32 = (int32_t)ke, pos32 = (int32_t)pos, g032 = (int32_t)g0q;
