@@ -130,7 +130,8 @@ public:
         // writes, both gone now): at 512k capacity / chunk 16384, two 264k conversations switching, n-gram table warm,
         // MemAvailable bottomed at 5.5 GiB with 0 compaction stalls, RAM resumes 1.2-1.4 s.
         uint64_t ram_margin = 5ull << 30;
-        double idle_seconds = 3600;  // an entry idle in RAM this long is written (and kept in RAM)
+        bool disk = true;            // false: RAM-only mode (zero disk I/O, no directory/statvfs, no shutdown flush)
+        double idle_seconds = 3600;  // an entry idle in RAM this long is written (0 = evict-only: RAM pressure or shutdown)
         // The margin watch: the writer applies the RAM rule this often, so memory another process takes between saves
         // (a build or test an agent runs, a sidecar) is answered within seconds, not at the next save (it was held
         // only at allocations before). One /proc/meminfo read a check. Below the margin it frees down to

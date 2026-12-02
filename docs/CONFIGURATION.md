@@ -135,17 +135,28 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 
 | Key | Type | Options | Default | Description |
 | :--- | :---: | :---: | :---: | :--- |
-| `prompt-cache` | `OnOff` | `on`, `off` | `on` | Multi-tier prompt cache (RAM + NVMe). Eliminates redundant prefill for shared system instructions and prior multi-turn dialog context. |
+| `prompt-cache` | `Text` | `on`, `ram`, `off` | `on` | Multi-tier prompt cache mode: `on` (RAM + NVMe), `ram` (RAM-only, zero disk I/O and no shutdown flush), or `off` (disabled without purging disk files). |
 | `prompt-cache-dir` | `Path` | Valid directory path | `/models/prompt-cache` | Directory path on NVMe storage for persistent session state snapshots. |
 | `prompt-cache-gib` | `Int` | `0` to `4096` | `128` | Maximum disk storage allocation (in GiB) for cached prompt states. |
 | `prompt-cache-ram-margin-gib`| `Int` | `0` to `64` | `4` | Host RAM safety floor (in GiB); when free RAM drops below this margin, idle snapshots are flushed from RAM to NVMe. |
 | `low-memory` | `Text` | `adapt`, `fail` | `adapt` | Memory governor behavior: `adapt` (smoothly evicts RAM tier caches under pressure) or `fail` (refuses startup if RAM floor is violated). |
-| `prompt-cache-idle-s` | `Int` | `1` to `86400` | `120` | Session idle timeout (seconds) before parking inactive slot states to NVMe. |
+| `prompt-cache-idle-s` | `Number` | `0` to `1e7` | `3600` | Session idle timeout (seconds) before spilling inactive RAM snapshots to NVMe; `0` = evict-only (write to disk only on RAM pressure or shutdown). |
 | `prompt-cache-write-gib-per-hour` | `Int` | `1` to `1024` | `48` | Maximum disk write bandwidth throttle (GiB/hour) to protect NVMe endurance. |
 | `prompt-cache-disk-free-gib` | `Int` | `1` to `1024` | `32` | Minimum free disk space floor required before pausing snapshot persistence. |
 | `prompt-cache-checkpoints` | `Int` | `1` to `64` | `16` | Maximum full session checkpoints retained per conversation. |
 | `prompt-cache-points` | `Int` | `1` to `128` | `32` | Maximum incremental delta resume points preserved. |
 | `prompt-cache-delta-max-tokens` | `Int` | `1024` to `1048576` | `65536` | Token delta ceiling before forcing a fresh full checkpoint snapshot. |
+
+#### Size+Frequency-Aware Slot Eviction LRU
+
+When all slots are occupied and a new conversation arrives, the scheduler evicts the idle slot with the highest **effective idle time**:
+
+```text
+eff_idle = idle - 45 * log2(max(N, 4096) / 4096) - 60 * log2(1 + heat * exp(-idle / 300))
+```
+
+- Smaller idle contexts are evicted before large ones, while recently active (`heat`) sessions are protected.
+- Because `heat` decays exponentially (`tau = 300 s`), abandoned hot slots never stick indefinitely.
 
 ---
 
@@ -224,11 +235,11 @@ ngram-cache-rows = 8388608
 
 # --- Multi-Tier Prompt Cache ---
 low-memory = adapt
-prompt-cache = on
+prompt-cache = on               # on (RAM + disk) | ram (RAM-only, zero disk I/O) | off
 prompt-cache-dir = /models/prompt-cache
 prompt-cache-gib = 128
 prompt-cache-ram-margin-gib = 4
-prompt-cache-idle-s = 120
+prompt-cache-idle-s = 3600      # 0 = evict-only (write to disk only on RAM pressure or shutdown)
 prompt-cache-write-gib-per-hour = 48
 prompt-cache-disk-free-gib = 32
 prompt-cache-checkpoints = 16

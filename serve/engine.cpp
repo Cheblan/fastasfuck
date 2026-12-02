@@ -304,8 +304,10 @@ void Engine::dispatch_locked() {
                 return;  // FIFO: the requests behind it wait too
             }
         }
+        const double now = now_s();
         Slot *cont = nullptr, *empty = nullptr, *lru = nullptr, *pointed = nullptr;
         int64_t cont_common = 0, pointed_at = 0;
+        double lru_score = 0.0, lru_idle = 0.0, lru_heat_now = 0.0;
         for (auto &sl : slots_) {
             if (sl->busy) continue;
             const size_t n = sl->seq.size();  // an idle slot's tokens don't change (its worker waits for a job)
@@ -323,7 +325,15 @@ void Engine::dispatch_locked() {
             if (same && (!cont || c > cont_common)) cont = sl.get(), cont_common = c;
             if (!same)
                 if (const int64_t k = point_on(*sl, sl->seq); k > pointed_at) pointed = sl.get(), pointed_at = k;
-            if (!lru || sl->last_used < lru->last_used) lru = sl.get();
+            const double sl_idle = std::max(0.0, now - sl->last_used);
+            double sl_heat_now = 0.0;
+            const double sl_score = slot_evict_effective_idle(sl_idle, (int64_t)n, sl->heat, &sl_heat_now);
+            if (!lru || sl_score > lru_score || (sl_score == lru_score && sl->last_used < lru->last_used)) {
+                lru = sl.get();
+                lru_score = sl_score;
+                lru_idle = sl_idle;
+                lru_heat_now = sl_heat_now;
+            }
         }
         Slot *best = cont ? cont : pointed ? pointed : empty ? empty : lru;
         if (best == nullptr) return;  // FIFO: the oldest request waits for a slot, the ones behind it too
@@ -338,15 +348,20 @@ void Engine::dispatch_locked() {
                   : best == pointed ? "holds this conversation's previous version: a resume point at " + fmt_n(pointed_at) +
                                           " tokens lies on its K/V"
                   : best == empty ? std::string("an empty slot")
-                                  : "least recently used: its " + fmt_n((long long)best->seq.size()) +
-                                        "-token conversation goes back to the prompt cache";
+                                  : "size-aware LRU (idle " + fmt_rate(lru_idle, 0) + " s, heat " +
+                                        fmt_rate(lru_heat_now, 1) + ", eff " + fmt_rate(lru_score, 0) + " s): its " +
+                                        fmt_n((long long)best->seq.size()) + "-token conversation goes back to the prompt cache";
             why += idle.empty() ? "; no other slot idle" : "; idle too: " + idle + " tokens";
         }
         best->running_key = key;  // before the move: key refers into the queued request
         best->job = std::make_unique<Job>(std::move(queue_.front()));
         queue_.pop_front();
         best->job->slot_why = std::move(why);
-        best->busy = true, best->running_id = best->job->req.id, best->last_used = now_s();
+        if (best == cont || best == pointed)
+            best->heat = slot_heat_decay(best->heat, std::max(0.0, now - best->last_used)) + 1.0;
+        else
+            best->heat = 1.0;
+        best->busy = true, best->running_id = best->job->req.id, best->last_used = now;
         be_.set_slot_busy(best->index, true);
         --stats_.queued, ++stats_.busy;
         stats_.slot_request[(size_t)best->index] = best->running_id;
@@ -477,7 +492,9 @@ void Engine::worker(Slot &sl) {
             std::lock_guard<std::mutex> lock(mu_);
             sl.busy = false, sl.running_id = 0, sl.running_key.clear(), --stats_.busy;
             be_.set_slot_busy(sl.index, false);
-            idle_since_ = now_s();
+            const double t_idle = now_s();
+            sl.last_used = t_idle;
+            idle_since_ = t_idle;
             sl.turn_pos = snap;
             // The dispatcher may keep routing by the user-turn snapshot only while a fresh kUserSlot snapshot
             // still sits at that position (user_snap was checked outside the lock, like snap).

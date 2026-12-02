@@ -26,6 +26,7 @@
 #include "serve/token_mask.hpp"
 #include "serve/tokenizer.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -40,6 +41,27 @@
 #include <vector>
 
 namespace strix {
+
+// Size+frequency-aware slot eviction LRU: evicts smaller/colder idle slots before large/hot ones without LFU stickiness.
+inline constexpr double kSlotLruSizeBonusPerDoublingS = 45.0;  // +45 s per 2x context length above 4096
+inline constexpr double kSlotLruHeatBonusS = 60.0;             // frequency bonus scale (seconds)
+inline constexpr double kSlotLruHeatTauS = 300.0;              // 5-min exponential decay constant
+inline constexpr double kSlotLruMinTokens = 4096.0;
+
+inline double slot_heat_decay(double heat, double idle_s) {
+    const double dt = std::max(0.0, idle_s);
+    return std::max(0.0, heat) * std::exp(-dt / kSlotLruHeatTauS);
+}
+
+inline double slot_evict_effective_idle(double idle_s, int64_t tokens, double heat, double *heat_now_out = nullptr) {
+    const double dt = std::max(0.0, idle_s);
+    const double tok_scale = std::max(kSlotLruMinTokens, (double)tokens) / kSlotLruMinTokens;
+    const double size_bonus = kSlotLruSizeBonusPerDoublingS * std::log2(tok_scale);
+    const double h_now = slot_heat_decay(heat, dt);
+    if (heat_now_out) *heat_now_out = h_now;
+    const double heat_bonus = kSlotLruHeatBonusS * std::log2(1.0 + h_now);
+    return dt - size_bonus - heat_bonus;
+}
 
 // Counters a backend keeps for /metrics and the request log - cumulative, readable from any thread. PLE n-gram rows:
 // requested by forwards, distinct per gather, served from the row cache, read from the table file (SSD / page cache);
@@ -875,7 +897,8 @@ private:
         bool busy = false;            // a request assigned or running; under mu_
         int64_t running_id = 0;       // under mu_
         std::vector<int32_t> running_key;  // the running request's prompt (its cache key); empty when idle; under mu_
-        double last_used = 0;         // when it was last given a request (steady clock, s); under mu_
+        double last_used = 0;         // when it was last assigned or became idle (steady clock, s); under mu_
+        double heat = 1.0;            // exponentially decayed session continuation frequency; under mu_
         int64_t turn_pos = -1;        // its turn snapshot's position after its last request (-1: none); under mu_
         int64_t user_pos = -1;        // its user-turn snapshot's position, fresh and validated (-1: none); under mu_
         bool exporting = false;       // the response went out, the post-turn cache export still runs (the slot is

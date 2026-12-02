@@ -299,7 +299,8 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"model-id", K::Text, 0, 0, server.model_id, "the model name the API reports"},
         {"model-aliases", K::TextOrOff, 0, 0, "off", "comma-separated model aliases for /v1/models (off = none)"},
         {"api-key", K::TextOrOff, 0, 0, "off", "optional bearer API key for authorization (off = open without auth)"},
-        {"prompt-cache", K::OnOff, 0, 0, "on", "prompt cache: on or off (off disables RAM/disk cache without purging disk files)"},
+        {"prompt-cache", K::Text, 0, 0, "on",
+         "prompt cache mode: on (RAM + disk), ram (RAM only, zero disk I/O), or off (disabled without purging disk files)"},
         {"prompt-cache-dir", K::Path, 0, 0, models_dir + "/prompt-cache", "the disk prompt cache's directory"},
         {"prompt-cache-gib", K::Int, 0, 1 << 16, "128", "the disk prompt cache's cap in GiB; 0 = no prompt cache"},
         {"prompt-cache-ram-margin-gib", K::Int, 0, 1 << 12, "4",
@@ -308,8 +309,8 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "startup memory check (serve/memory_plan.hpp): fail = refuse to start when MemAvailable after loading is short "
          "of the prompt cache's margin + one full-capacity state, naming the settings that fit; adapt = start with the "
          "RAM caches turned down, each step logged"},
-        {"prompt-cache-idle-s", K::Number, 1, 1e7, "120",
-         "RAM tier: an entry idle this many seconds is written to disk"},
+        {"prompt-cache-idle-s", K::Number, 0, 1e7, "3600",
+         "RAM tier: an entry idle this many seconds is written to disk; 0 = evict-only (write to disk only on RAM pressure or shutdown)"},
         {"prompt-cache-write-gib-per-hour", K::Number, 0, 1e6, "48",
          "RAM tier: disk write budget in GiB per hour; 0 = no limit"},
         {"prompt-cache-disk-free-gib", K::Int, 0, 1 << 16, std::to_string(cache.disk_free_margin >> 30),
