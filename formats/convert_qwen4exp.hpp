@@ -61,7 +61,7 @@ struct ConvertOptions {
     std::string vision_config_json;  // the raw "vision_config" object text, stored in the new file's index
 };
 
-enum class ConvertOp { Q4Merge, Q4FoldHC, Q4ChunkMajor, BF16Rows, F32Widen, I64Copy };
+enum class ConvertOp { Q4Merge, Q4FoldHC, Q4ChunkMajor, BF16Rows, F32Widen, I64Copy, HT4Import };
 const char *convert_op_name(ConvertOp op);
 
 struct ConvertStep {

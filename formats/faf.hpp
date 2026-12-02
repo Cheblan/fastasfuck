@@ -15,14 +15,14 @@
 namespace strix {
 
 enum class FafEncoding : uint8_t { Q4RowMajor = 1, Q4ChunkMajor = 2, BF16 = 3, F32 = 4, I64 = 5, Q8RowMajor = 6,
-                                  Q8ChunkMajor = 7, Q6RowMajor = 8, Q5RowMajor = 9 };
-enum class FafRole : uint8_t { Data = 0, Q = 1, Scale = 2, Min = 3 };
+                                  Q8ChunkMajor = 7, Q6RowMajor = 8, Q5RowMajor = 9, HT4 = 10 };
+enum class FafRole : uint8_t { Data = 0, Q = 1, Scale = 2, Min = 3, Su = 4, Sv = 5 };
 const char *faf_encoding_name(FafEncoding e);
 const char *faf_role_name(FafRole r);
 
-// v2 added Q8RowMajor, v3 Q8ChunkMajor, v4 Q6RowMajor and Q5RowMajor; the
-// reader also accepts v1-v3 files (subsets).
-constexpr uint32_t kFafVersion = 4, kFafOldestVersion = 1;
+// v2 added Q8RowMajor, v3 Q8ChunkMajor, v4 Q6RowMajor and Q5RowMajor, v5 HT4 (Q + Su + Sv components,
+// 4-bit Hadamard-trellis weights, kernels/linear_ht4.hpp); the reader also accepts v1-v4 files (subsets).
+constexpr uint32_t kFafVersion = 5, kFafOldestVersion = 1;
 constexpr size_t kFafHeaderBytes = 128, kFafTensorAlign = 4096, kFafComponentAlign = 256;
 
 struct FafPart {
