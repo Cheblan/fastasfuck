@@ -90,7 +90,9 @@ def main():
     lm_w_q8 = sq.fake_quant_rows(lm_w, "q8g64")
 
     results = {}
-    for mode in ("bf16", "ht4"):
+    # "rtn" = the prod recipe (gdn_in q4g128, other dense q6g64) fake-quantized in this exact harness, so
+    # its KLD is directly comparable to ht4 (same bf16 reference, same prompts, same scorer).
+    for mode in ("bf16", "rtn", "ht4"):
         torch.manual_seed(0)
         X = x0.unsqueeze(1).expand(T, 4, 2560).contiguous().clone()
         n_run = n_layers if args.layers == 0 else min(n_layers, args.layers)
@@ -111,7 +113,7 @@ def main():
                 offs = src.read_tensor(ple_p + "ple_embedding.ngram_heads_offsets", cpu).tolist()
                 w_kp = src.read_tensor(ple_p + "key_proj.weight", dev, torch.bfloat16)
                 w_vp = src.read_tensor(ple_p + "value_proj.weight", dev, torch.bfloat16)
-                if mode == "ht4":
+                if mode != "bf16":
                     w_kp = sq.fake_quant(w_kp.float(), "q6g64").to(torch.bfloat16)
                     w_vp = sq.fake_quant(w_vp.float(), "q6g64").to(torch.bfloat16)
                 w_ple = torch.cat([w_kp, w_vp], dim=0)
@@ -127,25 +129,31 @@ def main():
             if is_attn:
                 qn = src.read_tensor(ap_ + "q_norm.weight", dev, torch.float32)
                 kn = src.read_tensor(ap_ + "k_norm.weight", dev, torch.float32)
-                if mode == "bf16":
+                if mode == "ht4":
+                    qkv = dense_w(P, "attn_qkv")[:13312]
+                    ao = dense_w(P, "attn_o")
+                else:
                     qkv = torch.cat([src.read_tensor(ap_ + "q_proj.weight", dev, torch.bfloat16),
                                      src.read_tensor(ap_ + "k_proj.weight", dev, torch.bfloat16),
                                      src.read_tensor(ap_ + "v_proj.weight", dev, torch.bfloat16)], dim=0)
                     ao = src.read_tensor(ap_ + "o_proj.weight", dev, torch.bfloat16)
-                else:
-                    qkv = dense_w(P, "attn_qkv")[:13312]
-                    ao = dense_w(P, "attn_o")
+                    if mode == "rtn":
+                        qkv = sq.fake_quant(qkv.float(), "q6g64").to(torch.bfloat16)
+                        ao = sq.fake_quant(ao.float(), "q6g64").to(torch.bfloat16)
                 y = sag.full_attn_forward_batched(u.unsqueeze(0), qkv, ao, qn, kn, cos_e, sin_e)[0]
             else:
-                if mode == "bf16":
+                if mode == "ht4":
+                    gin = dense_w(P, "gdn_in")
+                    gout = dense_w(P, "gdn_out")
+                else:
                     gin = torch.cat([src.read_tensor(ap_ + "in_proj_qkv.weight", dev, torch.bfloat16),
                                      src.read_tensor(ap_ + "in_proj_z.weight", dev, torch.bfloat16),
                                      src.read_tensor(ap_ + "in_proj_b.weight", dev, torch.bfloat16),
                                      src.read_tensor(ap_ + "in_proj_a.weight", dev, torch.bfloat16)], dim=0)
                     gout = src.read_tensor(ap_ + "out_proj.weight", dev, torch.bfloat16)
-                else:
-                    gin = dense_w(P, "gdn_in")
-                    gout = dense_w(P, "gdn_out")
+                    if mode == "rtn":
+                        gin = sq.fake_quant(gin.float(), "q4g128").to(torch.bfloat16)
+                        gout = sq.fake_quant(gout.float(), "q6g64").to(torch.bfloat16)
                 y = sag.gdn_forward_batched(u.unsqueeze(0), gin, gout,
                                             src.read_tensor(ap_ + "conv1d.weight", dev, torch.float32),
                                             src.read_tensor(ap_ + "A_log", dev, torch.float32),
@@ -172,7 +180,7 @@ def main():
                 tok_i = sel // 10
                 gu = src.read_slice_dim0(mp + "experts.gate_up_proj", e, 1, dev, torch.bfloat16)[0]
                 dn = src.read_slice_dim0(mp + "experts.down_proj", e, 1, dev, torch.bfloat16)[0]
-                if mode == "ht4":
+                if mode != "bf16":
                     # Same as the screen's baseline recipe: RTN q4g128 experts (the GPTQ prebuilt dir covers
                     # 4 layers only; the 0.02396 baseline used RTN too, so the comparison stays apples-to-apples).
                     gu = sq.fake_quant(gu.float(), "q4g128").to(torch.bfloat16)
@@ -180,12 +188,15 @@ def main():
                 gue = F.linear(u[tok_i], gu)
                 hs = F.silu(gue[:, :640]) * gue[:, 640:]
                 acc.index_add_(0, tok_i, F.linear(hs, dn).float() * tw[sel].unsqueeze(-1))
-            if mode == "bf16":
+            if mode == "ht4":
+                sgu, sd = sh_w(P, True), sh_w(P, False)
+            else:
                 sgu = torch.cat([src.read_tensor(mp + "shared_expert.gate_proj.weight", dev, torch.bfloat16),
                                  src.read_tensor(mp + "shared_expert.up_proj.weight", dev, torch.bfloat16)], dim=0)
                 sd = src.read_tensor(mp + "shared_expert.down_proj.weight", dev, torch.bfloat16)
-            else:
-                sgu, sd = sh_w(P, True), sh_w(P, False)
+                if mode == "rtn":
+                    sgu = sq.fake_quant(sgu.float(), "q6g64").to(torch.bfloat16)
+                    sd = sq.fake_quant(sd.float(), "q6g64").to(torch.bfloat16)
             sg = F.linear(u, sgu)
             sh = F.linear(F.silu(sg[:, :640]) * sg[:, 640:], sd).float() * shw.unsqueeze(-1)
             X = (X.float() + win.unsqueeze(-1) * (acc + sh).unsqueeze(1)).to(torch.bfloat16)
@@ -197,7 +208,7 @@ def main():
         f_hn = src.read_tensor(fhc + "hc_norm.weight", dev, torch.float32)
         f_wdf = src.read_tensor(fhc + "input_mix_weight_down.weight", dev, torch.float32) * (1.0 + f_hn.unsqueeze(0))
         f_wu = src.read_tensor(fhc + "input_mix_weight_up.weight", dev, torch.float32)
-        if mode == "ht4":
+        if mode != "bf16":
             f_wdf, f_wu = sq.fake_quant(f_wdf, "q8g64"), sq.fake_quant(f_wu, "q8g64")
         dummy_inj = torch.zeros((4, 10240), device=dev, dtype=torch.float32)
         u = sq.hc_mix_down_up(X, f_wdf.to(torch.bfloat16), dummy_inj, f_wu.to(torch.bfloat16), f_hn, inject=False)[0]
@@ -217,20 +228,22 @@ def main():
         del u
 
     ref_lp, _ = results["bf16"]
-    q_lp, q_nll = results["ht4"]
     p = ref_lp.exp()
-    kld = (p * (ref_lp - q_lp)).sum(-1)
     out = {
         "t_eval": T,
         "layers_run": n_run,
         "bf16_ppl": round(float(torch.exp(results["bf16"][1].mean()).item()), 4),
-        "ht4_ppl": round(float(torch.exp(q_nll.mean()).item()), 4),
-        "kld_mean": round(float(kld.mean()), 6),
-        "kld_median": round(float(kld.median()), 6),
-        "kld_p95": round(float(torch.quantile(kld, 0.95)), 6),
         "baseline_prod_rtn_kld": 0.02396,
     }
-    out["kld_vs_baseline_pct"] = round(100.0 * (out["kld_mean"] / out["baseline_prod_rtn_kld"] - 1.0), 2)
+    for m in ("rtn", "ht4"):
+        lp, nll = results[m]
+        kld = (p * (ref_lp - lp)).sum(-1)
+        out[f"{m}_ppl"] = round(float(torch.exp(nll.mean()).item()), 4)
+        out[f"{m}_kld_mean"] = round(float(kld.mean()), 6)
+        out[f"{m}_kld_median"] = round(float(kld.median()), 6)
+        out[f"{m}_kld_p95"] = round(float(torch.quantile(kld, 0.95)), 6)
+        out[f"{m}_vs_baseline_pct"] = round(100.0 * (out[f"{m}_kld_mean"] / out["baseline_prod_rtn_kld"] - 1.0), 2)
+    out["rtn_vs_ht4_pct"] = round(100.0 * (out["rtn_kld_mean"] / out["ht4_kld_mean"] - 1.0), 2)
     print(json.dumps(out, indent=2), flush=True)
     if args.out_json:
         with open(args.out_json, "w") as f:
