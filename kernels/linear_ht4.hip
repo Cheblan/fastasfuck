@@ -789,6 +789,24 @@ void linear_ht4(const void *x, const Ht4DeviceView &w, void *y, uint16_t *scratc
     linear_ht4(x, w, y, scratch_x_f16, scratch_y_f32, M, act, act, stream);
 }
 
+void Ht4Scratch::ensure_x(int64_t n) {
+    if (n <= x_cap) return;
+    free_all();  // the y plane is sized per call too; freeing both keeps the caps honest
+    STRIX_HIP_CHECK(hipMalloc(&x_f16, (size_t)n * 2), "Ht4Scratch: hipMalloc ", n, " uint16");
+    x_cap = n;
+}
+void Ht4Scratch::ensure_y(int64_t n) {
+    if (n <= y_cap && y_f32) return;
+    if (y_f32) { hipFree(y_f32); y_f32 = nullptr; y_cap = 0; }
+    STRIX_HIP_CHECK(hipMalloc(&y_f32, (size_t)n * 4), "Ht4Scratch: hipMalloc ", n, " float");
+    y_cap = n;
+}
+void Ht4Scratch::free_all() {
+    if (x_f16) hipFree(x_f16);
+    if (y_f32) hipFree(y_f32);
+    x_f16 = nullptr, y_f32 = nullptr, x_cap = 0, y_cap = 0;
+}
+
 void linear_ht4_swiglu_from_rot(const uint16_t *x_rot_f16, const Ht4DeviceView &w_gate_up, void *h,
                                 float *scratch_y_f32, int64_t M, Act out_act, hipStream_t stream,
                                 const float *down_su, bool force_down_rot_f16) {

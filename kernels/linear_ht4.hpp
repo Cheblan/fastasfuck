@@ -55,6 +55,21 @@ inline uint16_t ht4_codebook_f16_bits_host(uint32_t state16) {
     return bits;
 }
 
+// Caller-owned staging for linear_ht4: the rotated x plane (>= M*K uint16) and the decode-path FP32
+// accumulator (>= M*N float, only read for M <= 16). Grow-only; ensure_* reallocates when it outgrows.
+struct Ht4Scratch {
+    uint16_t *x_f16 = nullptr;
+    float *y_f32 = nullptr;
+    int64_t x_cap = 0, y_cap = 0;
+    void ensure_x(int64_t n);  // hipMalloc a bigger plane when n > x_cap (the old one is freed)
+    void ensure_y(int64_t n);
+    Ht4Scratch() = default;
+    Ht4Scratch(const Ht4Scratch &) = delete;
+    Ht4Scratch &operator=(const Ht4Scratch &) = delete;
+    ~Ht4Scratch() { free_all(); }
+    void free_all();
+};
+
 // Raw rotated linear: y_rot[M, N] (FP32) = x_rot_f16[M, K] (FP16) * dequant(W)^T.
 // Auto-dispatches decode (M <= 8) or WMMA prefill (M > 8).
 void linear_ht4_raw(const uint16_t *x_rot_f16, const Ht4DeviceView &w, float *y_rot, int64_t M, hipStream_t stream);
