@@ -32,6 +32,7 @@ os.environ.setdefault("HSA_TOOLS_LIB", "")
 import argparse
 import json
 import os
+import struct
 import sys
 import time
 
@@ -462,6 +463,21 @@ def build_ht4_dense(
     with open(os.path.join(out_dir, "layer_stats.json"), "w") as f:
         json.dump({"calib_meta": meta, "elapsed_s": round(elapsed, 1), "peak_vram_gib": round(peak_gb, 2),
                    "layers": layer_stats}, f, indent=2)
+    # HF-style shard index so SafetensorsReader (eval_ht4_kld) can open the directory.
+    wm, total = {}, 0
+    for shard in sorted(os.listdir(out_dir)):
+        if not shard.endswith(".safetensors"):
+            continue
+        with open(os.path.join(out_dir, shard), "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            hdr = json.loads(f.read(n))
+        for k, v in hdr.items():
+            if k == "__metadata__":
+                continue
+            wm[k] = shard
+            total += v["data_offsets"][1] - v["data_offsets"][0]
+    with open(os.path.join(out_dir, "model.safetensors.index.json"), "w") as f:
+        json.dump({"metadata": {"total_size": total}, "weight_map": wm}, f)
     print(f"[DONE] {len(layer_stats)} shards in {elapsed:.1f}s | {enc_tiles_total/1e6:.2f}M tiles | "
           f"Peak VRAM {peak_gb:.2f} GiB -> {out_dir}", flush=True)
 
