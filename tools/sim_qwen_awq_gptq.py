@@ -447,7 +447,7 @@ def gdn_forward_batched(u_b, w_in, w_out, conv_w, A_log, dt_bias, gdn_norm, retu
     return (y, o_gated) if return_o_gated else y
 
 
-def full_attn_forward_batched(u_b, w_qkv, w_o, q_norm, k_norm, cos, sin):
+def full_attn_forward_batched(u_b, w_qkv, w_o, q_norm, k_norm, cos, sin, return_out=False):
     """Batched GQA full attention over [B, L, 2560], L <= 2051."""
     B, L, _ = u_b.shape
     qkv = F.linear(u_b, w_qkv)
@@ -462,7 +462,8 @@ def full_attn_forward_batched(u_b, w_qkv, w_o, q_norm, k_norm, cos, sin):
 
     attn = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=256.0 ** -0.5).transpose(1, 2)
     out = (attn.float() * torch.sigmoid(gate.float())).to(u_b.dtype).reshape(B, L, 6144)
-    return F.linear(out, w_o)
+    y = F.linear(out, w_o)
+    return (y, out) if return_out else y
 
 
 def make_awq_scales(act_abs: torch.Tensor, alpha: float, s_min: float = 0.25, s_max: float = 4.0) -> torch.Tensor:

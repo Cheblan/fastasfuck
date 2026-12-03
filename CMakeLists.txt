@@ -187,6 +187,25 @@ strix_hip_sources(strix_kernels kernels/norm.hip kernels/embedding.hip kernels/l
 target_include_directories(strix_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
 target_link_libraries(strix_kernels PUBLIC strix_rocm strix_formats)
 
+# QTIP HT4 trellis encoders (tools/quantize_qwen_ht4.py's backend; never linked into the engine). The HIP
+# encoder's byte-exactness contract with the CPU reference rests on libstdc++ 16 nth_element permutation and
+# strict IEEE FP, so this target carries -fno-fast-math -ffp-contract=off (the file #errors otherwise). Device
+# code ships for both hosts: the quantizer runs on gfx1100, verification on gfx1151.
+set(STRIX_HT4_ARCH "gfx1100;gfx1151" CACHE STRING "Device code(s) for the HT4 trellis encoder libraries")
+set(ht4_offload_flags "")
+foreach(a IN LISTS STRIX_HT4_ARCH)
+    list(APPEND ht4_offload_flags "--offload-arch=${a}")
+endforeach()
+add_library(ht_trellis_hip SHARED tools/ht_trellis/ht_trellis_hip.hip)
+set_source_files_properties(tools/ht_trellis/ht_trellis_hip.hip PROPERTIES
+    LANGUAGE CXX
+    COMPILE_OPTIONS "-x;hip;${ht4_offload_flags};--rocm-path=${STRIX_ROCM_ROOT}")
+target_link_libraries(ht_trellis_hip PRIVATE strix_rocm)
+target_compile_options(ht_trellis_hip PRIVATE -fno-fast-math -ffp-contract=off)
+add_library(ht_trellis_cpu SHARED tools/ht_trellis/ht_trellis.cpp)
+target_compile_options(ht_trellis_cpu PRIVATE -ffp-contract=off -fopenmp)
+target_link_options(ht_trellis_cpu PRIVATE -fopenmp)
+
 add_library(strix_model STATIC runtime/qwen3_5.cpp runtime/qwen4exp.cpp runtime/vision_tower.cpp
     runtime/faf_loader.cpp runtime/ngram_rows.cpp runtime/ngram_table.cpp runtime/act_pca.cpp)
 target_link_libraries(strix_model PUBLIC strix_kernels strix_formats strix_runtime)
