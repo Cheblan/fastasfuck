@@ -432,14 +432,14 @@ def build_ht4_dense(
                 mgu = torch.cat([msg, msu], dim=0)
                 del msg, msu
                 msd = reader.read_tensor(mmp + "shared_expert.down_proj.weight", dev, torch.bfloat16)
-                mgc = F.linear(u_mlp_cal, mgu)
+                mgc = F.linear(u_mtp_cal, mgu)
                 mh_c = F.silu(mgc[:, :640]) * mgc[:, 640:]
                 H_sh_dn_cpu = (mh_c.float().T @ mh_c.float()).cpu().double() / float(T_cal)
                 del mgc, mh_c
                 quant_save(mgu.float(), H_mlp_cpu, mmp + "shared_expert.gate_up", mout, mst, "sh_gu")
                 quant_save(msd.float(), H_sh_dn_cpu, mmp + "shared_expert.down_proj.weight", mout, mst, "sh_down")
                 del H_sh_dn_cpu, mgu, msd
-            del mwidx, mqkv_bf16, mao_bf16, H_in_cpu, H_out_cpu, H_mlp_cpu, u_mlp_cal
+            del mwidx, mqkv_bf16, mao_bf16, H_in_cpu, H_out_cpu, H_mlp_cpu, u_mtp_cal
             if not mdone:
                 mst["shard_mib"] = round(write_safetensors(mshard, mout) / (1024.0 ** 2), 1)
             layer_stats.append(mst)
