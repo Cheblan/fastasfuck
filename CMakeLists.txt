@@ -165,6 +165,9 @@ target_link_libraries(convert_ngram_table PRIVATE strix_formats)
 add_executable(inspect_faf tools/inspect_faf.cpp)
 target_link_libraries(inspect_faf PRIVATE strix_formats)
 
+add_executable(extract_faf_experts tools/extract_faf_experts.cpp)
+target_link_libraries(extract_faf_experts PRIVATE strix_formats)
+
 
 
 add_library(strix_runtime STATIC
