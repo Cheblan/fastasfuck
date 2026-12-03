@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--src", default="/mnt/nvme2/Thinking-Cap-Qwen-3.8-FN")
     ap.add_argument("--ht4-dir", default="/mnt/nvme2/tmp-ht4-dense-256k")
     ap.add_argument("--gptq-dir", default=PROD_GPTQ)
+    ap.add_argument("--layers", type=int, default=0, help="smoke: run only the first N trunk layers (partial KLD, "
+                        "not a final number); 0 = all")
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args()
 
@@ -96,7 +98,8 @@ def main():
     for mode in ("bf16", "ht4"):
         torch.manual_seed(0)
         X = x0.unsqueeze(1).expand(T, 4, 2560).contiguous().clone()
-        for L in range(n_layers):
+        n_run = n_layers if args.layers == 0 else min(n_layers, args.layers)
+        for L in range(n_run):
             P = f"{lm}layers.{L}."
             is_attn = layer_types[L] == "full_attention"
             ap_ = P + ("self_attn." if is_attn else "linear_attn.")
@@ -234,6 +237,7 @@ def main():
     kld = (p * (ref_lp - q_lp)).sum(-1)
     out = {
         "t_eval": T,
+        "layers_run": n_run,
         "bf16_ppl": round(float(torch.exp(results["bf16"][1].mean()).item()), 4),
         "ht4_ppl": round(float(torch.exp(q_nll.mean()).item()), 4),
         "kld_mean": round(float(kld.mean()), 6),
