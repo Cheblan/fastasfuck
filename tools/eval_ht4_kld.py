@@ -23,16 +23,12 @@ sys.path.insert(0, TOOLS)
 import sim_qwen_quant as sq
 import sim_qwen_awq_gptq as sag
 import ht4_quant_lib as hq
-from quantize_qwen_gptq import dequant_packed_q4_torch
-
-PROD_GPTQ = "/mnt/nvme2/tmp-gptq-q4-256k"
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default="/mnt/nvme2/Thinking-Cap-Qwen-3.8-FN")
     ap.add_argument("--ht4-dir", default="/mnt/nvme2/tmp-ht4-dense-256k")
-    ap.add_argument("--gptq-dir", default=PROD_GPTQ)
     ap.add_argument("--layers", type=int, default=0, help="smoke: run only the first N trunk layers (partial KLD, "
                         "not a final number); 0 = all")
     ap.add_argument("--out-json", default=None)
@@ -43,7 +39,6 @@ def main():
     cpu = torch.device("cpu")
     src = sq.SafetensorsReader(args.src)
     ht4 = sq.SafetensorsReader(args.ht4_dir)
-    gq = sq.SafetensorsReader(args.gptq_dir)
     h128 = hq.build_hadamard_128(dev)
     cb_np = hq.build_codebook()
 
@@ -170,26 +165,18 @@ def main():
             route = sq.moe_route_qwen(u, router)
             tidx, tw, shw = route[0].reshape(-1), route[1].reshape(-1), route[2]
             acc = torch.zeros((T, 2560), device=dev, dtype=torch.float32)
-            if mode == "ht4":
-                gu_q = gq.read_tensor(f"{mp}experts_gate_up.q", dev, torch.uint8)
-                gu_s = gq.read_tensor(f"{mp}experts_gate_up.scale", dev, torch.bfloat16)
-                gu_m = gq.read_tensor(f"{mp}experts_gate_up.minv", dev, torch.bfloat16)
-                dn_q = gq.read_tensor(f"{mp}experts_down.q", dev, torch.uint8)
-                dn_s = gq.read_tensor(f"{mp}experts_down.scale", dev, torch.bfloat16)
-                dn_m = gq.read_tensor(f"{mp}experts_down.minv", dev, torch.bfloat16)
             for e in range(512):
                 sel = (tidx == e).nonzero(as_tuple=True)[0]
                 if sel.numel() == 0:
                     continue
                 tok_i = sel // 10
-                if mode == "bf16":
-                    gu = src.read_slice_dim0(mp + "experts.gate_up_proj", e, 1, dev, torch.bfloat16)[0]
-                    dn = src.read_slice_dim0(mp + "experts.down_proj", e, 1, dev, torch.bfloat16)[0]
-                else:
-                    r0, r1 = e * 1280, (e + 1) * 1280
-                    gu = dequant_packed_q4_torch(gu_q[r0:r1], gu_s[r0:r1], gu_m[r0:r1], 128).to(torch.bfloat16)
-                    d0, d1 = e * 2560, (e + 1) * 2560
-                    dn = dequant_packed_q4_torch(dn_q[d0:d1], dn_s[d0:d1], dn_m[d0:d1], 128).to(torch.bfloat16)
+                gu = src.read_slice_dim0(mp + "experts.gate_up_proj", e, 1, dev, torch.bfloat16)[0]
+                dn = src.read_slice_dim0(mp + "experts.down_proj", e, 1, dev, torch.bfloat16)[0]
+                if mode == "ht4":
+                    # Same as the screen's baseline recipe: RTN q4g128 experts (the GPTQ prebuilt dir covers
+                    # 4 layers only; the 0.02396 baseline used RTN too, so the comparison stays apples-to-apples).
+                    gu = sq.fake_quant(gu.float(), "q4g128").to(torch.bfloat16)
+                    dn = sq.fake_quant(dn.float(), "q4g128").to(torch.bfloat16)
                 gue = F.linear(u[tok_i], gu)
                 hs = F.silu(gue[:, :640]) * gue[:, 640:]
                 acc.index_add_(0, tok_i, F.linear(hs, dn).float() * tw[sel].unsqueeze(-1))
@@ -203,8 +190,6 @@ def main():
             sh = F.linear(F.silu(sg[:, :640]) * sg[:, 640:], sd).float() * shw.unsqueeze(-1)
             X = (X.float() + win.unsqueeze(-1) * (acc + sh).unsqueeze(1)).to(torch.bfloat16)
             del u, win, acc, sh
-            if mode == "ht4":
-                del gu_q, gu_s, gu_m, dn_q, dn_s, dn_m
             print(f"  [{mode}] layer {L:2d} done", flush=True)
 
         # Final HC mixer (no inject) -> lm_head, exactly like the fp64 sim.
