@@ -20,7 +20,7 @@ cp "$HT4/calib_meta.json" "$FARM"/ 2>/dev/null || true
 
 "$REPO/build/strix/convert_qwen4exp" --src "$SRC" --out "$OUT" --git "$(git -C "$REPO" rev-parse HEAD)" \
   --prebuilt "$FARM" \
-  --layout "exp_gu=q4g128,exp_down=q4g128,gdn_in=ht4,gdn_out=ht4,attn_qkv=ht4,attn_o=ht4,sh_gu=ht4,sh_down=ht4,hc_down=q8g64,hc_up=q8g64,ple_kv=q6g64,lm_head=q8g64,mtp_fc=q4g64,embed=bf16"
+  --layout "default=q4g64,exp_gu=q4g128,exp_down=q4g128,gdn_in=ht4,gdn_out=ht4,attn_qkv=ht4,attn_o=ht4,sh_gu=ht4,sh_down=ht4,hc_down=q8g64,hc_up=q8g64,ple_kv=q6g64,lm_head=q8g64,mtp_fc=q4g64,embed=bf16"
 
 test ! -e "$DEST"   # never clobber an existing weights-ht4.faf silently
 mv "$OUT/weights.faf" "$DEST"
