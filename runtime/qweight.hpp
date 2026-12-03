@@ -6,6 +6,7 @@
 
 #include "common/check.hpp"
 #include "common/hip_check.hpp"
+#include "kernels/linear_ht4.hpp"
 #include "kernels/linear_q4.hpp"
 #include "kernels/linear_q5.hpp"
 #include "kernels/linear_q6.hpp"
@@ -27,19 +28,21 @@
 namespace strix {
 
 struct QWeightView {
-    int bits = 0;  // 4, 5, 6 or 8; 0 = not loaded
+    int bits = 0;  // 4, 5, 6, 8 or 10 (HT4); 0 = not loaded
     Q4DeviceView q4;
     Q8DeviceView q8;
     Q6DeviceView q6;
     Q5DeviceView q5;
-    int64_t N() const { return bits == 8 ? q8.N : bits == 6 ? q6.N : bits == 5 ? q5.N : q4.N; }
-    int64_t K() const { return bits == 8 ? q8.K : bits == 6 ? q6.K : bits == 5 ? q5.K : q4.K; }
+    kernels::Ht4DeviceView ht4;
+    int64_t N() const { return bits == 8 ? q8.N : bits == 6 ? q6.N : bits == 5 ? q5.N : bits == 10 ? ht4.N : q4.N; }
+    int64_t K() const { return bits == 8 ? q8.K : bits == 6 ? q6.K : bits == 5 ? q5.K : bits == 10 ? ht4.K : q4.K; }
 };
 
-inline QWeightView qweight(const Q4DeviceView &v) { return {4, v, {}, {}, {}}; }
-inline QWeightView qweight(const Q8DeviceView &v) { return {8, {}, v, {}, {}}; }
-inline QWeightView qweight(const Q6DeviceView &v) { return {6, {}, {}, v, {}}; }
-inline QWeightView qweight(const Q5DeviceView &v) { return {5, {}, {}, {}, v}; }
+inline QWeightView qweight(const Q4DeviceView &v) { return {4, v, {}, {}, {}, {}}; }
+inline QWeightView qweight(const Q8DeviceView &v) { return {8, {}, v, {}, {}, {}}; }
+inline QWeightView qweight(const Q6DeviceView &v) { return {6, {}, {}, v, {}, {}}; }
+inline QWeightView qweight(const Q5DeviceView &v) { return {5, {}, {}, {}, v, {}}; }
+inline QWeightView qweight(const kernels::Ht4DeviceView &v) { return {10, {}, {}, {}, {}, v}; }
 
 // Returns a non-owning zero-copy slice of w's rows [row0, row0 + num_rows).
 inline QWeightView slice_rows(const QWeightView &w, int64_t row0, int64_t num_rows) {
@@ -94,6 +97,17 @@ inline QWeightView slice_rows(const QWeightView &w, int64_t row0, int64_t num_ro
             return qweight(Q6DeviceView{w.q6.q + q_byte_offset, w.q6.scale + sm_offset, w.q6.minv + sm_offset, num_rows,
                                         K, G, w.q6.layout});
         }
+        case 10: {
+            // HT4 tiles are 16 rows tall: the slice must start on a tile row. su is shared over the whole
+            // matrix (unchanged); q is [N/16, K/16, 128] so rows cost K/2 bytes; sv follows the rows.
+            const int64_t K = w.ht4.K;
+            STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: HT4 slice [", row0, ", +", num_rows,
+                        ") is not on 16-row tile boundaries");
+            const int64_t q_byte_offset = row0 * (K / 2);
+            STRIX_CHECK(reinterpret_cast<uintptr_t>(w.ht4.q + q_byte_offset) % 16 == 0,
+                        "slice_rows: HT4 q slice not 16-byte aligned");
+            return qweight(kernels::Ht4DeviceView{w.ht4.q + q_byte_offset, w.ht4.su, w.ht4.sv + row0, num_rows, K});
+        }
         default:
             STRIX_FAIL("slice_rows: unsupported weight bits ", w.bits);
     }
@@ -104,7 +118,7 @@ inline void repack_to_panel16(const std::vector<QWeightView *> &tensors, const c
     std::vector<QWeightView *> eligible;
     eligible.reserve(tensors.size());
     for (QWeightView *qw : tensors) {
-        if (!qw || qw->bits == 0) continue;
+        if (!qw || (qw->bits != 4 && qw->bits != 5 && qw->bits != 6 && qw->bits != 8)) continue;
         const int64_t N = qw->N(), K = qw->K();
         const int64_t G = qw->bits == 4 ? qw->q4.G : qw->bits == 5 ? qw->q5.G : qw->bits == 6 ? qw->q6.G : qw->q8.G;
         if (N < 16 || N % 16 != 0 || K < 64 || K % 64 != 0 || K % G != 0) continue;
@@ -184,6 +198,15 @@ inline void linear_qw(const void *x, const QWeightView &w, void *y, int64_t M, A
 }
 inline void linear_qw(const void *x, const QWeightView &w, void *y, int64_t M, Act act, hipStream_t stream) {
     linear_qw(x, w, y, M, act, act, stream);
+}
+// The same, with HT4 staging: an HT4 weight runs linear_ht4 (its own decode/WMMA split) on sc, which grows
+// to M*K / M*N as needed; every other format ignores sc and takes the dispatch above.
+inline void linear_qw(const void *x, const QWeightView &w, void *y, kernels::Ht4Scratch &sc, int64_t M, Act act,
+                      Act out_act, hipStream_t stream) {
+    if (w.bits != 10) return linear_qw(x, w, y, M, act, out_act, stream);
+    sc.ensure_x(M * w.ht4.K);
+    if (M <= 16) sc.ensure_y(M * w.ht4.N);
+    kernels::linear_ht4(x, w.ht4, y, sc.x_f16, sc.y_f32, M, act, out_act, stream);
 }
 // The same on the matrix units (kernels/linear_wmma: BF16 inputs, a lower-precision path behind a switch).
 inline void linear_qw_wmma(const void *x, const QWeightView &w, void *y, int64_t M, Act act, Act out_act,
