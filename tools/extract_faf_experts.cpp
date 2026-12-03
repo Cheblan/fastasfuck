@@ -35,8 +35,8 @@ void write_safetensors(const std::string &path, const FafTensor &t, const std::v
     uint64_t at = 0;
     for (size_t i = 0; i < roles.size(); ++i) {
         const uint64_t nb = comp_bytes(t, roles[i]);
-        // q: [N, K]; scale/minv: [N, K/G].
-        const int64_t cols = roles[i] == FafRole::Q ? t.shape[1] : t.shape[1] / t.group_size;
+        // q: [N, K/2] (Q4 packs two nibbles per byte); scale/minv: [N, K/G].
+        const int64_t cols = roles[i] == FafRole::Q ? t.shape[1] / 2 : t.shape[1] / t.group_size;
         char ent[256];
         std::snprintf(ent, sizeof ent, "%s\"%s.%s\":{\"dtype\":\"%s\",\"shape\":[%lld,%lld],\"data_offsets\":[%llu,%llu]}",
                       i ? "," : "", t.name.c_str(), names[i], dtypes[i], (long long)t.shape[0],
