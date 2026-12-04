@@ -151,13 +151,18 @@ add_library(strix_formats STATIC
     formats/merge_plan.cpp
     formats/faf.cpp
     formats/ngram_table.cpp
-    formats/convert_qwen4exp.cpp)
+    formats/convert_qwen4exp.cpp
+    formats/convert_qwen4moe.cpp)
 target_include_directories(strix_formats PUBLIC "${CMAKE_SOURCE_DIR}")
 target_link_libraries(strix_formats PUBLIC Threads::Threads)
 
 add_executable(convert_qwen4exp tools/convert_qwen4exp.cpp)
 target_sources(convert_qwen4exp PRIVATE serve/json.cpp)  # --vision: config.json's vision_config (json.cpp is self-contained)
 target_link_libraries(convert_qwen4exp PRIVATE strix_formats)
+
+add_executable(convert_qwen4moe tools/convert_qwen4moe.cpp)
+target_sources(convert_qwen4moe PRIVATE serve/json.cpp)
+target_link_libraries(convert_qwen4moe PRIVATE strix_formats)
 
 add_executable(convert_ngram_table tools/convert_ngram_table.cpp)
 target_link_libraries(convert_ngram_table PRIVATE strix_formats)
@@ -186,7 +191,7 @@ strix_hip_sources(strix_kernels kernels/norm.hip kernels/embedding.hip kernels/l
 target_include_directories(strix_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
 target_link_libraries(strix_kernels PUBLIC strix_rocm strix_formats)
 
-add_library(strix_model STATIC runtime/qwen3_5.cpp runtime/qwen4exp.cpp runtime/vision_tower.cpp
+add_library(strix_model STATIC runtime/qwen3_5.cpp runtime/qwen4exp.cpp runtime/qwen4moe.cpp runtime/vision_tower.cpp
     runtime/faf_loader.cpp runtime/ngram_rows.cpp runtime/ngram_table.cpp runtime/act_pca.cpp)
 target_link_libraries(strix_model PUBLIC strix_kernels strix_formats strix_runtime)
 # ROCTX ranges (common/trace.hpp) for profiler timelines - off in every shipping build.
@@ -250,7 +255,7 @@ set_target_properties(strix_webp PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF POSIT
 target_compile_options(strix_webp PRIVATE -O2 -w)  # third-party code kept unmodified, warnings included
 
 # The server on the real model (HIP runtime via strix_model).
-add_library(strix_serve_model STATIC serve/qwen4exp_backend.cpp)
+add_library(strix_serve_model STATIC serve/qwen4exp_backend.cpp serve/qwen4moe_backend.cpp)
 target_link_libraries(strix_serve_model PUBLIC strix_serve strix_model)
 
 

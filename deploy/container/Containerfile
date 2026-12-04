@@ -51,7 +51,7 @@ RUN cmake --preset strix -DSTRIX_DEV_TOOLS=OFF && \
 
 # Stage binaries and configs
 RUN mkdir -p /opt/fastasfuck/bin /opt/fastasfuck/share && \
-    for b in fastasfuck_server inspect_faf convert_qwen4exp convert_ngram_table transcode_ngram_table; do \
+    for b in fastasfuck_server inspect_faf convert_qwen4exp convert_qwen4moe convert_ngram_table transcode_ngram_table; do \
         test -x build/strix/$b || { echo "Containerfile: build/strix/$b missing"; exit 1; }; \
         cp build/strix/$b /opt/fastasfuck/bin/; \
     done && \

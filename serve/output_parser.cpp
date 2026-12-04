@@ -223,6 +223,8 @@ bool OutputParser::feed(int32_t id, std::vector<OutputEvent> &out) {
         if (id == think_end_ && structure) {
             release(reasoning_, out, true);
             phase_ = Phase::Content;
+            // Structural </think> is a tag boundary so </think><tool_call> without a newline is recognized.
+            after_newline_ = true;
         } else {
             add(reasoning_, bytes, out, nullptr);
         }
@@ -244,6 +246,8 @@ bool OutputParser::feed(int32_t id, std::vector<OutputEvent> &out) {
             return false;
         }
         phase_ = Phase::Content;
+        // Structural </tool_call> is a tag boundary so </tool_call><tool_call> without a newline is recognized.
+        after_newline_ = true;
         if (cfg_.stream_calls && call_state_ != CallState::Header && call_state_ != CallState::FnName &&
             call_state_ != CallState::NoHeader) {  // the call is out already: it closes here or it stays open
             std::string tail;  // the arguments' closing piece, decided first and only ever sent whole

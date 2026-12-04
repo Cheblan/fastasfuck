@@ -182,6 +182,37 @@ __device__ inline void wmma_stage_q6_f16(const uint4 &lo, const uint32_t (&hi)[2
     for (int j = 0; j < 4; ++j) out[j] = make_uint4(d[4 * j], d[4 * j + 1], d[4 * j + 2], d[4 * j + 3]);
 }
 
+// Spread 4 high bits (even or odd codes: bits 0, 2, 4, 6 of h) into bit 4 of bytes 0..3 of a 32-bit word.
+__device__ inline uint32_t q5_hi_spread(uint32_t h) {
+    return ((h & 0x01u) << 4) |
+           ((h & 0x04u) << 10) |
+           ((h & 0x10u) << 16) |
+           ((h & 0x40u) << 22);
+}
+
+// The 8 Q5 codes of one word (low nibbles in w, high bits in h: bit i for code i) as 4 F16 pairs into out[0..3].
+__device__ inline void wmma_q5_word_to_f16(uint32_t w, uint32_t h, wmma_f16x2 s, wmma_f16x2 m, uint32_t *out) {
+    const uint32_t lo = (w & 0x0F0F0F0Fu) | q5_hi_spread(h);
+    const uint32_t hi = ((w >> 4) & 0x0F0F0F0Fu) | q5_hi_spread(h >> 1);
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+        out[j] = wmma_codes_to_f16x2(hi, lo, (uint32_t)j | 0x0c00u | ((uint32_t)(4 + j) << 16) | 0x0c000000u, s, m);
+}
+
+// One 32-code load of Q5 codes (16 bytes low nibbles, 4 bytes high bits = 1 word, all in one group, scale sc / min mn as F16 pairs)
+// dequantized to F16 and written to LDS at dst (16-byte aligned) in K order.
+__device__ inline void wmma_stage_q5_f16(const uint4 &lo, uint32_t hi, wmma_f16x2 sc, wmma_f16x2 mn, uint16_t *dst) {
+    const uint32_t words[4] = {lo.x, lo.y, lo.z, lo.w};
+    uint32_t d[16];
+#pragma unroll
+    for (int w = 0; w < 4; ++w) {
+        wmma_q5_word_to_f16(words[w], (hi >> (8 * w)) & 0xFFu, sc, mn, d + 4 * w);
+    }
+    uint4 *out = reinterpret_cast<uint4 *>(dst);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) out[j] = make_uint4(d[4 * j], d[4 * j + 1], d[4 * j + 2], d[4 * j + 3]);
+}
+
 // One 16-byte load of codes (BITS 4: 32 codes, 8: 16 - all in one group, scale sc / min mn as F16 pairs) dequantized
 // to F16 and written to LDS at dst (16-byte aligned) in K order.
 template <int BITS>
@@ -343,6 +374,35 @@ struct WmmaWCodesSplit {
             }
         }
     }
+    template <typename RowFn>
+    __device__ void fetch_mapped(const uint8_t *codes, const uint16_t *scale, const uint16_t *minv, RowFn row_of,
+                                 int64_t K, int64_t k0) {
+        const int64_t row_bytes = K / 2 + K * HB / 8;
+#pragma unroll
+        for (int i = 0; i < kLoads; ++i) {
+            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int64_t k = k0 + (l % kLoadsPerRow) * kCodesPerLoad, row = row_of(r);
+            const uint8_t *rp = codes + row * row_bytes;
+            lo[i] = row >= 0 ? *reinterpret_cast<const uint4 *>(rp + k / 2) : make_uint4(0, 0, 0, 0);
+            if constexpr (HB == 2) {
+                const uint2 v = row >= 0 ? *reinterpret_cast<const uint2 *>(rp + K / 2 + k / 4) : make_uint2(0, 0);
+                hi[i][0] = v.x, hi[i][1] = v.y;
+            } else {
+                hi[i][0] = row >= 0 ? *reinterpret_cast<const uint32_t *>(rp + K / 2 + k / 8) : 0u;
+            }
+        }
+        win = opens_window(k0);
+        if (win) {
+            const int64_t groups = K / G, g0 = k0 / G;
+#pragma unroll
+            for (int i = 0; i < kWinLoads; ++i) {
+                const int e = (int)threadIdx.x + i * kWmmaThreads, r = e / kWin;
+                const int64_t g = g0 + e % kWin, row = row_of(r);
+                const bool ok = row >= 0 && g < groups;
+                s[i] = ok ? scale[row * groups + g] : (uint16_t)0, m[i] = ok ? minv[row * groups + g] : (uint16_t)0;
+            }
+        }
+    }
     __device__ void stage(uint16_t *lds, uint16_t *sw, uint16_t *mw) const {
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
@@ -375,14 +435,18 @@ struct WmmaWCodesSplit {
             }
     }
     __device__ void stage_f16(uint16_t *lds, const uint16_t *sw, const uint16_t *mw, int64_t k0) const {
-        static_assert(HB == 2, "F16 staging: Q6 weights");
+        static_assert(HB == 1 || HB == 2, "F16 staging: Q5 / Q6 weights");
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
             const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
             const int kin = (l % kLoadsPerRow) * kCodesPerLoad;
             const int slot = (int)(((k0 + kin) / G) % kWin);
-            wmma_stage_q6_f16(lo[i], hi[i], wmma_bf16_bits_to_f16x2(sw[r * kWin + slot]),
-                              wmma_bf16_bits_to_f16x2(mw[r * kWin + slot]), lds + r * kWmmaLd + kin);
+            const wmma_f16x2 sc = wmma_bf16_bits_to_f16x2(sw[r * kWin + slot]);
+            const wmma_f16x2 mn = wmma_bf16_bits_to_f16x2(mw[r * kWin + slot]);
+            if constexpr (HB == 1)
+                wmma_stage_q5_f16(lo[i], hi[i][0], sc, mn, lds + r * kWmmaLd + kin);
+            else
+                wmma_stage_q6_f16(lo[i], hi[i], sc, mn, lds + r * kWmmaLd + kin);
         }
     }
 };
