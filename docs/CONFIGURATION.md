@@ -179,34 +179,120 @@ eff_idle = idle - bonus_scale * (45 * log2(max(N, 4096) / 4096) + 60 * log2(1 + 
 | `think-nudge-wording` | `Text` | `commit`, `decide` | `commit` | Guidance prompt wording: `commit` (*"... commit to the most promising approach now"*) or `decide` (*"... state my decision and the exact next command"*). |
 | `think-end-guard` | `OnOff` | `on`, `off` | `on` | Prevents turn finalization if `<think>` or `<tool_call>` blocks remain open. |
 | `think-close-on-call` | `OnOff` | `on`, `off` | `on` | Automatically injects `</think>` before an opened `<tool_call>` if the model initiates a call inside reasoning. |
-| `literal-tags` | `OnOff` | `on`, `off` | `on` | Treats tag strings as literal text unless immediately preceded by a newline (guards against hallucinated formatting tags). |
+| `literal-tags` | `OnOff` | `on`, `off` | `on` | Treats tag strings as literal text unless immediately preceded by a newline (guards against hallucinated formatting tags). **Set `off` for `Qwen4-35B-A3B`**, which natively emits `</think><tool_call>` without a leading newline. |
+| `uncensor` | `OnOff` | `on`, `off` | `off` | Runtime refusal-direction projection. Loads `uncensor_spec.json` + `uncensor_direction.st` from the model directory (or `presets/qwen-uncensor-think/`). |
 
 ---
 
-## 3. Production Golden Configuration (`deploy/fastasfuck-server.conf`)
+## 3. Production Golden Configurations (`deploy/`)
 
-The following verified configuration represents the benchmarked production deployment for **AMD Strix Halo (128 GB LPDDR5X-8533, 40 CUs RDNA 3.5)**:
+The repository ships two model-specific default configurations for **AMD Strix Halo (128 GB LPDDR5X-8533, 40 CUs RDNA 3.5)** (`deploy/fastasfuck-server.conf` remains available for generic `/models/` container mounts):
+
+### 3.1 `Qwen4-35B-A3B` (`deploy/fastasfuck-server.qwen4-35b-a3b.conf`)
 
 ```ini
 # ==============================================================================
-# fastasfuck-server production configuration for AMD Strix Halo (gfx1151)
+# fastasfuck-server production configuration for Qwen4-35B-A3B (gfx1151)
 # 128 GB Unified Memory Architecture | 4 Concurrent Multi-Agent Slots
 # ==============================================================================
 
 # --- Model Artifacts ---
-weights = /models/weights.faf
-ngram = /models/ngram.table
-tokenizer = /models/tokenizer.json
-generation-config = /models/generation_config.json
+weights = /models/Qwen4-35B-A3B-faf/weights.faf
+ngram = /models/Qwen4-35B-A3B-faf/ngram.table
+tokenizer = /models/Qwen4-35B-A3B-faf/tokenizer.json
+generation-config = /models/Qwen4-35B-A3B-faf/generation_config.json
+model-id = qwen4-35b-a3b
+
+# --- HTTP & Concurrency ---
+host = 0.0.0.0
+port = 5300
+total-slots = 4
+
+# --- Slot Memory Controls ---
+capacity = 262144
+total-capacity = 1048576
+kv-precommit = on
+kv-cache = q8
+rope-yarn-factor = 1
+
+# --- Prefill Scheduling (Pareto Saturation Knee) ---
+chunk = 4096
+chunk-shared = 1024
+
+# --- Compute Precision ---
+gdn-precision = half-u
+attention-precision = fast
+
+# --- MTP Speculative Drafting ---
+mtp = on
+mtp-draft = 7
+mtp-margin = 1.5
+mtp-escalating-margin = on
+mtp-margin-slope = 0.08
+mtp-gate-rule = margin
+sampled-gate = cost
+mtp-lut-step-penalty = 0.015
+mtp-ema-decay = 0.15
+mtp-vocab-filter = all
+draft-head-q4 = on
+draft-head-2stage = on
+lm-head-2stage = on
+
+# --- PLE n-gram Row Cache ---
+ngram-cache-rows = 8388608
+
+# --- Multi-Tier Prompt Cache ---
+low-memory = adapt
+prompt-cache = on               # on (RAM + disk) | ram (RAM-only, zero disk I/O) | off
+prompt-cache-dir = /models/prompt-cache
+prompt-cache-gib = 128
+prompt-cache-ram-margin-gib = 4
+prompt-cache-idle-s = 300       # 0 = evict-only (write to disk only on RAM pressure or shutdown)
+prompt-cache-write-gib-per-hour = 48
+prompt-cache-disk-free-gib = 32
+prompt-cache-checkpoints = 16
+prompt-cache-points = 32
+prompt-cache-delta-max-tokens = 65536
+
+# --- Reasoning & Guardrails ---
+thinking = on
+thinking-cap = 0
+thinking-cap-grace = 256
+think-nudge = on
+think-end-guard = on
+literal-tags = off              # Qwen4-35B-A3B natively emits '</think><tool_call>' without a leading newline
+think-close-on-call = on
+think-nudge-rate = 0.25
+think-nudge-min-tokens = 3072
+think-nudge-wording = commit
+uncensor = off                  # Set 'on' to enable runtime refusal-direction projection
+
+# --- Vision ---
+vision = on
+vision-preprocess-limit = 2
+```
+
+### 3.2 `Qwen 3.8 Flash Next` 125B (`deploy/fastasfuck-server.qwen3.8-flash-next.conf`)
+
+```ini
+# ==============================================================================
+# fastasfuck-server production configuration for Qwen 3.8 Flash Next 125B (gfx1151)
+# 128 GB Unified Memory Architecture | 4 Concurrent Multi-Agent Slots
+# ==============================================================================
+
+# --- Model Artifacts ---
+weights = /models/Thinking-Cap-Qwen-3.8-FN-faf/weights.faf
+ngram = /models/Thinking-Cap-Qwen-3.8-FN-faf/ngram.table
+tokenizer = /models/Thinking-Cap-Qwen-3.8-FN-faf/tokenizer.json
+generation-config = /models/Thinking-Cap-Qwen-3.8-FN-faf/generation_config.json
 model-id = qwen3.8-flash-next
 
 # --- HTTP & Concurrency ---
 host = 0.0.0.0
 port = 5300
-request-read-timeout-s = 30
-
-# --- Slot Memory Controls (feat/slot-memory-controls) ---
 total-slots = 4
+
+# --- Slot Memory Controls ---
 capacity = 262144
 total-capacity = 1048576
 kv-precommit = on
@@ -263,6 +349,7 @@ think-close-on-call = on
 think-nudge-rate = 0.25
 think-nudge-min-tokens = 3072
 think-nudge-wording = commit
+uncensor = off
 
 # --- Vision ---
 vision = on

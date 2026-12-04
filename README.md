@@ -26,6 +26,17 @@ Designed for heavy concurrent coding workloads (OpenCode 2, Codex CLI, Cursor) w
 
 ---
 
+## Supported Models
+
+fastasfuck natively supports two production hybrid GDN/QSA MoE models on AMD Strix Halo:
+
+| Model | Backend | Geometry | Weights (`weights.faf` + `ngram.table`) | Default Config | Key Notes |
+|---|---|---|---|---|---|
+| **Qwen4-35B-A3B** | `qwen4moe` | 35B total / 3B active · 40 layers · 256 experts (top-8) | **24.1 GiB** (`exp=Q5g64`, `dense=Q6/Q8`) + **19.4 GiB** | [`deploy/fastasfuck-server.qwen4-35b-a3b.conf`](deploy/fastasfuck-server.qwen4-35b-a3b.conf) | Fastest prefill (~2,927 tok/s) & 4-slot concurrency (~156.6 tok/s); `literal-tags = off`; optional runtime `uncensor = on` |
+| **Qwen 3.8 Flash Next** | `qwen4exp` | 125B total / 6B active · 48 layers · 512 experts (top-10) | **65.5 GiB** (Hybrid Q6) + **48.3 GiB** | [`deploy/fastasfuck-server.qwen3.8-flash-next.conf`](deploy/fastasfuck-server.qwen3.8-flash-next.conf) | Multi-step chained MTP (~3.9–4.2 tok/verify on code/math); `literal-tags = on` |
+
+---
+
 ## Production Verification & Performance (v1.5.0)
 
 All v1.5.0 benchmarks were executed on bare metal running Arch Linux (Kernel 7.3-zen) on AMD Strix Halo (`gfx1151`, 128 GB LPDDR5X-8533) with `ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepage=madvise`, `--prompt-cache off`, `--draft-head-2stage on`, and `--lm-head-2stage on` (`Qwen4-35B-A3B` also with `--uncensor on`).
@@ -87,16 +98,16 @@ Raw v1.5.0 JSON artifacts:
 
 On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 unified memory (~273 GB/s peak). Memory allocations are statically planned and verified at engine startup:
 
-| Memory Component | Allocation | Share of RAM | Engineering Function |
+| Memory Component | Qwen4-35B-A3B (`35B`) | Qwen 3.8 Flash Next (`125B`) | Engineering Function |
 |---|---|---|---|
-| **Model Weights (`weights.faf`)** | 65.5 GiB | 51.2% | Resident in GPU-accessible DRAM ([format specification](docs/WEIGHTS.md)) |
-| **KV Cache (4 slots × 262,144 tokens)** | 20.4 GiB | 15.9% | Chunked Q8 PagedAttention KV buffers (1.05M total context) |
-| **Prompt Cache RAM Tier (Hot Snapshots)** | 22.0 GiB | 17.2% | In-memory KV snapshot tier for instant multi-turn agent switching ([config](deploy/fastasfuck-server.conf)) |
-| **Turn Resume Points & Delta History** | 2.2 GiB | 1.7% | 32 in-RAM turn checkpoints (~0.11 GiB each) + deltas for agent backtrack/edits |
-| **PLE NVMe Streamer Row Cache** | 1.5 GiB | 1.2% | 8,388,608 dynamic n-gram hot rows cached in RAM |
-| **Working Scratch & Activation Buffers** | 0.4 GiB | 0.3% | HIP streams, GEMM workspaces, and WMMA accumulators |
-| **Kernel Headroom & Linux OS Safety Margin** | 16.0 GiB | 12.5% | Protected headroom for Linux kernel slabs, TCP sockets, and direct reclaim safety |
-| **Total Physical DRAM** | **128.0 GiB** | **100.0%** | **Guaranteed zero direct memory reclaim storms** |
+| **Model Weights (`weights.faf` + `vision.faf`)** | **~24.9 GiB** (19.5%) | **~66.3 GiB** (51.8%) | Resident in GPU-accessible DRAM ([format specification](docs/WEIGHTS.md)) |
+| **KV Cache (4 slots × 262,144 tokens)** | ~13.7 GiB (10.7%) | ~20.4 GiB (15.9%) | Chunked Q8 PagedAttention KV buffers (1.05M total context) |
+| **Prompt Cache RAM Tier (Hot Snapshots)** | **~69.0 GiB** (53.9%) | **~21.2 GiB** (16.6%) | In-memory KV snapshot tier for instant multi-turn agent switching (`low-memory = adapt`) |
+| **Turn Resume Points & Delta History** | ~2.2 GiB (1.7%) | ~2.2 GiB (1.7%) | 32 in-RAM turn checkpoints + deltas for agent backtrack/edits |
+| **PLE NVMe Streamer Row Cache** | 1.5 GiB (1.2%) | 1.5 GiB (1.2%) | 8,388,608 dynamic n-gram hot rows cached in RAM |
+| **Working Scratch & Activation Buffers** | 0.4 GiB (0.3%) | 0.4 GiB (0.3%) | HIP streams, GEMM workspaces, and WMMA accumulators |
+| **Kernel Headroom & Linux OS Safety Margin** | 16.0 GiB (12.5%) | 16.0 GiB (12.5%) | Protected headroom for Linux kernel slabs, TCP sockets, and direct reclaim safety |
+| **Total Physical DRAM** | **128.0 GiB** | **128.0 GiB** | **Guaranteed zero direct memory reclaim storms** |
 
 ---
 
@@ -168,7 +179,7 @@ fastasfuck natively supports the OpenAI Responses API (`/v1/responses`) over bot
 
 ## Quick Start
 
-You need an AMD Strix Halo machine with 128 GB of memory running Arch Linux (or compatible Linux distribution), and a fast NVMe drive with ~120 GB free for the weights and n-gram table.
+You need an AMD Strix Halo machine with 128 GB of memory running Arch Linux (or compatible Linux distribution), and a fast NVMe drive (~45 GB free for `Qwen4-35B-A3B` or ~120 GB free for `Qwen 3.8 Flash Next`).
 
 ### 1. Kernel Command Line Configuration
 To prevent ROCm page-fault stalls and ensure safe allocation headroom, add the following parameters to your bootloader (e.g. in `/etc/default/grub` or systemd-boot loader entry) and reboot:
@@ -192,21 +203,28 @@ cmake --preset strix && cmake --build --preset strix
 Download pre-quantized weights, n-gram table, and tokenizer from the [Hugging Face Collection](https://huggingface.co/collections/Cheblan/fastasfuck-quantizations):
 
 ```sh
-# Example: ThinkingCap (recommended production default)
+# Option A: Qwen4-35B-A3B (~44 GiB total; fastest prefill & multi-slot)
+hf download Cheblan/Qwen4-35B-A3B-faf --local-dir /models/Qwen4-35B-A3B-faf --max-workers 16
+
+# Option B: ThinkingCap Qwen 3.8 Flash Next 125B (~115 GiB total)
 hf download Cheblan/ThinkingCap-Qwen3.8-Flash-Next-faf --local-dir /models/Thinking-Cap-Qwen-3.8-FN-faf --max-workers 16
 ```
 
 ### 4. Run the Server
-Serve an OpenAI-compatible API on port 5300:
+Serve an OpenAI-compatible API on port 5300 using the matching model config:
 
 ```sh
-build/strix/fastasfuck_server --config deploy/fastasfuck-server.conf
+# Qwen4-35B-A3B:
+build/strix/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf
+
+# Qwen 3.8 Flash Next (125B):
+build/strix/fastasfuck_server --config deploy/fastasfuck-server.qwen3.8-flash-next.conf
 ```
 
-You can layer a personal override file on top of the defaults so `git pull` stays conflict-free:
+You can layer a personal override file on top of either default config so `git pull` stays conflict-free:
 
 ```sh
-build/strix/fastasfuck_server --config deploy/fastasfuck-server.conf --config deploy/my.conf
+build/strix/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf --config deploy/my.conf
 ```
 
 #### Container (Podman / Docker)
@@ -248,11 +266,11 @@ Point any OpenAI-compatible client (Codex CLI, OpenCode 2, Cursor) at `http://<y
 
 ## Quantized Weights & Custom Calibration (FP64 ActOrder GPTQ)
 
-Production `.faf` packages pair Hybrid `Q4_G128` (`exp_gu`, `exp_down`, `gdn_in`) + `Q6_G64` (dense attention/GDN out/shared expert) + `Q8_G64` (`hc`, `lm_head`) with **full-rank 61,440-token FP64 ActOrder GPTQ (`static_groups=True` + Empirical Bayes Shrink512 across all 512 experts)**:
+Production `.faf` packages pair **FP64 ActOrder GPTQ (`static_groups=True` + Empirical Bayes Shrink512)** with hardware-matched mixed-precision layouts:
 
-- **`-30.7%` lower held-out KLD vs. RTN** (`0.031249 → 0.021643`, Top-1 vs BF16 `94.80% → 95.85%`, Top-5 `99.94%`).
-- **Exact byte & speed parity:** `65.51 GiB` (`70,337,409,024 B`), zero `g_idx` overhead (`74.16 ± 2.04 tok/s` Solo MTP across 30 prompts at `T = 0.0` vs `73.65` RTN; `71.81` vs `68.43 tok/s` at `T = 0.6`).
-- **Quantize custom checkpoints or evaluate GPTQ vs GPTAQ:** Run [`tools/quantize_qwen_gptq.py`](tools/quantize_qwen_gptq.py) + `convert_qwen4exp --prebuilt`. See [docs/WEIGHTS.md](docs/WEIGHTS.md) for the complete `.faf` precision schema, GPTQ vs. GPTAQ ablation findings, and ROCm/Strix Halo quantization best practices.
+- **`Qwen4-35B-A3B` (`qwen4moe`):** `Q5_G64` (`exp_gu`, `exp_down`, `gdn_in`) + `Q6_G64` (`gdn_out`, `attn_qkv`) + `Q8_G64` (`attn_o`, `sh_gu`, `sh_down`, `hc`, `lm_head`, `mtp_fc`), `24.1 GiB` (`25,858,129,920 B`), built via `convert_qwen4moe --prebuilt`.
+- **`Qwen 3.8 Flash Next` (`qwen4exp`):** Hybrid `Q4_G128` (`exp_gu`, `exp_down`, `gdn_in`) + `Q6_G64` (`attn`, `gdn_out`, `shared`) + `Q8_G64` (`hc`, `lm_head`), `65.51 GiB` (`70,337,409,024 B`), built via `convert_qwen4exp --prebuilt` (`-30.7%` lower held-out KLD vs. RTN: `0.031249 → 0.021643`, Top-1 vs. BF16 `94.80% → 95.85%`).
+- **Quantize custom checkpoints or evaluate GPTQ vs. GPTAQ:** Run [`tools/quantize_qwen_gptq.py`](tools/quantize_qwen_gptq.py). See [docs/WEIGHTS.md](docs/WEIGHTS.md) for the complete `.faf` precision schema, GPTQ vs. GPTAQ ablation findings, and ROCm/Strix Halo quantization best practices.
 
 ---
 
