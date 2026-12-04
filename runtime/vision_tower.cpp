@@ -44,9 +44,10 @@ VisionTower::VisionTower(const std::string &path, const FafFile &text_weights, k
     // Headers first (a cheap mmap): refuse a file that isn't this tower before its 856 MiB go to the
     // device - a text weights file named as the vision file fails here, not as a half-loaded model.
     const FafFile index(path);
-    STRIX_CHECK(index.meta("arch") == "qwen4exp" && index.meta("kind") == "vision", fn, ": '", path,
-                "' is arch '", index.meta("arch"), "', kind '", index.meta("kind"), "' - expected a qwen4exp",
-                " vision conversion (tools/convert_qwen4exp --vision)");
+    const std::string &arch = index.meta("arch");
+    STRIX_CHECK((arch == "qwen4exp" || arch == "qwen4moe") && index.meta("kind") == "vision", fn, ": '", path,
+                "' is arch '", arch, "', kind '", index.meta("kind"),
+                "' - expected a qwen4exp/qwen4moe vision conversion (tools/convert_qwen4exp or convert_qwen4moe --vision)");
     STRIX_CHECK(index.meta("layout") == "bf16", fn, ": '", path, "' has layout '", index.meta("layout"),
                 "' - the tower is BF16 exact, nothing quantized");
     // The side-file rule the n-gram table follows: converted from the same checkpoint as the text weights.

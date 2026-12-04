@@ -10,7 +10,8 @@ namespace strix {
 
 std::vector<MergeGroup> merge_plan(Arch arch, const std::string &p, LayerKind kind) {
     STRIX_CHECK(!p.empty() && p.back() == '.', "merge_plan: layer prefix '", p, "' must end with '.'");
-    STRIX_CHECK(arch == Arch::Qwen3_5 || arch == Arch::Qwen4Exp, "merge_plan: unknown arch ", (int)arch);
+    STRIX_CHECK(arch == Arch::Qwen3_5 || arch == Arch::Qwen4Exp || arch == Arch::Qwen4Moe,
+                "merge_plan: unknown arch ", (int)arch);
     STRIX_CHECK(kind == LayerKind::LinearAttention || kind == LayerKind::FullAttention, "merge_plan: unknown layer kind ",
                 (int)kind);
     std::vector<MergeGroup> g;
@@ -22,8 +23,8 @@ std::vector<MergeGroup> merge_plan(Arch arch, const std::string &p, LayerKind ki
     } else {
         const std::string a = p + "self_attn.";
         MergeGroup qkv{a + "qkv", {a + "q_proj" + w, a + "k_proj" + w, a + "v_proj" + w}};
-        // qwen4_exp's QSA indexer projects the same hidden state as q/k/v.
-        if (arch == Arch::Qwen4Exp) qkv.parts.push_back(a + "indexer.index_qk_proj" + w);
+        // qwen4_exp / qwen4_moe QSA indexer projects the same hidden state as q/k/v.
+        if (arch == Arch::Qwen4Exp || arch == Arch::Qwen4Moe) qkv.parts.push_back(a + "indexer.index_qk_proj" + w);
         g.push_back(qkv);
     }
     const std::string m = p + "mlp.";

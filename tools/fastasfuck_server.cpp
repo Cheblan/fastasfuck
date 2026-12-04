@@ -8,9 +8,11 @@
 // Default paths are under $STRIX_MODELS_DIR (else ~/models/strix-infer).
 
 #include "common/check.hpp"
+#include "formats/faf.hpp"
 #include "runtime/act_pca.hpp"
 #include "runtime/device_buffer.hpp"
 #include "runtime/qwen4exp.hpp"
+#include "runtime/qwen4moe.hpp"
 #include "serve/engine.hpp"
 #include "serve/http_server.hpp"
 #include "serve/json.hpp"
@@ -18,6 +20,7 @@
 #include "serve/memory_plan.hpp"
 #include "serve/prompt_cache.hpp"
 #include "serve/qwen4exp_backend.hpp"
+#include "serve/qwen4moe_backend.hpp"
 #include "serve/server_config.hpp"
 #include "serve/tokenizer.hpp"
 #include "serve/vocab_filter.hpp"
@@ -130,32 +133,9 @@ void run_system_preflight_checks() {
     } catch (...) {}
 }
 
-int run(int argc, char **argv) {
-    ServerSettings settings(fastasfuck_server_options(models_dir()));
-    settings.load(std::vector<std::string>(argv + 1, argv + argc));
-    if (settings.help()) {
-        std::fputs(settings.usage("fastasfuck_server").c_str(), stdout);
-        return 0;
-    }
-    if (settings.print_config()) {
-        std::fputs(settings.render().c_str(), stdout);
-        return 0;
-    }
-    set_log_level(parse_log_level(settings.text("log-level")));  // first: every line below is filtered by it
-    run_system_preflight_checks();
-    std::string cfg_list;
-    for (const std::string &p : settings.config_paths()) {
-        if (!cfg_list.empty()) cfg_list += ", ";
-        cfg_list += p;
-    }
-    slog(LogLevel::Info, "startup: config file(s) %s",
-         cfg_list.empty() ? "none (defaults and flags only)" : cfg_list.c_str());
-    for (const ConfigOption &o : settings.options()) {
-        const ConfigSetting &s = settings.setting(o.name);
-        slog(LogLevel::Info, "startup: config %s = %s (%s)", o.name.c_str(), s.value.c_str(), s.source.c_str());
-    }
-    const std::string weights = settings.text("weights"), ngram = settings.text("ngram");
-    const std::string tokenizer = settings.text("tokenizer"), gen_config = settings.text("generation-config");
+template <typename ModelT, typename BackendT, int64_t GroupedMinTokens>
+int run_with_arch(const ServerSettings &settings, const std::string &weights, const std::string &ngram,
+                  const std::string &tokenizer, const std::string &gen_config) {
     ServerConfig cfg;
     cfg.host = settings.text("host");
     cfg.port = (int)settings.integer("port");
@@ -266,8 +246,8 @@ int run(int argc, char **argv) {
                         " is missing - download it from the weights repo (re-running the download fetches only the new "
                         "files), or set vision = off");
     }
-    Qwen4ExpModel model(weights, ngram, kernels::Act::BF16, /*allow_truncated=*/false, ngram_cache_rows, yarn_factor,
-                        placement, vision_weights);
+    ModelT model(weights, ngram, kernels::Act::BF16, /*allow_truncated=*/false, ngram_cache_rows, yarn_factor,
+                 placement, vision_weights);
     if (placement != WeightPlacement::Device)
         slog(LogLevel::Info, "startup: placement %s (test machines only)", weight_placement_name(placement));
     if (yarn_factor > 1.0f)
@@ -352,8 +332,8 @@ int run(int argc, char **argv) {
         use_uncensor ? std::optional<AblitSpec>(load_ablit_spec(uncensor_spec_path)) : std::nullopt;
 
     const int64_t kv_generations = 1;
-    Qwen4ExpBackend backend(model, slot_capacity, chunk, use_mtp, /*mtp_vocab=*/0, precision, kv_format, total_slots,
-                            kv_generations);
+    BackendT backend(model, slot_capacity, chunk, use_mtp, /*mtp_vocab=*/0, precision, kv_format, total_slots,
+                     kv_generations);
     backend.set_draft_vocab_filter(filter_spec.canonical);
     if (ablit_spec) {
         backend.set_ablit(*ablit_spec);
@@ -493,7 +473,7 @@ int run(int argc, char **argv) {
         int64_t pca_mt = 0;
         const std::string pca_fp = compute_weights_fingerprint(
             weights, cfg.model_id, 8, cal_tag, settings.text("gdn-precision"), &pca_h, &pca_fs, &pca_mt,
-            static_cast<int>(Qwen4ExpSession::kGroupedMinTokens));
+            static_cast<int>(GroupedMinTokens));
         std::string pca_dir = weights;
         const size_t pca_slash = pca_dir.rfind('/');
         const std::string pca_cache_path =
@@ -563,7 +543,7 @@ int run(int argc, char **argv) {
             weights, cfg.model_id, draft_head_bits,
             calib_vocab_key, settings.text("gdn-precision"),
             &strix_h, &fsize, &fmtime,
-            static_cast<int>(Qwen4ExpSession::kGroupedMinTokens)
+            static_cast<int>(GroupedMinTokens)
         );
         std::string cache_path = settings.text("mtp-calib-cache-file");
         if (cache_path.empty() || cache_path == "off") {
@@ -767,7 +747,7 @@ int run(int argc, char **argv) {
                 p_save.draft_head_q4 = (draft_head_bits == 4);
                 p_save.mtp_vocab_filter = calib_vocab_key;
                 p_save.gdn_precision = settings.text("gdn-precision");
-                p_save.grouped_min_tokens = static_cast<int>(Qwen4ExpSession::kGroupedMinTokens);
+                p_save.grouped_min_tokens = static_cast<int>(GroupedMinTokens);
                 p_save.hw = hw_prof;
                 p_save.acceptance.alpha = eff_alpha;
                 p_save.acceptance.beta = eff_beta;
@@ -851,6 +831,40 @@ int run(int argc, char **argv) {
     }
     slog(LogLevel::Info, "stopped");
     return 0;
+}
+
+int run(int argc, char **argv) {
+    ServerSettings settings(fastasfuck_server_options(models_dir()));
+    settings.load(std::vector<std::string>(argv + 1, argv + argc));
+    if (settings.help()) {
+        std::fputs(settings.usage("fastasfuck_server").c_str(), stdout);
+        return 0;
+    }
+    if (settings.print_config()) {
+        std::fputs(settings.render().c_str(), stdout);
+        return 0;
+    }
+    set_log_level(parse_log_level(settings.text("log-level")));  // first: every line below is filtered by it
+    run_system_preflight_checks();
+    std::string cfg_list;
+    for (const std::string &p : settings.config_paths()) {
+        if (!cfg_list.empty()) cfg_list += ", ";
+        cfg_list += p;
+    }
+    slog(LogLevel::Info, "startup: config file(s) %s",
+         cfg_list.empty() ? "none (defaults and flags only)" : cfg_list.c_str());
+    for (const ConfigOption &o : settings.options()) {
+        const ConfigSetting &s = settings.setting(o.name);
+        slog(LogLevel::Info, "startup: config %s = %s (%s)", o.name.c_str(), s.value.c_str(), s.source.c_str());
+    }
+    const std::string weights = settings.text("weights"), ngram = settings.text("ngram");
+    const std::string tokenizer = settings.text("tokenizer"), gen_config = settings.text("generation-config");
+    const std::string arch = FafFile(weights).meta("arch");
+    if (arch == "qwen4moe")
+        return run_with_arch<Qwen4MoeModel, Qwen4MoeBackend, Qwen4MoeSession::kGroupedMinTokens>(
+            settings, weights, ngram, tokenizer, gen_config);
+    return run_with_arch<Qwen4ExpModel, Qwen4ExpBackend, Qwen4ExpSession::kGroupedMinTokens>(
+        settings, weights, ngram, tokenizer, gen_config);
 }
 
 }  // namespace

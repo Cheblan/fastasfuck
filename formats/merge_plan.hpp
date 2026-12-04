@@ -19,7 +19,7 @@
 
 namespace strix {
 
-enum class Arch { Qwen3_5, Qwen4Exp };  // Qwen3.5 dense (0.8B), qwen4_exp (Qwen3.8-Flash-Next)
+enum class Arch { Qwen3_5, Qwen4Exp, Qwen4Moe };  // Qwen3.5 dense (0.8B), qwen4_exp (125B), qwen4_moe (35B-A3B)
 enum class LayerKind { LinearAttention, FullAttention };
 
 struct MergeGroup {
