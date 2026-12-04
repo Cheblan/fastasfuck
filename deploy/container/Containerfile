@@ -1,13 +1,31 @@
 # fastasfuck release container image: server and tools built natively on Arch Linux for AMD Strix Halo (gfx1151).
 # Weights are not included in the image - mount your model directory at /models.
 #
-# Run (podman or docker):
+# Run (podman or docker) with writable /models (default prompt-cache-dir = /models/prompt-cache):
 #   podman run -d --name fastasfuck \
 #       --device /dev/kfd --device /dev/dri \
 #       --security-opt seccomp=unconfined \
 #       -p 5300:5300 \
-#       -v /path/to/models:/models \
+#       -v /path/to/models:/models:rw \
 #       ghcr.io/cheblan/fastasfuck:latest
+#
+# Or keep /models read-only and mount a separate read-write directory for the NVMe prompt cache:
+#   podman run -d --name fastasfuck \
+#       --device /dev/kfd --device /dev/dri \
+#       --security-opt seccomp=unconfined \
+#       -p 5300:5300 \
+#       -v /path/to/models:/models:ro \
+#       -v /path/to/prompt-cache:/cache:rw \
+#       ghcr.io/cheblan/fastasfuck:latest \
+#       --config /opt/fastasfuck/fastasfuck-server.conf --prompt-cache-dir /cache
+#
+# Notes:
+#   - prompt-cache = on requires a writable prompt-cache-dir on a filesystem supporting O_DIRECT (NVMe/ext4/xfs/btrfs).
+#     If /models is mounted :ro without a writable --prompt-cache-dir, startup fails fast; either mount rw or pass
+#     --prompt-cache ram (RAM-only) / --prompt-cache off.
+#   - On SELinux hosts (Fedora/RHEL), append :Z to -v mounts (e.g. -v /path/to/models:/models:rw,Z).
+#   - Override config cleanly by mounting your own overlay conf and chaining --config:
+#     --config /opt/fastasfuck/fastasfuck-server.conf --config /etc/fastasfuck/my.conf
 
 # --- Stage 1: Build ---
 FROM docker.io/archlinux:base-devel AS build

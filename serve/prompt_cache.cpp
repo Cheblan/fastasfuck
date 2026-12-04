@@ -209,6 +209,19 @@ PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string finger
     budget_bytes_ = opt_.write_gib_per_hour * (double)(1ull << 30), budget_at_ = now_s();
     if (opt_.disk) {
         fs::create_directories(dir_);
+        // Probe writability and O_DIRECT support at startup so read-only /models mounts fail fast instead of
+        // silently leaving the disk tier dead on the background writer thread.
+        const std::string probe = dir_ + "/.faf-probe." + std::to_string((long long)::getpid());
+        const int pfd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_DIRECT, 0644);
+        if (pfd < 0) {
+            const int err = errno;
+            STRIX_CHECK(false, "prompt-cache-dir '", dir_, "' not writable (", std::strerror(err),
+                        "): mount it read-write (podman/docker: -v host:/models:rw or a separate rw volume with "
+                        "--prompt-cache-dir), or set prompt-cache = ram / off");
+        }
+        ::close(pfd);
+        std::error_code ec;
+        fs::remove(probe, ec);
         (void)disk_free();
         // The disk index: every entry's header and tokens. Anything that doesn't check out goes.
         std::vector<fs::path> files;
@@ -1077,19 +1090,31 @@ void PromptCache::make_room_locked(uint64_t extra, uint64_t avail_in) {
         need -= std::min(need, freed);
         ++stats_.points_evicted;
     }
-    auto pick_lru = [&](bool persisted_or_queued_only) {
+    auto pick_lru = [&](bool persisted_or_queued_only, bool turns_only, bool leaf_only = false) {
         Entry *lru = nullptr;
         for (const EntryPtr &e : entries_) {
             if (!can_leave_ram(*e)) continue;
-            if (persisted_or_queued_only && e->path.empty() && !e->queued) continue;
+            const bool persisted = !e->path.empty() || e->queued;
+            if (persisted_or_queued_only != persisted) continue;
+            const bool is_turn = e->kind == Kind::Turn;
+            if (turns_only != is_turn) continue;
+            if (leaf_only && e->dependents > 0) continue;
             if (!lru || e->last_used < lru->last_used) lru = e.get();
         }
         return lru;
     };
+    uint64_t ram_only_dropped_count = 0, ram_only_dropped_bytes = 0;
     while (need > 0) {
-        // Evict RAM copies of entries already on disk or queued for write first: zero write budget spent, zero state lost.
-        Entry *lru = pick_lru(/*persisted_or_queued_only=*/true);
-        if (!lru) lru = pick_lru(/*persisted_or_queued_only=*/false);
+        // Eviction order:
+        // 1. Persisted/queued Turn (zero state lost, zero write budget spent)
+        // 2. Persisted/queued Checkpoint/System (zero state lost, zero write budget spent)
+        // 3. Non-persisted Turn (re-prefills only the delta, not the shared System prefix)
+        // 4. Non-persisted Checkpoint/System (leaf entries without dependents first)
+        Entry *lru = pick_lru(/*persisted_or_queued_only=*/true, /*turns_only=*/true);
+        if (!lru) lru = pick_lru(/*persisted_or_queued_only=*/true, /*turns_only=*/false);
+        if (!lru) lru = pick_lru(/*persisted_or_queued_only=*/false, /*turns_only=*/true);
+        if (!lru) lru = pick_lru(/*persisted_or_queued_only=*/false, /*turns_only=*/false, /*leaf_only=*/true);
+        if (!lru) lru = pick_lru(/*persisted_or_queued_only=*/false, /*turns_only=*/false, /*leaf_only=*/false);
         if (!lru) break;  // the rest is in use or on its way out; the next put tries again
         if (opt_.ram_tier) need -= std::min(need, lru->ram_cost());
         ++stats_.ram_evicted;
@@ -1103,6 +1128,8 @@ void PromptCache::make_room_locked(uint64_t extra, uint64_t avail_in) {
         }
         if (lru->ram_only) {  // never written: gone
             ++stats_.ram_only_dropped;
+            ++ram_only_dropped_count;
+            ram_only_dropped_bytes += lru->ram_cost();
             remove_locked((size_t)find_locked(lru), false);
             continue;
         }
@@ -1150,6 +1177,12 @@ void PromptCache::make_room_locked(uint64_t extra, uint64_t avail_in) {
                  fmt_rate(total / 1e9, 1).c_str(), ago(((double)total - budget_bytes_) / rate).c_str());
         }
         remove_locked((size_t)find_locked(lru), false);
+    }
+    if (ram_only_dropped_count > 0) {
+        slog(LogLevel::Warning,
+             "prompt cache: dropped %llu RAM-only entries (%.2f GiB) under memory pressure — those conversations "
+             "will re-prefill; prompt-cache = on survives this",
+             (unsigned long long)ram_only_dropped_count, (double)ram_only_dropped_bytes / (double)(1ull << 30));
     }
 }
 
@@ -1636,6 +1669,7 @@ void PromptCache::write_entry(Job &job) {
         std::lock_guard<std::mutex> lock(mu_);
         const bool must_remove = e.drop_ram || releasing;
         e.queued = false, e.releasing = false;
+        e.no_room = true;  // prevent the idle scanner from re-queueing and burning write budget every 30 s
         release_locked(e);
         if (must_remove && !e.dead && e.path.empty()) {
             if (const int i = find_locked(&e); i >= 0) remove_locked((size_t)i);

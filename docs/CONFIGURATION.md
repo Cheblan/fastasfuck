@@ -14,15 +14,19 @@ This manual provides an in-depth reference for configuring the **fastasfuck** hi
 - **Booleans:** Flags take strictly `on` or `off`. Values such as `true`, `false`, `1`, or `0` are rejected by the strict parser.
 
 ### 1.2 Configuration Precedence
-Engine configuration follows a strict three-tier precedence model:
+Engine configuration follows a strict layered precedence model:
 
 ```text
-Built-in C++ Defaults < Configuration File (--config PATH) < CLI Flags (--key value)
+Built-in C++ Defaults < --config file1 < --config file2 < ... < CLI Flags (--key value)
 ```
 
 1. **Built-in Defaults:** Compiled into `fastasfuck_server_options()` (`serve/server_config.cpp`).
-2. **Configuration File (`--config PATH`):** Overrides compiled defaults. If `--config` is omitted, the server operates on built-in defaults.
-3. **Command-Line Flags (`--key value`):** Possess the highest precedence and override both configuration file entries and defaults.
+2. **Configuration Files (`--config PATH`, repeatable):** Loaded left-to-right; later files override earlier ones while keeping duplicate keys within the same file as an error. This lets you keep your local overrides separate from the repo config:
+   ```sh
+   fastasfuck_server --config deploy/fastasfuck-server.conf --config deploy/my.conf
+   ```
+   If `--config` is omitted, the server operates on built-in defaults.
+3. **Command-Line Flags (`--key value`):** Possess the highest precedence and override all configuration file entries and defaults.
 
 ### 1.3 Strict Validation Invariant
 The engine **never silently ignores unknown or invalid configuration options**. Any configuration defect causes an immediate, fatal startup abort naming the offending file, line number, or CLI flag:
@@ -136,11 +140,11 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 | Key | Type | Options | Default | Description |
 | :--- | :---: | :---: | :---: | :--- |
 | `prompt-cache` | `Text` | `on`, `ram`, `off` | `on` | Multi-tier prompt cache mode: `on` (RAM + NVMe), `ram` (RAM-only, zero disk I/O and no shutdown flush), or `off` (disabled without purging disk files). |
-| `prompt-cache-dir` | `Path` | Valid directory path | `/models/prompt-cache` | Directory path on NVMe storage for persistent session state snapshots. |
+| `prompt-cache-dir` | `Path` | Valid directory path | `/models/prompt-cache` | Writable directory on NVMe storage (`O_DIRECT` required) for persistent session state snapshots. Startup probes writability and fails fast if read-only; in containers with `:ro` `/models`, mount a separate `:rw` volume and pass `--prompt-cache-dir /cache`. |
 | `prompt-cache-gib` | `Int` | `0` to `4096` | `128` | Maximum disk storage allocation (in GiB) for cached prompt states. |
 | `prompt-cache-ram-margin-gib`| `Int` | `0` to `64` | `4` | Host RAM safety floor (in GiB); when free RAM drops below this margin, idle snapshots are flushed from RAM to NVMe. |
 | `low-memory` | `Text` | `adapt`, `fail` | `adapt` | Memory governor behavior: `adapt` (smoothly evicts RAM tier caches under pressure) or `fail` (refuses startup if RAM floor is violated). |
-| `prompt-cache-idle-s` | `Number` | `0` to `1e7` | `3600` | Session idle timeout (seconds) before spilling inactive RAM snapshots to NVMe; `0` = evict-only (write to disk only on RAM pressure or shutdown). |
+| `prompt-cache-idle-s` | `Number` | `0` to `1e7` | `300` | Session idle timeout (seconds) before spilling inactive RAM snapshots to NVMe; `0` = evict-only (write to disk only on RAM pressure or shutdown). |
 | `prompt-cache-write-gib-per-hour` | `Int` | `1` to `1024` | `48` | Maximum disk write bandwidth throttle (GiB/hour) to protect NVMe endurance. |
 | `prompt-cache-disk-free-gib` | `Int` | `1` to `1024` | `32` | Minimum free disk space floor required before pausing snapshot persistence. |
 | `prompt-cache-checkpoints` | `Int` | `1` to `64` | `16` | Maximum full session checkpoints retained per conversation. |
@@ -152,10 +156,12 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 When all slots are occupied and a new conversation arrives, the scheduler evicts the idle slot with the highest **effective idle time**:
 
 ```text
-eff_idle = idle - 45 * log2(max(N, 4096) / 4096) - 60 * log2(1 + heat * exp(-idle / 300))
+eff_idle = idle - bonus_scale * (45 * log2(max(N, 4096) / 4096) + 60 * log2(1 + heat * exp(-idle / 300)))
 ```
 
-- Smaller idle contexts are evicted before large ones, while recently active (`heat`) sessions are protected.
+- `bonus_scale` is `0.2` when disk-backed `prompt-cache = on` is active (evicting to NVMe is cheap) and `1.0` for `ram` / `off` modes.
+- Smaller idle contexts are evicted before large ones, while active (`heat`, capped at `8.0`) sessions are protected.
+- `heat` resets to `0` when a request finishes with `stop` or `cancelled` (e.g. a completed subagent), and is preserved across `tool_calls`, `length`, and `error` so active agentic loops stay pinned.
 - Because `heat` decays exponentially (`tau = 300 s`), abandoned hot slots never stick indefinitely.
 
 ---
@@ -239,7 +245,7 @@ prompt-cache = on               # on (RAM + disk) | ram (RAM-only, zero disk I/O
 prompt-cache-dir = /models/prompt-cache
 prompt-cache-gib = 128
 prompt-cache-ram-margin-gib = 4
-prompt-cache-idle-s = 3600      # 0 = evict-only (write to disk only on RAM pressure or shutdown)
+prompt-cache-idle-s = 300       # 0 = evict-only (write to disk only on RAM pressure or shutdown)
 prompt-cache-write-gib-per-hour = 48
 prompt-cache-disk-free-gib = 32
 prompt-cache-checkpoints = 16

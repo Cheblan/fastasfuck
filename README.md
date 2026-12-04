@@ -204,6 +204,37 @@ Serve an OpenAI-compatible API on port 5300:
 build/strix/fastasfuck_server --config deploy/fastasfuck-server.conf
 ```
 
+You can layer a personal override file on top of the defaults so `git pull` stays conflict-free:
+
+```sh
+build/strix/fastasfuck_server --config deploy/fastasfuck-server.conf --config deploy/my.conf
+```
+
+#### Container (Podman / Docker)
+The default `prompt-cache = on` writes snapshots to `/models/prompt-cache` using `O_DIRECT`. Mount `/models` read-write, or mount `/models` read-only with a separate writable NVMe cache directory:
+
+```sh
+# Option A: writable /models (simplest)
+podman run -d --name fastasfuck \
+  --device /dev/kfd --device /dev/dri \
+  --security-opt seccomp=unconfined \
+  -p 5300:5300 \
+  -v /path/to/models:/models:rw \
+  ghcr.io/cheblan/fastasfuck:latest
+
+# Option B: read-only /models + dedicated writable prompt-cache volume
+podman run -d --name fastasfuck \
+  --device /dev/kfd --device /dev/dri \
+  --security-opt seccomp=unconfined \
+  -p 5300:5300 \
+  -v /path/to/models:/models:ro \
+  -v /path/to/prompt-cache:/cache:rw \
+  ghcr.io/cheblan/fastasfuck:latest \
+  --config /opt/fastasfuck/fastasfuck-server.conf --prompt-cache-dir /cache
+```
+
+> **Note:** On SELinux systems (Fedora/RHEL), add `,Z` to the volume flags (e.g. `/path/to/prompt-cache:/cache:rw,Z`). If you intentionally want zero disk writes, pass `--prompt-cache ram` (or `off`); otherwise a read-only `prompt-cache-dir` will fail fast at startup.
+
 For a comprehensive guide to every configuration parameter, memory sizing, and production recommendations, see [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ### 5. Verify & Query

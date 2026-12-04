@@ -36,7 +36,7 @@ struct ConfigOption {
     std::string alias_for = ""; // canonical option name if this option is an alias, else ""
 };
 
-// One option's effective value and where it came from: "default", "file:LINE" or "flag".
+// One option's effective value and where it came from: "default", "<basename>:LINE" or "flag".
 struct ConfigSetting {
     std::string value;
     std::string source;
@@ -46,8 +46,9 @@ class ServerSettings {
 public:
     explicit ServerSettings(std::vector<ConfigOption> options);
 
-    // args: argv[1..]. `--config PATH` names the file, `--print-config` and `--help` are switches; every other
-    // argument is a `--name value` pair from the table. Reads the file (if named), then applies the precedence.
+    // args: argv[1..]. `--config PATH` (repeatable; loaded left-to-right, later files override earlier ones),
+    // `--print-config` and `--help` are switches; every other argument is a `--name value` pair from the table.
+    // Reads the files (if named), then applies the precedence.
     void load(const std::vector<std::string> &args);
     // The file front end on its own (load() calls it): the file's settings over the defaults. Exposed for tests.
     void load_file(const std::string &path);
@@ -59,7 +60,8 @@ public:
     const ConfigSetting &setting(const std::string &name) const;
 
     const std::vector<ConfigOption> &options() const { return options_; }
-    const std::string &config_path() const { return config_path_; }  // "" if no --config
+    const std::vector<std::string> &config_paths() const { return config_paths_; }
+    std::string config_path() const { return config_paths_.empty() ? std::string() : config_paths_.back(); }
     bool print_config() const { return print_config_; }
     bool help() const { return help_; }
 
@@ -74,7 +76,7 @@ private:
 
     std::vector<ConfigOption> options_;
     std::vector<ConfigSetting> settings_;
-    std::string config_path_;
+    std::vector<std::string> config_paths_;
     bool print_config_ = false;
     bool help_ = false;
 };
