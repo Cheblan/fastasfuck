@@ -14,73 +14,72 @@ Engineered specifically for the AMD Strix Halo unified memory architecture.<br>
 Designed for heavy concurrent coding workloads (OpenCode 2, Codex CLI, Cursor) without multi-second decode stalls.
 </p>
 
-| Metric | On one AMD Strix Halo (Ryzen AI Max+ 395, 128 GB LPDDR5X) |
-|---|---|
-| **Multi-Agent Decode (4 slots)** | **104.4 tok/s aggregate mean** (up to **115.5 tok/s** peak) |
-| **Solo Decode (T = 0.0)** | **89.7 tok/s** (P2 math) · **86.8 tok/s** (P1 code) · **73.8 tok/s** Grand Mean |
-| **Prefill Bandwidth** | **~1,820 tok/s** (Monotonic Peak) · **~1,458 tok/s** (Real-World Code at 32k) |
-| **Context Window** | **512k tokens** with YaRN and Q8 chunked KV cache |
-| **Bit-Identity Law** | **100.000% exact SHA-256 determinism** across all standardized benchmarks |
-| **Agent Protocol** | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket |
+| Metric | Qwen4-35B-A3B (`exp=Q5g64`, `2s-pca`) | Qwen 3.8 Flash Next 125B (`Hybrid Q6`, `2s-pca`) |
+|---|---|---|
+| **Multi-Agent Decode (4 slots)** | **156.6 tok/s** aggregate mean (**42.4/slot**) | **116.1 tok/s** aggregate mean (**34.8/slot**) |
+| **Solo Decode (T = 0.0)** | **99.5 tok/s** (P3) · **96.4 tok/s** (P2) · **92.80 tok/s** Mean | **98.5 tok/s** (P2) · **94.4 tok/s** (P1) · **80.32 tok/s** Mean |
+| **Prefill Bandwidth (16k / 128k)** | **2,927.3 tok/s** (16k) · **2,720.5 tok/s** (128k) | **1,787.9 tok/s** (16k) · **1,712.0 tok/s** (128k) |
+| **Mixed Concurrency (3D + 1P)** | **18.6 tok/s** decode/slot · **1,859.1 tok/s** prefill (p95 **414 ms**) | **15.7 tok/s** decode/slot · **994.6 tok/s** prefill (p95 **761 ms**) |
+| **Context Window** | **512k tokens** with YaRN and Q8 chunked KV cache | **512k tokens** with YaRN and Q8 chunked KV cache |
+| **Bit-Identity Law** | **100.000% exact SHA-256 determinism** (`prompt-cache = off`) | **100.000% exact SHA-256 determinism** (`prompt-cache = off`) |
+| **Agent Protocol** | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket |
 
 ---
 
-## Production Verification & Performance
+## Production Verification & Performance (v1.5.0)
 
-All benchmarks were executed on bare metal running Arch Linux (Kernel 7.3-zen) with recommended kernel headroom (`ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepage=madvise`) using **ThinkingCap** weights (`Thinking-Cap-Qwen-3.8-FN`) under the [Recommended Hybrid Q6 Quantization Layout](docs/WEIGHTS.md).
+All v1.5.0 benchmarks were executed on bare metal running Arch Linux (Kernel 7.3-zen) on AMD Strix Halo (`gfx1151`, 128 GB LPDDR5X-8533) with `ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepage=madvise`, `--prompt-cache off`, `--draft-head-2stage on`, and `--lm-head-2stage on` (`Qwen4-35B-A3B` also with `--uncensor on`).
 
-Full methodology, per-prompt latency distributions, and reproducibility scripts: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Raw v1.5.0 JSON artifacts:
+- **Qwen4-35B-A3B:** [`docs/benchmarks/1.5.0/qwen4-35b-a3b/`](docs/benchmarks/1.5.0/qwen4-35b-a3b/)
+- **Qwen 3.8 Flash Next (125B):** [`docs/benchmarks/1.5.0/qwen3.8-flash-next/`](docs/benchmarks/1.5.0/qwen3.8-flash-next/)
+- Methodology & reproducibility scripts: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (legacy v1.0.0 baseline in [`docs/benchmarks/1.0.0/`](docs/benchmarks/1.0.0/)).
 
 ### 1. Single-Stream (Solo) Performance & Determinism
-*1 Active Slot, Greedy Decoding (T = 0.0), n = 5 consecutive sterile trials with `prompt-cache = off` (+ 1 warmup).*
+*1 Active Slot, Greedy Decoding (T = 0.0), n = 5 consecutive sterile trials with `prompt-cache = off` (+ 1 untimed warmup).*
 
-| Task | Domain / Subject | Completion | TTFT (ms) | Decode Throughput | Bit-Identity Status (SHA-256) |
-|---|---|---|---|---|---|
-| **P1** | Systems & Concurrency (Python 3.12 DAG) | 256 tok | 57.7 ± 14.0 | **86.77 ± 0.03 tok/s** | **100.000% MATCH** (`300ca5...`) |
-| **P2** | Formal Mathematics (Riemann-Lebesgue) | 256 tok | 51.9 ± 0.4 | **89.67 ± 0.01 tok/s** | **100.000% MATCH** (`721be7...`) |
-| **P3** | Linux Kernel Internals (4-Level Page Walk) | 256 tok | 52.4 ± 0.4 | **77.41 ± 0.06 tok/s** | **100.000% MATCH** (`4f71d1...`) |
-| **P4** | Russian Technical Translation & Stylistics | 256 tok | 51.9 ± 0.5 | **67.98 ± 0.01 tok/s** | **100.000% MATCH** (`93837e...`) |
-| **P5** | Adversarial Abstention & Tool Dispatch | 133 tok | 51.6 ± 0.6 | **59.94 ± 0.01 tok/s** | **100.000% MATCH** (`5f8ea9...`) |
-| **P6** | Agentic Engine Architecture & DRR Arbiter | 256 tok | 52.2 ± 0.6 | **60.89 ± 0.00 tok/s** | **100.000% MATCH** (`1cbb83...`) |
-| **MEAN** | **Grand Mean Across All Prompts** | — | **53.0 ms** | **73.78 tok/s** | **100.000% VERIFIED** |
+| Task | Domain / Subject | Qwen4-35B-A3B (`tok/s`, TTFT, SHA-256) | Qwen 3.8 Flash Next (`tok/s`, TTFT, SHA-256) |
+|---|---|---|---|
+| **P1** | Systems & Concurrency (Python 3.12 DAG) | **92.38 ± 0.08 tok/s** · 55.0 ms · `d8d625...` (100%) | **94.43 ± 0.06 tok/s** · 86.0 ms · `2bdbe9...` (100%) |
+| **P2** | Formal Mathematics (Riemann-Lebesgue) | **96.35 ± 0.06 tok/s** · 51.3 ms · `e6f3f6...` (100%) | **98.54 ± 0.09 tok/s** · 81.1 ms · `9f51ac...` (100%) |
+| **P3** | Linux Kernel Internals (4-Level Page Walk) | **99.49 ± 0.07 tok/s** · 57.7 ms · `72bcae...` (100%) | **75.21 ± 0.07 tok/s** · 105.2 ms · `bd2379...` (100%) |
+| **P4** | Russian Technical Translation & Stylistics | **90.09 ± 0.01 tok/s** · 56.2 ms · `6566cf...` (100%) | **79.65 ± 0.03 tok/s** · 106.0 ms · `3754e4...` (100%) |
+| **P5** | Adversarial Abstention & Tool Dispatch | **89.87 ± 0.02 tok/s** · 60.8 ms · `2b8980...` (100%) | **69.19 ± 0.07 tok/s** · 107.7 ms · `59a66b...` (100%) |
+| **P6** | Agentic Engine Architecture & DRR Arbiter | **88.64 ± 0.03 tok/s** · 66.7 ms · `ea04ce...` (100%) | **64.93 ± 0.03 tok/s** · 110.3 ms · `7ec7c5...` (100%) |
+| **MEAN** | **Grand Mean Across All Prompts** | **92.80 tok/s** · **58.0 ms** · **100.000% MATCH** | **80.32 tok/s** · **99.4 ms** · **100.000% MATCH** |
+
+*Note on P1/P2 vs. P3–P6 MTP Behavior:* `Qwen4-35B-A3B` executes a bare verify step in ~14.9 ms (vs. ~25.3 ms for 125B), yielding +13% to +36.5% higher solo decode on P3–P6. On highly structured code/LaTeX (P1/P2), the `Qwen4-35B-A3B` checkpoint's built-in 1-layer MTP head hits ~90–92% acceptance at step 0 but saturates around ~2.07–2.36 tok/verify when chained, whereas `Qwen 3.8 Flash Next` chains multi-step drafts up to ~3.91–4.20 tok/verify, keeping P1/P2 solo speeds close despite the 1.7× step-time gap.
 
 ### 2. Prefill Context Scaling
-*1 Active Slot, T = 0.0, chunk = 4096: Monotonic compute peak vs Real-world non-repeating C++ source repository files.*
+*1 Active Slot, T = 0.0, chunk = 4096: Real-world non-repeating C++ source repository files (`prompt-cache = off`).*
 
-| Context Window | Evaluated Tokens | Monotonic / GEMM Peak | Real Code (Cold NVMe) | Real Code (Warm RAM/PLE) | Real Code TTFT |
-|---|---|---|---|---|---|
-| **4k Context** | 4,395 tokens | **1,865.0 tok/s** | 1,388.9 tok/s | **1,437.6 ± 30.4 tok/s** (n = 5) | 3.06 s |
-| **16k Context** | 15,683 tokens | **1,844.2 tok/s** | 1,433.8 tok/s | **1,454.2 ± 4.5 tok/s** (n = 5) | 10.78 s |
-| **32k Context** | 30,899 tokens | **1,819.5 tok/s** | 1,440.9 tok/s | **1,457.9 ± 6.2 tok/s** (n = 5) | 21.20 s |
-| **64k Context** | 60,183 tokens | **1,771.8 tok/s** | 1,427.9 tok/s | **1,424.9 ± 5.1 tok/s** (n = 3) | 42.22 s |
-| **128k Context** | 126,482 tokens | **1,720.5 tok/s** | 1,376.9 tok/s | **1,377.9 ± 1.4 tok/s** (n = 3) | 91.79 s |
-
-*Note:* Real-world evaluation conducted on non-repeating C++ source code (`serve/*.cpp`, `serve/*.hpp`). Zero throughput penalty between cold NVMe and warm RAM at ≥ 16k context because `set_lookahead` asynchronously prefetches chunk k+1 during chunk k compute.
+| Context Window | Evaluated Tokens | Qwen4-35B-A3B (Cold NVMe / Warm RAM / TTFT) | Qwen 3.8 Flash Next (Cold NVMe / Warm RAM / TTFT) |
+|---|---|---|---|
+| **4k Context** | 4,145 tokens | 2,331.6 / **2,729.3 ± 180.8 tok/s** (1.64 s, n=5) | 1,347.8 / **1,665.5 ± 144.4 tok/s** (2.66 s, n=5) |
+| **16k Context** | ~15,903 tokens | 2,806.8 / **2,927.3 ± 2.7 tok/s** (5.51 s, n=5) | 1,679.6 / **1,787.9 ± 1.6 tok/s** (9.01 s, n=5) |
+| **32k Context** | 31,031 tokens | 2,880.2 / **2,876.8 ± 2.3 tok/s** (10.93 s, n=5) | 1,777.0 / **1,775.6 ± 1.2 tok/s** (17.69 s, n=5) |
+| **64k Context** | 58,794 tokens | 2,830.3 / **2,829.6 ± 1.1 tok/s** (20.77 s, n=3) | 1,756.8 / **1,756.5 ± 0.4 tok/s** (33.44 s, n=3) |
+| **128k Context** | ~125,195 tokens | 2,720.2 / **2,720.5 ± 0.7 tok/s** (46.48 s, n=3) | 1,711.6 / **1,712.0 ± 0.2 tok/s** (73.83 s, n=3) |
 
 ### 3. Multi-Slot Concurrency Scaling
 *Parallel concurrent multi-agent load (T = 0.6, n = 3 measurement trials after warmup).*
 
-| Active Slots | Aggregate Throughput | Per-Slot Throughput | Step Latency p50 | Step Latency p95 | Effective ITL |
-|---|---|---|---|---|---|
-| **1 Slot** | **76.97 ± 13.57 tok/s** | 76.97 ± 13.57 tok/s | 62.4 ms | 69.5 ms | **13.0 ms** |
-| **2 Slots** | **92.97 ± 15.57 tok/s** | 50.12 ± 7.66 tok/s | 81.3 ms | 100.6 ms | **20.0 ms** |
-| **4 Slots** | **104.38 ± 10.56 tok/s** | **31.07 ± 2.98 tok/s** | 109.8 ms | 129.4 ms | **32.2 ms** |
-
-*Note on Peak Throughput & Concurrency:* Peak 4-slot aggregate throughput reaches **115.5 tok/s** on structured code with high MTP acceptance (~84%), and averages **104.4 tok/s** across diverse mixed workloads. Per-slot generation stays smooth at **31.1 tok/s** (4 × 31.07 = 124.3 tok/s concurrent instantaneous compute). Effective ITL (13.0–32.2 ms) reflects multi-token speculative emission.
+| Active Slots | Qwen4-35B-A3B (Agg / Per-Slot / ITL p50 / p95) | Qwen 3.8 Flash Next (Agg / Per-Slot / ITL p50 / p95) |
+|---|---|---|
+| **1 Slot** | **96.55 ± 5.17 tok/s** (100.49/slot · 12.9 / 23.6 ms) | **85.18 ± 12.35 tok/s** (89.73/slot · 0.0 / 50.4 ms) |
+| **2 Slots** | **120.60 ± 13.35 tok/s** (70.52/slot · 6.8 / 35.3 ms) | **97.35 ± 10.19 tok/s** (53.35/slot · 0.1 / 79.2 ms) |
+| **4 Slots** | **156.59 ± 5.31 tok/s** (**42.39/slot** · 38.5 / 49.1 ms) | **116.14 ± 8.41 tok/s** (**34.77/slot** · 0.1 / 109.0 ms) |
 
 ### 4. Mixed Concurrency Isolation (3D + 1P / 2D + 2P / 1D + 3P)
 *Mutual overlap contention window, continuous looped decoders, n = 3 trials (`chunk = 4096, chunk-shared = 1024`).*
 
-| Profile | Decode / Slot (tok/s) | Prefill Agg (tok/s) | Step p50 | Step p95 | Max Step ITL | Makespan (16k) | GPU Utilization |
-|---|---|---|---|---|---|---|---|
-| **3D + 1P** (3 Dec, 1 Pref 16k) | **16.75 ± 0.72 tok/s** | **913.3 ± 35.3 tok/s** | 111.9 ms | 770.7 ms | **872.5 ms** | 20.8 s | **100.5%** |
-| **2D + 2P** (2 Dec, 2 Pref 16k) | **18.60 ± 1.00 tok/s** | **991.7 ± 24.6 tok/s** | 89.5 ms | 746.4 ms | **836.1 ms** | 38.3 s | **94.5%** |
-| **1D + 3P** (1 Dec, 3 Pref 16k) | **25.52 ± 3.04 tok/s** | **1151.3 ± 94.2 tok/s** | 65.3 ms | 718.8 ms | **2307.3 ms** | 49.7 s | **96.4%** |
+| Profile | Qwen4-35B-A3B (Dec/Slot · Prefill Agg · Step p50/p95 · Max) | Qwen 3.8 Flash Next (Dec/Slot · Prefill Agg · Step p50/p95 · Max) |
+|---|---|---|
+| **3D + 1P** | **18.63 ± 0.42** · **1,859.1 ± 24.5** · 42.5 / 414.1 ms · **449.1 ms** | **15.68 ± 0.39** · **994.6 ± 3.8** · 95.6 / 760.8 ms · **791.0 ms** |
+| **2D + 2P** | **18.75 ± 1.51** · **1,984.1 ± 29.3** · 31.0 / 404.4 ms · **424.0 ms** | **16.67 ± 0.31** · **1,080.2 ± 8.7** · 71.4 / 739.7 ms · **821.8 ms** |
+| **1D + 3P** | **22.15 ± 4.71** · **2,111.6 ± 115.8** · 21.5 / 394.5 ms · **402.0 ms** | **18.81 ± 2.37** · **1,296.4 ± 77.7** · 50.2 / 708.6 ms · **2,297.8 ms** |
 
-*Note on Mixed Latency & Arbiter Physics:*
-1. **Steady-State Ceiling (< 880 ms):** In 3D+1P and 2D+2P, decode step latency is strictly bounded below **872.5 ms**, proving the DRR GpuArbiter yields after every single 1024-token prefill quantum rather than chaining prefill passes consecutively.
-2. **Solo Quantum Physics (~2.3 s):** In 1D+3P (a ~50s prefill window), the single decoder finishes and re-opens requests. In the brief inter-query socket transition, an isolated prefill slot executes a single solo `chunk = 4096` (4096 / 1820 ≈ 2.25 s + step ≈ 2.3 s) before the arbiter detects concurrency and transitions to `chunk-shared = 1024`.
-3. **MoE Silicon Efficiency:** `chunk-shared = 1024` avoids the catastrophic memory-bound collapse observed on `chunk-shared = 256` (M ≈ 5 tokens/expert dropping prefill speed to 339 tok/s) while guaranteeing 95–100% total hardware utilization.
+*Note on Mixed Latency & Arbiter Physics:* In 3D+1P and 2D+2P, the DRR GpuArbiter yields after every single 1024-token prefill quantum, bounding decode step p95 below **414.1 ms** on `Qwen4-35B-A3B` (**760.8 ms** on 125B). `chunk-shared = 1024` preserves high MoE grouped GEMM efficiency while preventing multi-second decode stalls.
 
 ---
 
