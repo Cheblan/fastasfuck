@@ -225,7 +225,7 @@ void Engine::submit(GenerationRequest req, std::shared_ptr<GenerationSink> sink)
             slog(LogLevel::Info, "Request %lld queued: %s ahead of it (Request%s %s running)", (long long)req.id,
                  fmt_n((long long)queue_.size() + stats_.busy).c_str(), stats_.busy > 1 ? "s" : "", running.c_str());
         }
-        queue_.push_back({std::move(req), std::move(sink), now_s(), "", false});
+        queue_.push_back({std::move(req), std::move(sink), now_s(), "", false, ""});
         ++stats_.queued;
         dispatch_locked();
     }
@@ -308,6 +308,7 @@ void Engine::dispatch_locked() {
         Slot *cont = nullptr, *empty = nullptr, *lru = nullptr, *pointed = nullptr;
         int64_t cont_common = 0, pointed_at = 0;
         double lru_score = 0.0, lru_idle = 0.0, lru_heat_now = 0.0;
+        const double bonus_scale = (cache_ && cache_->options().disk) ? 0.2 : 1.0;
         for (auto &sl : slots_) {
             if (sl->busy) continue;
             const size_t n = sl->seq.size();  // an idle slot's tokens don't change (its worker waits for a job)
@@ -327,7 +328,7 @@ void Engine::dispatch_locked() {
                 if (const int64_t k = point_on(*sl, sl->seq); k > pointed_at) pointed = sl.get(), pointed_at = k;
             const double sl_idle = std::max(0.0, now - sl->last_used);
             double sl_heat_now = 0.0;
-            const double sl_score = slot_evict_effective_idle(sl_idle, (int64_t)n, sl->heat, &sl_heat_now);
+            const double sl_score = slot_evict_effective_idle(sl_idle, (int64_t)n, sl->heat, &sl_heat_now, bonus_scale);
             if (!lru || sl_score > lru_score || (sl_score == lru_score && sl->last_used < lru->last_used)) {
                 lru = sl.get();
                 lru_score = sl_score;
@@ -343,6 +344,9 @@ void Engine::dispatch_locked() {
             for (const auto &sl : slots_)
                 if (sl.get() != best && !sl->busy)
                     idle += (idle.empty() ? "" : ", ") + std::to_string(sl->index) + " (" + fmt_n((long long)sl->seq.size()) + ")";
+            const char *evict_dest = !cache_ ? "dropped (prompt cache off)"
+                                     : !cache_->options().disk ? "goes back to the RAM cache"
+                                                               : "goes back to the prompt cache";
             why = best == cont   ? "continues its live conversation (" + fmt_n(cont_common) + " of " + fmt_n((long long)best->seq.size()) +
                                        " tokens match)"
                   : best == pointed ? "holds this conversation's previous version: a resume point at " + fmt_n(pointed_at) +
@@ -350,7 +354,7 @@ void Engine::dispatch_locked() {
                   : best == empty ? std::string("an empty slot")
                                   : "size-aware LRU (idle " + fmt_rate(lru_idle, 0) + " s, heat " +
                                         fmt_rate(lru_heat_now, 1) + ", eff " + fmt_rate(lru_score, 0) + " s): its " +
-                                        fmt_n((long long)best->seq.size()) + "-token conversation goes back to the prompt cache";
+                                        fmt_n((long long)best->seq.size()) + "-token conversation " + evict_dest;
             why += idle.empty() ? "; no other slot idle" : "; idle too: " + idle + " tokens";
         }
         best->running_key = key;  // before the move: key refers into the queued request
@@ -358,7 +362,7 @@ void Engine::dispatch_locked() {
         queue_.pop_front();
         best->job->slot_why = std::move(why);
         if (best == cont || best == pointed)
-            best->heat = slot_heat_decay(best->heat, std::max(0.0, now - best->last_used)) + 1.0;
+            best->heat = std::min(kSlotLruHeatCap, slot_heat_decay(best->heat, std::max(0.0, now - best->last_used)) + 1.0);
         else
             best->heat = 1.0;
         best->busy = true, best->running_id = best->job->req.id, best->last_used = now;
@@ -445,6 +449,7 @@ void Engine::deliver(Job &job, const GenerationResult &r) {
     // result_sent first: a sink that throws from on_done loses that response and must not get a second
     // delivery attempt (GenerationSink's contract, serve/engine.hpp).
     job.result_sent = true;
+    job.finish_reason = r.finish_reason;
     try {
         job.sink->on_done(r);
     } catch (const std::exception &ex) {
@@ -486,7 +491,7 @@ void Engine::worker(Slot &sl) {
         }
         bool released = false;  // the slot's busy bookkeeping ran (normal path, fatal path, or the guard)
         // The per-job bookkeeping under mu_ (the slot goes idle, stats move, the queue gets its chance).
-        const auto release_slot = [&](int64_t snap, int64_t user_snap) {
+        const auto release_slot = [&](int64_t snap, int64_t user_snap, bool reset_heat) {
             if (released) return;
             released = true;
             std::lock_guard<std::mutex> lock(mu_);
@@ -495,6 +500,7 @@ void Engine::worker(Slot &sl) {
             const double t_idle = now_s();
             sl.last_used = t_idle;
             idle_since_ = t_idle;
+            if (reset_heat) sl.heat = 0.0;
             sl.turn_pos = snap;
             // The dispatcher may keep routing by the user-turn snapshot only while a fresh kUserSlot snapshot
             // still sits at that position (user_snap was checked outside the lock, like snap).
@@ -528,7 +534,7 @@ void Engine::worker(Slot &sl) {
             sl.seq.clear();
             sl.pending = PendingTurn();  // a suspect state is never saved
             sl.needs_reset = true;  // its state is suspect: reset before anything runs on it again
-            release_slot(-1, -1);    // no trustworthy snapshot position after an escape (clears user_pos too)
+            release_slot(-1, -1, /*reset_heat=*/true);    // no trustworthy snapshot position after an escape (clears user_pos too)
             cv_.notify_all();
         };
         try {
@@ -575,7 +581,8 @@ void Engine::worker(Slot &sl) {
             const int64_t user_snap = sl.be->can_restore_snapshot(LmBackend::kUserSlot)
                                           ? sl.be->snapshot_pos(LmBackend::kUserSlot)
                                           : -1;
-            release_slot(snap, user_snap);
+            const bool reset_heat = job->finish_reason == "stop" || job->finish_reason == "cancelled";
+            release_slot(snap, user_snap, reset_heat);
             cv_.notify_all();
         } catch (const std::exception &ex) {
             escape(ex.what());
@@ -1275,6 +1282,7 @@ void Engine::run(Job &job, Slot &sl) {
         }
         log_detail(res);
         job.result_sent = true;  // the worker's guard leaves the one-delivery duty to this call
+        job.finish_reason = res.finish_reason;
         sink.on_done(res);       // sinks must not throw (GenerationSink's contract, serve/engine.hpp)
     };
     // A failed forward leaves the session unusable until reset: start clean for the next request.

@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -132,7 +133,8 @@ void ServerSettings::load_file(const std::string &path) {
                         "' is relative; expected an absolute path (a file's paths can't depend on the working directory)");
         seen_at[target_i] = std::to_string(line);
         seen_at[i] = std::to_string(line);
-        settings_[target_i] = {value, "file:" + std::to_string(line)};
+        const std::string base = std::filesystem::path(path).filename().string();
+        settings_[target_i] = {value, (base.empty() ? path : base) + ":" + std::to_string(line)};
     }
     STRIX_CHECK(f.eof(), "config file '", path, "': read error");
 }
@@ -140,7 +142,7 @@ void ServerSettings::load_file(const std::string &path) {
 void ServerSettings::load(const std::vector<std::string> &args) {
     std::vector<std::pair<size_t, std::string>> flags;
     std::vector<bool> flagged(options_.size(), false);
-    bool have_config = false;
+    config_paths_.clear();
     for (size_t a = 0; a < args.size(); ++a) {
         const std::string &k = args[a];
         if (k == "--print-config") {
@@ -158,10 +160,8 @@ void ServerSettings::load(const std::vector<std::string> &args) {
         const std::string &v = args[++a];
         const std::string name = k.substr(2);
         if (name == "config") {
-            STRIX_CHECK(!have_config, "command line: --config given twice ('", config_path_, "' and '", v, "')");
             STRIX_CHECK(!v.empty(), "command line: --config is empty; expected a path");
-            have_config = true;
-            config_path_ = v;
+            config_paths_.push_back(v);
             continue;
         }
         STRIX_CHECK(name != "mtp-vocab",
@@ -177,7 +177,7 @@ void ServerSettings::load(const std::vector<std::string> &args) {
         flagged[i] = true;
         flags.emplace_back(target_i, v);
     }
-    if (have_config) load_file(config_path_);
+    for (const auto &p : config_paths_) load_file(p);
     for (const auto &[i, v] : flags) settings_[i] = {v, "flag"};
 }
 
@@ -213,10 +213,11 @@ const std::string &ServerSettings::text(const std::string &name) const {
 
 std::string ServerSettings::usage(const std::string &program) const {
     std::ostringstream u;
-    u << "usage: " << program << " [--config PATH] [--print-config] [--help] [--name VALUE]...\n"
+    u << "usage: " << program << " [--config PATH]... [--print-config] [--help] [--name VALUE]...\n"
       << "  --config PATH     settings file: key = value lines (keys: the names below), # comments\n"
+      << "                    (repeatable: loaded left-to-right, later files override earlier ones)\n"
       << "  --print-config    print the effective settings in the file's syntax and exit\n"
-      << "  precedence: default < config file < flag\n";
+      << "  precedence: default < config file(s) < flag\n";
     for (const ConfigOption &o : options_) {
         u << "  --" << o.name << ' ' << placeholder(o.kind);
         if (o.kind == ConfigOption::Kind::Int || o.kind == ConfigOption::Kind::Number)
@@ -309,7 +310,7 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "startup memory check (serve/memory_plan.hpp): fail = refuse to start when MemAvailable after loading is short "
          "of the prompt cache's margin + one full-capacity state, naming the settings that fit; adapt = start with the "
          "RAM caches turned down, each step logged"},
-        {"prompt-cache-idle-s", K::Number, 0, 1e7, "3600",
+        {"prompt-cache-idle-s", K::Number, 0, 1e7, "300",
          "RAM tier: an entry idle this many seconds is written to disk; 0 = evict-only (write to disk only on RAM pressure or shutdown)"},
         {"prompt-cache-write-gib-per-hour", K::Number, 0, 1e6, "48",
          "RAM tier: disk write budget in GiB per hour; 0 = no limit"},

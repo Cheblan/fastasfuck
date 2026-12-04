@@ -46,6 +46,7 @@ namespace strix {
 inline constexpr double kSlotLruSizeBonusPerDoublingS = 45.0;  // +45 s per 2x context length above 4096
 inline constexpr double kSlotLruHeatBonusS = 60.0;             // frequency bonus scale (seconds)
 inline constexpr double kSlotLruHeatTauS = 300.0;              // 5-min exponential decay constant
+inline constexpr double kSlotLruHeatCap = 8.0;                 // max accumulated heat (~190 s max heat bonus)
 inline constexpr double kSlotLruMinTokens = 4096.0;
 
 inline double slot_heat_decay(double heat, double idle_s) {
@@ -53,14 +54,15 @@ inline double slot_heat_decay(double heat, double idle_s) {
     return std::max(0.0, heat) * std::exp(-dt / kSlotLruHeatTauS);
 }
 
-inline double slot_evict_effective_idle(double idle_s, int64_t tokens, double heat, double *heat_now_out = nullptr) {
+inline double slot_evict_effective_idle(double idle_s, int64_t tokens, double heat, double *heat_now_out = nullptr,
+                                        double bonus_scale = 1.0) {
     const double dt = std::max(0.0, idle_s);
     const double tok_scale = std::max(kSlotLruMinTokens, (double)tokens) / kSlotLruMinTokens;
     const double size_bonus = kSlotLruSizeBonusPerDoublingS * std::log2(tok_scale);
     const double h_now = slot_heat_decay(heat, dt);
     if (heat_now_out) *heat_now_out = h_now;
     const double heat_bonus = kSlotLruHeatBonusS * std::log2(1.0 + h_now);
-    return dt - size_bonus - heat_bonus;
+    return dt - bonus_scale * (size_bonus + heat_bonus);
 }
 
 // Counters a backend keeps for /metrics and the request log - cumulative, readable from any thread. PLE n-gram rows:
@@ -877,6 +879,7 @@ private:
         // Set right before on_done is called (run()'s finish, or the worker's last-line guard): the guard
         // delivers the error result only when no delivery has happened, so a request gets it exactly once.
         bool result_sent = false;
+        std::string finish_reason;  // set by deliver() so release_slot knows whether to reset heat
     };
     // One conversation slot: its backend view (the backend itself with one slot, else a SeqBackend), the tokens its
     // state holds, its worker and the request it was given.

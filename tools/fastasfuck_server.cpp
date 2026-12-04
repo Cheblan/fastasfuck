@@ -143,8 +143,13 @@ int run(int argc, char **argv) {
     }
     set_log_level(parse_log_level(settings.text("log-level")));  // first: every line below is filtered by it
     run_system_preflight_checks();
-    slog(LogLevel::Info, "startup: config file %s",
-         settings.config_path().empty() ? "none (defaults and flags only)" : settings.config_path().c_str());
+    std::string cfg_list;
+    for (const std::string &p : settings.config_paths()) {
+        if (!cfg_list.empty()) cfg_list += ", ";
+        cfg_list += p;
+    }
+    slog(LogLevel::Info, "startup: config file(s) %s",
+         cfg_list.empty() ? "none (defaults and flags only)" : cfg_list.c_str());
     for (const ConfigOption &o : settings.options()) {
         const ConfigSetting &s = settings.setting(o.name);
         slog(LogLevel::Info, "startup: config %s = %s (%s)", o.name.c_str(), s.value.c_str(), s.source.c_str());

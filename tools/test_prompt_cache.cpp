@@ -250,7 +250,7 @@ void test_evict_only_mode() {
 void test_config_options() {
     ServerSettings s(fastasfuck_server_options("/tmp/models"));
     STRIX_CHECK(s.text("prompt-cache") == "on", "default prompt-cache should be 'on'");
-    STRIX_CHECK(s.number("prompt-cache-idle-s") == 3600.0, "default prompt-cache-idle-s should be 3600");
+    STRIX_CHECK(s.number("prompt-cache-idle-s") == 300.0, "default prompt-cache-idle-s should be 300");
 
     s.load({"--prompt-cache", "ram", "--prompt-cache-idle-s", "0"});
     STRIX_CHECK(s.text("prompt-cache") == "ram", "expected prompt-cache=ram");
@@ -281,6 +281,91 @@ void test_slot_lru_scoring() {
     std::printf("  [PASS] test_slot_lru_scoring\n");
 }
 
+void test_ram_only_evicts_turn_before_system() {
+    std::atomic<uint64_t> fake_avail{2ull << 30};
+    PromptCache::Options opts;
+    opts.disk = false;
+    opts.ram_margin = 500ull << 20;
+    opts.ram_watch_headroom = 0;
+    opts.mem_available = [&] { return fake_avail.load(); };
+
+    PromptCache cache("", 0, "test-fp-turn-vs-sys", opts);
+    const std::vector<int32_t> sys_tok = make_tokens(200, 1);
+    std::vector<int32_t> turn_tok = sys_tok;
+    for (int i = 0; i < 40; ++i) turn_tok.push_back(1000 + i);
+
+    STRIX_CHECK(cache.put(sys_tok, PromptCache::Kind::System, make_state(1 << 20, 0x11)), "put sys failed");
+    STRIX_CHECK(cache.put(turn_tok, PromptCache::Kind::Turn, make_state(4 << 20, 0x22)), "put turn failed");
+
+    // Pressure enough to evict one entry (System is older by last_used, but Turn must die first).
+    fake_avail.store(498ull << 20);
+    (void)cache.make_room_for(0);
+
+    bool sys_hit = cache.with_state(sys_tok, (int64_t)sys_tok.size(), [&](const HostBuffer &) {});
+    bool turn_hit = cache.with_state(turn_tok, (int64_t)turn_tok.size(), [&](const HostBuffer &) {});
+    STRIX_CHECK(sys_hit, "System entry must survive RAM pressure while Turn is evicted first");
+    STRIX_CHECK(!turn_hit, "Turn entry should have been evicted first");
+    std::printf("  [PASS] test_ram_only_evicts_turn_before_system\n");
+}
+
+void test_write_fail_sets_no_room() {
+    if (::geteuid() == 0) {
+        std::printf("  [SKIP] test_write_fail_sets_no_room (running as root)\n");
+        return;
+    }
+    TempDir dir("noroom");
+    std::atomic<uint64_t> fake_avail{2ull << 30};
+    PromptCache::Options opts;
+    opts.disk = true;
+    opts.idle_seconds = 0.01;
+    opts.ram_margin = 100ull << 20;
+    opts.disk_free_margin = 1ull << 20;
+    opts.mem_available = [&] { return fake_avail.load(); };
+    opts.disk_free = [] { return 10ull << 30; };
+
+    PromptCache cache(dir.path, 64ull << 20, "test-fp-noroom", opts);
+    const std::vector<int32_t> tok = make_tokens(300, 55);
+    STRIX_CHECK(cache.put(tok, PromptCache::Kind::System, make_state(256 << 10, 0x33)), "put failed");
+
+    STRIX_CHECK(::chmod(dir.path.c_str(), 0555) == 0, "chmod failed");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    cache.write_idle();
+    cache.flush();
+    const int64_t fails_after_first = cache.stats().write_failures;
+    STRIX_CHECK(fails_after_first == 1, "expected 1 write failure on read-only dir");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    cache.write_idle();
+    cache.flush();
+    STRIX_CHECK(cache.stats().write_failures == fails_after_first,
+                "failed write must mark no_room=true so idle scan does not retry endlessly");
+    ::chmod(dir.path.c_str(), 0755);
+    std::printf("  [PASS] test_write_fail_sets_no_room\n");
+}
+
+void test_readonly_dir_fails_fast() {
+    if (::geteuid() == 0) {
+        std::printf("  [SKIP] test_readonly_dir_fails_fast (running as root)\n");
+        return;
+    }
+    TempDir dir("roprobe");
+    STRIX_CHECK(::chmod(dir.path.c_str(), 0555) == 0, "chmod failed");
+    PromptCache::Options opts;
+    opts.disk = true;
+    opts.mem_available = [] { return 2ull << 30; };
+    opts.disk_free = [] { return 10ull << 30; };
+
+    bool threw = false;
+    try {
+        PromptCache cache(dir.path, 64ull << 20, "test-fp-ro", opts);
+    } catch (const std::exception &ex) {
+        threw = std::string(ex.what()).find("not writable") != std::string::npos;
+    }
+    ::chmod(dir.path.c_str(), 0755);
+    STRIX_CHECK(threw, "PromptCache ctor must throw with 'not writable' on read-only dir");
+    std::printf("  [PASS] test_readonly_dir_fails_fast\n");
+}
+
 }  // namespace
 
 int main() {
@@ -291,6 +376,9 @@ int main() {
     test_evict_only_mode();
     test_config_options();
     test_slot_lru_scoring();
+    test_ram_only_evicts_turn_before_system();
+    test_write_fail_sets_no_room();
+    test_readonly_dir_fails_fast();
     std::printf("All prompt cache & slot LRU tests passed!\n");
     return 0;
 }
