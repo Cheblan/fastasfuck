@@ -57,6 +57,7 @@ inline QWeightView slice_rows(const QWeightView &w, int64_t row0, int64_t num_ro
             return qweight(Q8DeviceView{w.q8.q + q_byte_offset, w.q8.scale + sm_offset, w.q8.minv + sm_offset, num_rows, K, G});
         }
         case 5: {
+            STRIX_CHECK(w.q5.layout == Q5Layout::RowMajor, "slice_rows: Q5 Panel16 slice unsupported");
             const int64_t K = w.q5.K, G = w.q5.G;
             const int64_t q_byte_offset = row0 * (5 * K / 8);
             const int64_t sm_offset = row0 * (K / G);

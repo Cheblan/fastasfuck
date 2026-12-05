@@ -10,11 +10,14 @@
 
 namespace strix {
 
+enum class Q5Layout : uint8_t { RowMajor = 0, Panel16 = 1 };
+
 struct Q5DeviceView {
-    const uint8_t *q = nullptr;  // N rows of 5K/8 bytes: low plane [K/2], high plane [K/8]
+    const uint8_t *q = nullptr;  // N rows of 5K/8 bytes: low plane [K/2], high plane [K/8] (or Panel16)
     const uint16_t *scale = nullptr;
     const uint16_t *minv = nullptr;
     int64_t N = 0, K = 0, G = 0;
+    Q5Layout layout = Q5Layout::RowMajor;
 };
 
 struct Q5Device {

@@ -108,4 +108,8 @@ void linear_q5_experts_combine_grouped(const void *h, const Q5DeviceView &w, int
                                        int64_t A, void *y, Act act, MoeMath math, hipStream_t stream,
                                        const MoeSharedAdd *shared = nullptr, bool h_f16 = false);
 
+// Repack Q5 row-major weights [N, K] into Panel16 layout ([N/16][K/32][256B lo | 64B hi], scales/mins [N/16][K/G][16]).
+void repack_q5_to_panel16(const uint8_t *src_q, const uint16_t *src_s, const uint16_t *src_m, uint8_t *dst_q,
+                          uint16_t *dst_s, uint16_t *dst_m, int64_t N, int64_t K, int64_t G, hipStream_t stream);
+
 }  // namespace strix::kernels
