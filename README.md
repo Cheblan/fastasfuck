@@ -7,7 +7,7 @@
   <a href="https://github.com/Cheblan/fastasfuck"><img alt="Repository" src="https://img.shields.io/badge/github-fastasfuck-blue"></a>
 </p>
 
-<h2 align="center">High-Throughput Multi-Agent LLM Engine for AMD Strix Halo.<br>Unified Memory · 512k Context · Native Responses API</h2>
+<h2 align="center">High-Throughput Multi-Agent LLM Engine for AMD Strix Halo.<br>Unified Memory · Up to 1M Context · Native Responses API</h2>
 
 <p align="center">
 Engineered specifically for the AMD Strix Halo unified memory architecture.<br>
@@ -20,7 +20,7 @@ Designed for heavy concurrent coding workloads (OpenCode 2, Codex CLI, Cursor) w
 | **Solo Decode (T = 0.0)** | **99.5 tok/s** (P3) · **96.4 tok/s** (P2) · **92.80 tok/s** Mean | **98.5 tok/s** (P2) · **94.4 tok/s** (P1) · **80.32 tok/s** Mean |
 | **Prefill Bandwidth (16k / 128k)** | **2,927.3 tok/s** (16k) · **2,720.5 tok/s** (128k) | **1,787.9 tok/s** (16k) · **1,712.0 tok/s** (128k) |
 | **Mixed Concurrency (3D + 1P)** | **18.6 tok/s** decode/slot · **1,859.1 tok/s** prefill (p95 **414 ms**) | **15.7 tok/s** decode/slot · **994.6 tok/s** prefill (p95 **761 ms**) |
-| **Context Window** | **512k tokens** with YaRN and Q8 chunked KV cache | **512k tokens** with YaRN and Q8 chunked KV cache |
+| **Context Window** | **1M tokens native** (`1,048,576`, Q8 chunked KV cache) | **262,144 native** · **512k with YaRN** (`rope-yarn-factor = 2`, Q8 chunked KV cache) |
 | **Bit-Identity Law** | **100.000% exact SHA-256 determinism** (`prompt-cache = off`) | **100.000% exact SHA-256 determinism** (`prompt-cache = off`) |
 | **Agent Protocol** | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket |
 
@@ -119,7 +119,7 @@ On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 un
 - **Drop-in `.strixw` Compatibility** — natively loads legacy `.strixw` weight packages and tables out of the box with zero reconversion needed.
 - **Deficit Round Robin (DRR) GpuArbiter** — quantum prefill slicing (`chunk-shared`) guarantees non-blocking decode streaming during heavy repository prefill.
 - **Multi-Token Prediction (MTP) & Two-Stage Act-PCA (`draft2s` / `lm2s`)** — native decoupled draft heads with escalating margin gates, n-gram table assist, and default-enabled two-stage Act-PCA vocabulary heads (`--draft-head-2stage`, `--lm-head-2stage`).
-- **512k Context with YaRN** — chunked Q8 KV cache keeps memory flat and attention fast at depth.
+- **Long Context (1M Native / 512k YaRN)** — **1M (`1,048,576`) native** on `Qwen4-35B-A3B`, **262,144 native** (**512k** with `rope-yarn-factor = 2`) on `Qwen 3.8 Flash Next`; chunked Q8 KV cache keeps memory flat and attention fast at depth.
 
 | Option | Default | Description |
 | :--- | :---: | :--- |
