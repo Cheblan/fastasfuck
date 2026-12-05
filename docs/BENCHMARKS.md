@@ -183,7 +183,7 @@ On AMD Strix Halo, CPU and GPU share 128 GB Unified LPDDR5X DRAM on a 256-bit bu
 
 | Memory Component | Allocation | Share of RAM | Engineering Function |
 |---|---|---|---|
-| **Model Weights (`weights.faf`)** | 65.5 GiB | 51.2% | MoE weights resident in GPU-accessible DRAM ([layout guide](WEIGHTS.md)) |
+| **Model Weights (`weights.faf`)** | 65.5 GiB | 51.2% | MoE weights resident in GPU-accessible DRAM ([layout guide](WEIGHTS_QWEN3.8_FLASH_NEXT.md)) |
 | **KV Cache (4 slots × 262,144 tokens)** | 20.4 GiB | 15.9% | Chunked Q8 PagedAttention KV buffers (1.05M context total) |
 | **Prompt Cache RAM Tier (Hot Snapshots)** | 22.0 GiB | 17.2% | In-memory KV snapshot tier for instant multi-turn agent switching ([config](deploy/fastasfuck-server.conf)) |
 | **Turn Resume Points & Delta History** | 2.2 GiB | 1.7% | 32 in-RAM turn checkpoints (~0.11 GiB each) + deltas for agent backtrack/edits |

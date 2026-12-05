@@ -492,19 +492,20 @@ std::string exe_dir() {
 
 }  // namespace
 
-std::string resolve_ablit_spec_path(const std::string &weights_path) {
+std::string resolve_ablit_spec_path(const std::string &weights_path, const std::string &preset_name) {
     std::vector<std::filesystem::path> candidates;
     if (!weights_path.empty()) {
         candidates.push_back(std::filesystem::path(weights_path).parent_path() / "uncensor_spec.json");
     }
+    const std::filesystem::path rel = std::filesystem::path("presets") / preset_name / "uncensor_spec.json";
     const std::string ed = exe_dir();
     if (!ed.empty()) {
         const std::filesystem::path p(ed);
-        candidates.push_back(p / "presets/qwen-uncensor-think/uncensor_spec.json");
-        candidates.push_back(p.parent_path() / "presets/qwen-uncensor-think/uncensor_spec.json");
-        candidates.push_back(p.parent_path().parent_path() / "presets/qwen-uncensor-think/uncensor_spec.json");
+        candidates.push_back(p / rel);
+        candidates.push_back(p.parent_path() / rel);
+        candidates.push_back(p.parent_path().parent_path() / rel);
     }
-    candidates.push_back("presets/qwen-uncensor-think/uncensor_spec.json");
+    candidates.push_back(rel);
 
     for (const auto &c : candidates) {
         std::error_code ec;

@@ -37,6 +37,7 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <type_traits>
 
 using namespace strix;
 
@@ -327,7 +328,10 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
              (long long)cfg.vision_preprocess_limit);
     }
     const bool use_uncensor = settings.on("uncensor");
-    const std::string uncensor_spec_path = use_uncensor ? resolve_ablit_spec_path(weights) : std::string();
+    const std::string uncensor_preset =
+        std::is_same_v<ModelT, Qwen4MoeModel> ? "qwen4-35b-a3b-uncensor" : "qwen-uncensor-think";
+    const std::string uncensor_spec_path =
+        use_uncensor ? resolve_ablit_spec_path(weights, uncensor_preset) : std::string();
     const std::optional<AblitSpec> ablit_spec =
         use_uncensor ? std::optional<AblitSpec>(load_ablit_spec(uncensor_spec_path)) : std::nullopt;
 

@@ -180,7 +180,7 @@ eff_idle = idle - bonus_scale * (45 * log2(max(N, 4096) / 4096) + 60 * log2(1 + 
 | `think-end-guard` | `OnOff` | `on`, `off` | `on` | Prevents turn finalization if `<think>` or `<tool_call>` blocks remain open. |
 | `think-close-on-call` | `OnOff` | `on`, `off` | `on` | Automatically injects `</think>` before an opened `<tool_call>` if the model initiates a call inside reasoning. |
 | `literal-tags` | `OnOff` | `on`, `off` | `on` | Treats tag strings as literal text unless immediately preceded by a newline (guards against hallucinated formatting tags). **Set `off` for `Qwen4-35B-A3B`**, which natively emits `</think><tool_call>` without a leading newline. |
-| `uncensor` | `OnOff` | `on`, `off` | `off` | Runtime refusal-direction projection. Loads `uncensor_spec.json` + `uncensor_direction.st` from the model directory (or `presets/qwen-uncensor-think/`). |
+| `uncensor` | `OnOff` | `on`, `off` | `off` | Runtime refusal-direction projection. Loads `uncensor_spec.json` + `uncensor_direction.st` from the model directory, else falls back to `presets/qwen-uncensor-think/` (Qwen 3.8 Flash Next) or `presets/qwen4-35b-a3b-uncensor/` (Qwen4-35B-A3B). |
 
 ---
 

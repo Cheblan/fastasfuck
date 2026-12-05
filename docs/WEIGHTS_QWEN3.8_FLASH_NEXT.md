@@ -1,4 +1,6 @@
-# FASTASFUCK Model Weights Specification (`.faf`) & Custom GPTQ/GPTAQ Quantization Guide
+# Qwen 3.8-Flash-Next (125B) Weights Specification (`.faf`) & Custom GPTQ/GPTAQ Quantization Guide
+
+> Looking for **`Qwen4-35B-A3B`**? See [`WEIGHTS_QWEN4_35B_A3B.md`](WEIGHTS_QWEN4_35B_A3B.md).
 
 This document specifies the exact quantization geometry, `.faf` binary layout, calibration pipeline, and **best practices for quantizing custom weights** (fine-tunes, ThinkingCap / Swift / Qwen 3.8-Flash-Next derivatives) for the **fastasfuck** inference engine on AMD Strix Halo silicon (Ryzen AI Max+ 395, `gfx1151`, 128 GB Unified LPDDR5X-8533).
 
@@ -10,6 +12,7 @@ This document specifies the exact quantization geometry, `.faf` binary layout, c
 - **Target Baseline Model:** Qwen 3.8-Flash-Next (`125B–128.4B` total MoE parameters / `~6B` active per token, 48 hybrid layers: 36 GDN + 12 QSA, 512 routed experts top-10 + 1 shared expert, `mtp.layers.0`).
 - **Zero-Overhead Calibration (`static_groups=True`):** Calibrating the three `q4g128` modules (`gdn_in`, `exp_gu`, `exp_down` — **63.54 GiB**, holding >95% of quantization variance) via **FP64 ActOrder GPTQ + Empirical Bayes Shrinkage** cuts held-out KLD vs. BF16 by **`-30.7%`** (`0.031249 → 0.021643`, and `0.021547` in full-FP64 cross-check) with **exact byte parity, zero `g_idx` gather overhead, and identical HIP WMMA kernel throughput**.
 - **Prompt Cache Isolation:** Calibrated weights embed `"calibration"` JSON metadata and `"prebuilt_fingerprint"` in the `.faf` v4 header. `Qwen4ExpBackend::state_fingerprint()` (`serve/qwen4exp_backend.cpp`) appends `cal-<prebuilt_fingerprint>` to `.pcache` and `mtp_calib_cache.json` keys so calibrated and uncalibrated weights never collide.
+- **Runtime Uncensor Preset:** Set `uncensor = on` to apply runtime refusal-direction projection without modifying weights (`presets/qwen-uncensor-think/`).
 
 ---
 
@@ -47,7 +50,7 @@ In addition to the 14 layout fields:
 
 ### Quantization Rationale: Why This Split?
 1. **`q4g128` Dominates Error & Bandwidth (`63.54 / 65.51 GiB`):** `q4g128` (16 levels) carries `~13.2%–15.9%` relative RMS error, whereas `q6g64` (64 levels) is `~2.5%–2.9%` RMS (`~30×` lower variance) and `q8g64` is `<0.9%` RMS. Calibrating all three `q4g128` classes cuts their Hessian output MSE by **`-49.5%`** (`gdn_in`), **`-48.7%`** (`exp_gu`), and **`-41.5%`** (`exp_down`).
-2. **Avoid `Q5` on `gfx1151`:** In `kernels/linear_wmma.hip`, `Q4`, `Q6`, and `Q8` execute the native `F16` WMMA tensor path (`~1,775 tok/s` prefill at 8k), whereas `Q5` falls back to slower `BF16` unpacking (`-5.9%` prefill latency) while increasing memory footprint.
+2. **Avoid `Q5` on `gfx1151` for 125B:** For Qwen 3.8-Flash-Next (125B), `Q4`, `Q6`, and `Q8` execute the native `F16` WMMA tensor path (`~1,775 tok/s` prefill at 8k) while keeping total weights at `65.51 GiB` inside 128 GB UMA.
 3. **Why Leave `mtp.layers.0` in Native RTN:** Full 48-layer + MTP simulation (`tools/sim_qwen_fp64_mtp.py`) confirms native RTN `mtp.layers.0` already achieves `84.38%` Top-1 agreement against the quantized trunk — within **`0.05 percentage points`** of the unquantized `BF16` MTP ceiling (`84.43%`).
 
 ---
@@ -172,7 +175,7 @@ Every method below was implemented and evaluated identically across all 48 layer
 
 ## 5. Serving Configuration
 
-In `deploy/fastasfuck-server.conf`:
+In `deploy/fastasfuck-server.qwen3.8-flash-next.conf`:
 
 ```ini
 # Path to packed .faf weights (RTN or calibrated GPTQ drop-in)

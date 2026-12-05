@@ -409,7 +409,7 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "rendered without the think block unless the request asks"},
         {"uncensor", K::OnOff, 0, 0, "off",
          "runtime refusal-direction projection (no weight edits): loads uncensor_spec.json from the model directory "
-         "or presets/qwen-uncensor-think/"},
+         "or presets/qwen-uncensor-think/ (Flash Next) / presets/qwen4-35b-a3b-uncensor/ (Qwen4-35B-A3B)"},
     };
 }
 
