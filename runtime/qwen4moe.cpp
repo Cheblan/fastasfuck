@@ -223,6 +223,52 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
                     vision_->dims().out_hidden, " columns, the trunk's embed width is ", D.d,
                     " - the merged rows wouldn't fit the embedding rows they replace");
     }
+
+    // In-place GPU repack of Q5 MoE experts (gate_up & down) into Panel16 (zero .faf format break).
+    size_t max_q_bytes = 0, max_sm_bytes = 0;
+    std::vector<Q5DeviceView *> q5_experts;
+    auto collect_q5 = [&](QWeightView &qw) {
+        if (qw.bits == 5 && (qw.q5.N / Estack) % 16 == 0 && qw.q5.K % 128 == 0) {
+            q5_experts.push_back(&qw.q5);
+            max_q_bytes = std::max(max_q_bytes, (size_t)qw.q5.N * (5 * qw.q5.K / 8));
+            max_sm_bytes = std::max(max_sm_bytes, (size_t)qw.q5.N * (qw.q5.K / qw.q5.G) * 2);
+        }
+    };
+    for (Layer &l : layers_) {
+        collect_q5(l.gate_up);
+        collect_q5(l.down);
+    }
+    if (has_mtp_) {
+        collect_q5(mtp_.layer.gate_up);
+        collect_q5(mtp_.layer.down);
+    }
+    if (!q5_experts.empty()) {
+        const auto rt0 = std::chrono::steady_clock::now();
+        DeviceBuffer<uint8_t> tmp_q(max_q_bytes, "q5_panel16_tmp_q");
+        DeviceBuffer<uint16_t> tmp_s(max_sm_bytes / 2, "q5_panel16_tmp_s");
+        DeviceBuffer<uint16_t> tmp_m(max_sm_bytes / 2, "q5_panel16_tmp_m");
+        size_t total_bytes = 0;
+        for (Q5DeviceView *v : q5_experts) {
+            const size_t qb = (size_t)v->N * (5 * v->K / 8);
+            const size_t smb = (size_t)v->N * (v->K / v->G) * 2;
+            kernels::repack_q5_to_panel16(v->q, v->scale, v->minv, tmp_q.get(), tmp_s.get(), tmp_m.get(), v->N, v->K,
+                                          v->G, nullptr);
+            STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint8_t *>(v->q), tmp_q.get(), qb, hipMemcpyDeviceToDevice, nullptr),
+                            "q5_panel16 repack q copy");
+            STRIX_HIP_CHECK(
+                hipMemcpyAsync(const_cast<uint16_t *>(v->scale), tmp_s.get(), smb, hipMemcpyDeviceToDevice, nullptr),
+                "q5_panel16 repack scale copy");
+            STRIX_HIP_CHECK(
+                hipMemcpyAsync(const_cast<uint16_t *>(v->minv), tmp_m.get(), smb, hipMemcpyDeviceToDevice, nullptr),
+                "q5_panel16 repack minv copy");
+            v->layout = Q5Layout::Panel16;
+            total_bytes += qb + 2 * smb;
+        }
+        STRIX_HIP_CHECK(hipStreamSynchronize(nullptr), "q5_panel16 repack sync");
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt0).count();
+        std::fprintf(stderr, "[qwen4moe] repacked %zu Q5 MoE tensors (%.2f GiB) to Panel16 in %.1f ms\n",
+                     q5_experts.size(), (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
+    }
 }
 
 const VisionTower &Qwen4MoeModel::vision() const {

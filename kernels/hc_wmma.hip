@@ -362,109 +362,158 @@ __global__ void __launch_bounds__(kWmmaThreads)
     }
 }
 
-// Up with BM = 128 (8 waves as 2 x 4, each 64 x 32: acc[4][2]).
-// Epilogue reuses LDS in two 64-row passes (wm = 0 then wm = 1) and vectorizes x loads and u stores via uint4.
+// Up with KC = 64, 27,648 B LDS (<= 32 KiB -> 2 WG/CU on gfx1151): zero hoff/sw/mw LDS, 2-pass 32-row epilogue,
+// exact RNE F32->F16 conversion and exact FMA-free epilogue sum matching hc_up_wmma_wide128_kernel bit-for-bit.
 template <typename T, int BITS, int G>
 __global__ void __launch_bounds__(kWmmaThreads)
-    hc_up_wmma_wide128_kernel(const float *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, const T *x,
-                              const float *norm_w, const float *inv, int64_t Tn, int64_t d, int64_t r, T *u) {
-    constexpr int BM_WIDE = 128;
-    constexpr int kTileElems = (BM_WIDE + BN) * kWmmaLd; // 18432 uint16_t (36 KiB)
-    constexpr int kContribElems = kH * 64 * kUpJ;        // 8192 float (32 KiB)
-    static_assert(kTileElems * 2 >= kContribElems * 4, "smem big enough for contrib");
-
-    __shared__ __attribute__((aligned(16))) unsigned char smem[kTileElems * 2];
-    uint16_t *xs = reinterpret_cast<uint16_t *>(smem), *ws = xs + BM_WIDE * kWmmaLd;
+    hc_up_wmma_kc64_occ_kernel(const float *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
+                               const T *x, const float *norm_w, const float *inv, int64_t Tn, int64_t d,
+                               int64_t r, T *u) {
+    static_assert(BITS == 4 || BITS == 8, "hc_up_wmma_kc64_occ_kernel: Q4 or Q8");
+    constexpr int KC = 64, LD = 72;
+    constexpr int kTileElems = (BM + BN) * LD;       // 13824 uint16_t = 27648 B (<= 32768 B -> 2 WG/CU)
+    constexpr int kContribElems = kH * 32 * kUpJ;    // 4096 floats = 16384 B <= 27648 B
+    static_assert(kTileElems * 2 >= kContribElems * 4, "contrib fits in smem");
+    __shared__ __attribute__((aligned(16))) uint16_t smem[kTileElems];
+    uint16_t *xs = smem, *ws = smem + BM * LD;
     float *contrib = reinterpret_cast<float *>(smem);
 
-    __shared__ uint16_t sw[BN * UpCodes<BITS, G>::kWin], mw[BN * UpCodes<BITS, G>::kWin];
-    __shared__ int64_t hoff[BM_WIDE];
-    const int64_t j0 = (int64_t)blockIdx.x * kUpJ, m0 = (int64_t)blockIdx.y * BM_WIDE, N = kH * d;
-    const int rows_x = (int)(Tn - m0 < BM_WIDE ? Tn - m0 : BM_WIDE);
-    if (threadIdx.x < BM_WIDE) hoff[threadIdx.x] = (m0 + threadIdx.x) * r;
-    const int wave = threadIdx.x / 32, wm = wave / 4, wn = wave % 4;
-    wmma_f32x8 acc[4][2] = {};
-    lds_barrier();
+    const int64_t j0 = (int64_t)blockIdx.x * kUpJ, m0 = (int64_t)blockIdx.y * BM, N = kH * d;
+    const int rows_x = (int)(Tn - m0 < BM ? Tn - m0 : BM);
+    const int wave = (int)threadIdx.x / 32, wm = wave / 4, wn = wave % 4;
 
-    WmmaXTileF32ToF16<BM_WIDE> xt;
-    UpCodes<BITS, G> wt;
-    xt.fetch(h, hoff, rows_x, 0);
-    wt.fetch(q, scale, minv, N, r, d, j0, 0);
-    for (int64_t k0 = 0; k0 < r; k0 += kWmmaKC) {
-        if (wt.win) {
-            wt.stage_window(sw, mw);
-            lds_barrier();
+    const int wr = (int)threadIdx.x & 127, kh = (int)threadIdx.x >> 7;
+    const int s_w = wr / kUpJ, jj_w = wr % kUpJ;
+    const int64_t grow = (int64_t)s_w * d + j0 + jj_w;
+
+    constexpr int kBytesPerChunk = 32 * BITS / 8;  // 16 (Q4) or 32 (Q8)
+    constexpr int kSegs = KC / 8;                  // 8
+    constexpr int kXPasses = BM * kSegs / kWmmaThreads;  // 2
+    uint32_t xb[kXPasses][4];
+    uint4 qc0 = make_uint4(0, 0, 0, 0), qc1 = make_uint4(0, 0, 0, 0);
+    uint16_t sb = 0, mb = 0;
+
+    auto fetch = [&](int64_t k0) {
+        const int64_t k_cur = k0 + kh * 32;
+        const uint4 *qp = reinterpret_cast<const uint4 *>(q + ((k_cur / 32) * N + grow) * kBytesPerChunk);
+        qc0 = qp[0];
+        if constexpr (BITS == 8) qc1 = qp[1];
+        if (k0 % G == 0) {
+            const int64_t idx = (k_cur / G) * N + grow;
+            sb = scale[idx];
+            mb = minv[idx];
         }
-        xt.stage_f16(xs);
-        wt.stage_f16(ws, sw, mw, k0);
+#pragma unroll
+        for (int pass = 0; pass < kXPasses; ++pass) {
+            const int seg = (int)threadIdx.x + pass * kWmmaThreads, row = seg / kSegs;
+            xb[pass][0] = xb[pass][1] = xb[pass][2] = xb[pass][3] = 0;
+            if (row < rows_x) {
+                const float *src = h + (m0 + row) * r + k0 + (seg % kSegs) * 8;
+                const float4 f0 = reinterpret_cast<const float4 *>(src)[0], f1 = reinterpret_cast<const float4 *>(src)[1];
+                xb[pass][0] = __builtin_bit_cast(uint32_t, wmma_f16x2{(_Float16)f0.x, (_Float16)f0.y});
+                xb[pass][1] = __builtin_bit_cast(uint32_t, wmma_f16x2{(_Float16)f0.z, (_Float16)f0.w});
+                xb[pass][2] = __builtin_bit_cast(uint32_t, wmma_f16x2{(_Float16)f1.x, (_Float16)f1.y});
+                xb[pass][3] = __builtin_bit_cast(uint32_t, wmma_f16x2{(_Float16)f1.z, (_Float16)f1.w});
+            }
+        }
+    };
+    auto stage = [&]() {
+#pragma unroll
+        for (int pass = 0; pass < kXPasses; ++pass) {
+            const int seg = (int)threadIdx.x + pass * kWmmaThreads;
+            *reinterpret_cast<uint4 *>(xs + (seg / kSegs) * LD + (seg % kSegs) * 8) =
+                make_uint4(xb[pass][0], xb[pass][1], xb[pass][2], xb[pass][3]);
+        }
+        const wmma_f16x2 sc = wmma_bf16_bits_to_f16x2(sb);
+        const wmma_f16x2 mn = wmma_bf16_bits_to_f16x2(mb);
+        uint16_t *wdst = ws + wr * LD + kh * 32;
+        if constexpr (BITS == 8) {
+            wmma_stage_codes_f16<8>(qc0, sc, mn, wdst);
+            wmma_stage_codes_f16<8>(qc1, sc, mn, wdst + 16);
+        } else {
+            wmma_stage_codes_f16<4>(qc0, sc, mn, wdst);
+        }
+    };
+
+    wmma_f32x8 acc[2][2] = {};
+    fetch(0);
+    for (int64_t k0 = 0; k0 < r; k0 += KC) {
+        stage();
         lds_barrier();
-        if (k0 + kWmmaKC < r) {
-            xt.fetch(h, hoff, rows_x, k0 + kWmmaKC);
-            wt.fetch(q, scale, minv, N, r, d, j0, k0 + kWmmaKC);
+        if (k0 + KC < r) fetch(k0 + KC);
+#pragma unroll
+        for (int kk = 0; kk < KC; kk += 16) {
+            wmma_f16x16 a[2], b[2];
+#pragma unroll
+            for (int i = 0; i < 2; ++i) a[i] = wmma_load_rows_a16_f16(xs + (wm * 32 + 16 * i) * LD + kk, LD);
+#pragma unroll
+            for (int j = 0; j < 2; ++j) b[j] = wmma_load_rows_a16_f16(ws + (wn * 32 + 16 * j) * LD + kk, LD);
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+#pragma unroll
+                for (int j = 0; j < 2; ++j) acc[i][j] = wmma_f16(a[i], b[j], acc[i][j]);
         }
-        wmma_step_f16<4, 2>(xs, ws, wm * 64, wn * 32, acc);
         lds_barrier();
     }
 
-    const int s = wn; // wave's stream
+    const int s = wn;
 #pragma unroll
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int half = 0; half < 2; ++half) {
         lds_barrier();
-        if (wm == pass) {
+        if (wm == half) {
 #pragma unroll
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < 2; ++i)
 #pragma unroll
                 for (int j = 0; j < 2; ++j)
 #pragma unroll
                     for (int v = 0; v < 8; ++v) {
-                        const int row_half = i * 16 + wmma_c_row(v);
+                        const int r32 = i * 16 + wmma_c_row(v);
                         const int jj = j * 16 + (int)threadIdx.x % 16;
-                        const float z = 1.0f / (1.0f + expf(-acc[i][j][v]));
-                        contrib[(s * 64 + row_half) * kUpJ + jj] = z;
+                        contrib[(s * 32 + r32) * kUpJ + jj] = 1.0f / (1.0f + expf(-acc[i][j][v]));
                     }
         }
         lds_barrier();
-
-        const int row_half = (int)threadIdx.x / 4;
-        const int col_chunk = (int)threadIdx.x % 4;
-        const int jj0 = col_chunk * 8;
-        const int64_t t = m0 + pass * 64 + row_half;
-        if (t < Tn) {
-            float sum[8] = {0.f};
+        if ((int)threadIdx.x < 128) {
+            const int r32 = (int)threadIdx.x / 4, jj0 = ((int)threadIdx.x % 4) * 8;
+            const int64_t t = m0 + half * 32 + r32;
+            if (t < Tn) {
+                float sum[8] = {0.f};
 #pragma unroll
-            for (int k = 0; k < kH; ++k) {
-                const float inv_val = inv[t * kH + k];
-                const float *nw = norm_w + k * d + j0 + jj0;
-                if constexpr (sizeof(T) == 2) {
-                    const uint4 x_u4 = *reinterpret_cast<const uint4 *>(reinterpret_cast<const uint16_t *>(x) + (t * N + k * d + j0 + jj0));
-                    const uint16_t *xb = reinterpret_cast<const uint16_t *>(&x_u4);
+                for (int k = 0; k < kH; ++k) {
+                    const float inv_val = inv[t * kH + k];
+                    const float *nw = norm_w + k * d + j0 + jj0;
+                    if constexpr (sizeof(T) == 2) {
+                        const uint4 x_u4 = *reinterpret_cast<const uint4 *>(
+                            reinterpret_cast<const uint16_t *>(x) + (t * N + k * d + j0 + jj0));
+                        const uint16_t *xbp = reinterpret_cast<const uint16_t *>(&x_u4);
 #pragma unroll
-                    for (int e = 0; e < 8; ++e) {
-                        const float z = contrib[(k * 64 + row_half) * kUpJ + jj0 + e];
-                        const float xf = to_f32(xb[e]);
-                        const float c = z * (xf * inv_val * (1.0f + nw[e]));
-                        sum[e] += c;
-                    }
-                } else {
-                    const float *xf = reinterpret_cast<const float *>(x) + (t * N + k * d + j0 + jj0);
+                        for (int e = 0; e < 8; ++e) {
+                            const float z = contrib[(k * 32 + r32) * kUpJ + jj0 + e];
+                            const float xf = to_f32(xbp[e]);
+                            const float c = __fmul_rn(z, xf * inv_val * (1.0f + nw[e]));
+                            sum[e] = __fadd_rn(sum[e], c);
+                        }
+                    } else {
+                        const float *xf = reinterpret_cast<const float *>(x) + (t * N + k * d + j0 + jj0);
 #pragma unroll
-                    for (int e = 0; e < 8; ++e) {
-                        const float z = contrib[(k * 64 + row_half) * kUpJ + jj0 + e];
-                        const float c = z * (xf[e] * inv_val * (1.0f + nw[e]));
-                        sum[e] += c;
+                        for (int e = 0; e < 8; ++e) {
+                            const float z = contrib[(k * 32 + r32) * kUpJ + jj0 + e];
+                            const float c = __fmul_rn(z, xf[e] * inv_val * (1.0f + nw[e]));
+                            sum[e] = __fadd_rn(sum[e], c);
+                        }
                     }
                 }
-            }
-            if constexpr (sizeof(T) == 2) {
-                uint4 u_u4;
-                uint16_t *ub = reinterpret_cast<uint16_t *>(&u_u4);
+                if constexpr (sizeof(T) == 2) {
+                    uint4 u_u4;
+                    uint16_t *ub = reinterpret_cast<uint16_t *>(&u_u4);
 #pragma unroll
-                for (int e = 0; e < 8; ++e) ub[e] = wmma_f32_to_bf16(sum[e] / (float)kH);
-                *reinterpret_cast<uint4 *>(reinterpret_cast<uint16_t *>(u) + t * d + j0 + jj0) = u_u4;
-            } else {
-                float *uf = reinterpret_cast<float *>(u) + t * d + j0 + jj0;
+                    for (int e = 0; e < 8; ++e) ub[e] = wmma_f32_to_bf16(sum[e] / (float)kH);
+                    *reinterpret_cast<uint4 *>(reinterpret_cast<uint16_t *>(u) + t * d + j0 + jj0) = u_u4;
+                } else {
+                    float *uf = reinterpret_cast<float *>(u) + t * d + j0 + jj0;
 #pragma unroll
-                for (int e = 0; e < 8; ++e) uf[e] = sum[e] / (float)kH;
+                    for (int e = 0; e < 8; ++e) uf[e] = sum[e] / (float)kH;
+                }
             }
         }
     }
@@ -563,11 +612,10 @@ void mix_up(const float *h, const QArrays &w, const void *x, const float *norm_w
         const TX *xp = static_cast<const TX *>(x);
         TX *up = static_cast<TX *>(u);
         if (T >= 1024) {
-            dim3 grid_wide((unsigned)(d / kUpJ), (unsigned)((T + 128 - 1) / 128));
             switch (w.G) {
-                case 32: hc_up_wmma_wide128_kernel<TX, BITS, 32><<<grid_wide, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
-                case 64: hc_up_wmma_wide128_kernel<TX, BITS, 64><<<grid_wide, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
-                default: hc_up_wmma_wide128_kernel<TX, BITS, 128><<<grid_wide, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
+                case 32: hc_up_wmma_kc64_occ_kernel<TX, BITS, 32><<<grid, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
+                case 64: hc_up_wmma_kc64_occ_kernel<TX, BITS, 64><<<grid, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
+                default: hc_up_wmma_kc64_occ_kernel<TX, BITS, 128><<<grid, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
             }
         } else {
             switch (w.G) {
