@@ -239,14 +239,14 @@ draft-head-2stage = on
 lm-head-2stage = on
 
 # --- PLE n-gram Row Cache ---
-ngram-cache-rows = 8388608
+ngram-cache-rows = 16777216
 
 # --- Multi-Tier Prompt Cache ---
 low-memory = adapt
 prompt-cache = on               # on (RAM + disk) | ram (RAM-only, zero disk I/O) | off
 prompt-cache-dir = /models/prompt-cache
 prompt-cache-gib = 128
-prompt-cache-ram-margin-gib = 4
+prompt-cache-ram-margin-gib = 8
 prompt-cache-idle-s = 300       # 0 = evict-only (write to disk only on RAM pressure or shutdown)
 prompt-cache-write-gib-per-hour = 48
 prompt-cache-disk-free-gib = 32
@@ -323,14 +323,14 @@ draft-head-2stage = on
 lm-head-2stage = on
 
 # --- PLE n-gram Row Cache ---
-ngram-cache-rows = 8388608
+ngram-cache-rows = 16777216
 
 # --- Multi-Tier Prompt Cache ---
 low-memory = adapt
 prompt-cache = on               # on (RAM + disk) | ram (RAM-only, zero disk I/O) | off
 prompt-cache-dir = /models/prompt-cache
 prompt-cache-gib = 128
-prompt-cache-ram-margin-gib = 4
+prompt-cache-ram-margin-gib = 8
 prompt-cache-idle-s = 300       # 0 = evict-only (write to disk only on RAM pressure or shutdown)
 prompt-cache-write-gib-per-hour = 48
 prompt-cache-disk-free-gib = 32
