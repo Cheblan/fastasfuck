@@ -20,14 +20,14 @@ __device__ inline void store(uint16_t *p, int64_t i, float v) { p[i] = wmma_f32_
 // Block tile BMT x BN (BMT 64 or 128 rows of x), 8 waves as 2 x 4, each (BMT / 2) x 32: TM = BMT / 32 by 2 WMMA
 // tiles. A taller tile stages the weight codes once for more rows (the kernel is VALU-bound: staging and the scale
 // epilogue compete with WMMA for the SIMD - SQ counters, perf/gemm-core).
-template <typename TX, typename TY, int BITS, int G, int BMT>
+template <typename TX, typename TY, int BITS, int G, int BMT, bool P16 = false>
 __global__ void __launch_bounds__(kWmmaThreads)
     linear_wmma_kernel(const TX *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, TY *y, int64_t M,
                        int64_t N, int64_t K) {
     constexpr int NSUB = kWmmaKC / wmma_sub<G>(), TM = BMT / 32;
     __shared__ __attribute__((aligned(16))) uint16_t xs[BMT * kWmmaLd], ws[BN * kWmmaLd];
     __shared__ float rs[BMT * NSUB];
-    __shared__ uint16_t sw[BN * WmmaWCodes<BITS, G, BN>::kWin], mw[BN * WmmaWCodes<BITS, G, BN>::kWin];
+    __shared__ uint16_t sw[BN * WmmaWCodes<BITS, G, BN, P16>::kWin], mw[BN * WmmaWCodes<BITS, G, BN, P16>::kWin];
     __shared__ int64_t xoff[BMT];
     const int64_t m0 = (int64_t)blockIdx.y * BMT, n0 = (int64_t)blockIdx.x * BN;
     const int rows_x = (int)(M - m0 < BMT ? M - m0 : BMT), rows_w = (int)(N - n0 < BN ? N - n0 : BN);
@@ -37,7 +37,7 @@ __global__ void __launch_bounds__(kWmmaThreads)
     __syncthreads();
     // Software-pipelined: step k0 + kWmmaKC's global loads are in flight during step k0's WMMA work.
     WmmaXTile<TX, BMT, G> xt;
-    WmmaWCodes<BITS, G, BN> wt;
+    WmmaWCodes<BITS, G, BN, P16> wt;
     xt.fetch(x, xoff, rows_x, 0);
     wt.fetch(q, scale, minv, n0, rows_w, K, 0);
     for (int64_t k0 = 0; k0 < K; k0 += kWmmaKC) {
@@ -66,14 +66,14 @@ __global__ void __launch_bounds__(kWmmaThreads)
 // once while staged (code * scale + min -> F16 in LDS; the two waves sharing a weight fragment read it decoded) and x
 // is staged as F16, so the K loop is plain matrix work accumulating the whole K extent - no row sums, no per-group
 // accumulator rescale. A step that opens a scale window stages it first and synchronizes before the decode.
-template <typename TX, typename TY, int BITS, int G, int BMT>
+template <typename TX, typename TY, int BITS, int G, int BMT, bool P16 = false>
 __global__ void __launch_bounds__(kWmmaThreads)
     linear_wmma_f16_kernel(const TX *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, TY *y, int64_t M,
                            int64_t N, int64_t K) {
     static_assert(BITS == 4 || BITS == 5 || BITS == 6 || BITS == 8, "F16 path: Q4 / Q5 / Q6 / Q8 weights");
     constexpr int TM = BMT / 32, kOutLd = BN + 8;
     constexpr int kTileElems = (BMT + BN) * kWmmaLd > BMT * kOutLd ? (BMT + BN) * kWmmaLd : BMT * kOutLd;
-    using WT = WmmaWCodes<BITS, G, BN>;
+    using WT = WmmaWCodes<BITS, G, BN, P16>;
     __shared__ __attribute__((aligned(16))) uint16_t tiles_lds[kTileElems];
     uint16_t *xs = tiles_lds, *ws = tiles_lds + BMT * kWmmaLd;
     __shared__ uint16_t sw[BN * WT::kWin], mw[BN * WT::kWin];
@@ -177,6 +177,7 @@ struct View {
     const uint8_t *q;
     const uint16_t *scale, *minv;
     int64_t N, K, G;
+    WeightLayout layout = WeightLayout::RowMajor;
 };
 
 
@@ -186,8 +187,9 @@ struct View {
 template <typename TX, typename TY, int BITS>
 void launch(const TX *x, const View &w, TY *y, int64_t M, hipStream_t stream) {
     const int64_t col_blocks = (w.N + BN - 1) / BN;
-    auto go = [&](auto bmt) {
+    auto go = [&](auto bmt, auto p16) {
         constexpr int BMT = decltype(bmt)::value;
+        constexpr bool P16 = decltype(p16)::value;
         dim3 grid((unsigned)col_blocks, (unsigned)((M + BMT - 1) / BMT)), block(kWmmaThreads);
         // Q4 / Q5 / Q6 / Q8 on F16.
         if constexpr (BITS == 4 || BITS == 5 || BITS == 6 || BITS == 8) {
@@ -197,31 +199,33 @@ void launch(const TX *x, const View &w, TY *y, int64_t M, hipStream_t stream) {
                         // For BITS 5/6, G=32 at BMT=128 exceeds 256 VGPRs and spills to DRAM scratch.
                         // BMT=64 runs at 0 scratch with full occupancy and much higher throughput.
                         const dim3 grid32((unsigned)col_blocks, (unsigned)((M + 63) / 64));
-                        linear_wmma_f16_kernel<TX, TY, BITS, 32, 64><<<grid32, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K);
+                        linear_wmma_f16_kernel<TX, TY, BITS, 32, 64, P16><<<grid32, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K);
                     } else {
-                        linear_wmma_f16_kernel<TX, TY, BITS, 32, BMT><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K);
+                        linear_wmma_f16_kernel<TX, TY, BITS, 32, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K);
                     }
                     break;
                 }
-                case 64: linear_wmma_f16_kernel<TX, TY, BITS, 64, BMT><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
-                default: linear_wmma_f16_kernel<TX, TY, BITS, 128, BMT><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                case 64: linear_wmma_f16_kernel<TX, TY, BITS, 64, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                default: linear_wmma_f16_kernel<TX, TY, BITS, 128, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
             }
         } else {
             switch (w.G) {
                 case 32: {
-                    // For BITS 5, G=32 at BMT=128 exceeds 256 VGPRs and spills to DRAM scratch.
-                    // BMT=64 runs at 0 scratch with full occupancy and much higher throughput.
                     const dim3 grid32((unsigned)col_blocks, (unsigned)((M + 63) / 64));
-                    linear_wmma_kernel<TX, TY, BITS, 32, 64><<<grid32, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K);
+                    linear_wmma_kernel<TX, TY, BITS, 32, 64, P16><<<grid32, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K);
                     break;
                 }
-                case 64: linear_wmma_kernel<TX, TY, BITS, 64, BMT><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
-                default: linear_wmma_kernel<TX, TY, BITS, 128, BMT><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                case 64: linear_wmma_kernel<TX, TY, BITS, 64, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                default: linear_wmma_kernel<TX, TY, BITS, 128, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
             }
         }
     };
-    if (col_blocks * ((M + 127) / 128) >= 8 * (int64_t)device_mps()) go(std::integral_constant<int, 128>{});
-    else go(std::integral_constant<int, 64>{});
+    auto go_bmt = [&](auto bmt) {
+        if (w.layout == WeightLayout::Panel16) go(bmt, std::true_type{});
+        else go(bmt, std::false_type{});
+    };
+    if (col_blocks * ((M + 127) / 128) >= 8 * (int64_t)device_mps()) go_bmt(std::integral_constant<int, 128>{});
+    else go_bmt(std::integral_constant<int, 64>{});
 }
 
 template <int BITS>
@@ -254,18 +258,18 @@ void linear_wmma(const char *fn, const void *x, const View &w, void *y, int64_t 
 }  // namespace
 
 void linear_q4_wmma(const void *x, const Q4DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream) {
-    linear_wmma<4>("linear_q4_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, y, M, act, out_act, stream);
+    linear_wmma<4>("linear_q4_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, y, M, act, out_act, stream);
 }
 void linear_q6_wmma(const void *x, const Q6DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream) {
     STRIX_CHECK(w.K % 64 == 0, "linear_q6_wmma: K = ", w.K, " is not a multiple of 64 (the Q6 layout's)");
-    linear_wmma<6>("linear_q6_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, y, M, act, out_act, stream);
+    linear_wmma<6>("linear_q6_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, y, M, act, out_act, stream);
 }
 void linear_q5_wmma(const void *x, const Q5DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream) {
-    STRIX_CHECK(w.K % 128 == 0, "linear_q5_wmma: K = ", w.K, " is not a multiple of 128 (the Q5 layout's)");
-    linear_wmma<5>("linear_q5_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, y, M, act, out_act, stream);
+    STRIX_CHECK(w.K % 64 == 0, "linear_q5_wmma: K = ", w.K, " is not a multiple of 64 (the Q5 layout's)");
+    linear_wmma<5>("linear_q5_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, y, M, act, out_act, stream);
 }
 void linear_q8_wmma(const void *x, const Q8DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream) {
-    linear_wmma<8>("linear_q8_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, y, M, act, out_act, stream);
+    linear_wmma<8>("linear_q8_wmma", x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, y, M, act, out_act, stream);
 }
 
 void linear_bf16w_wmma(const void *x, const uint16_t *w, void *y, int64_t M, int64_t N, int64_t K, Act act, Act out_act,

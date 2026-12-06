@@ -90,11 +90,11 @@ __global__ void __launch_bounds__(kInvThreads)
 // dequantized once while staged (code * scale + min -> F16 in LDS), x staged as F16, the whole stream's K range
 // accumulated in FP32 by the matrix units. A step that opens a scale window stages it first and synchronizes before the
 // decode.
-template <typename T, int BITS, int G>
+template <typename T, int BITS, int G, bool P16 = false>
 __global__ void __launch_bounds__(kWmmaThreads)
     hc_down_wmma_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, int64_t R,
                         int64_t d, int64_t Tn, float *partial) {
-    using WCodes = WmmaWCodes<BITS, G, BN>;
+    using WCodes = WmmaWCodes<BITS, G, BN, P16>;
     __shared__ __attribute__((aligned(16))) uint16_t xs[BM * kWmmaLd], ws[BN * kWmmaLd];
     __shared__ uint16_t sw[BN * WCodes::kWin], mw[BN * WCodes::kWin];
     __shared__ int64_t xoff[BM];
@@ -147,11 +147,11 @@ __global__ void __launch_bounds__(kWmmaThreads)
 
 // Fused 4-stream hc_down without DRAM partials: grid.z = 1; iterates s = 0..3, accumulates
 // total[i][j][v] = fmaf(inv[m * 4 + s], acc[i][j][v], total[i][j][v]) in registers, and writes h / w_in directly.
-template <typename T, int BITS, int G>
+template <typename T, int BITS, int G, bool P16 = false>
 __global__ void __launch_bounds__(kWmmaThreads)
     hc_down_wmma_fused_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, int64_t R,
                               int64_t r, int64_t d, int64_t Tn, const float *inv, float *h, float *w_in) {
-    using WCodes = WmmaWCodes<BITS, G, BN>;
+    using WCodes = WmmaWCodes<BITS, G, BN, P16>;
     __shared__ __attribute__((aligned(16))) uint16_t xs[BM * kWmmaLd], ws[BN * kWmmaLd];
     __shared__ uint16_t sw[BN * WCodes::kWin], mw[BN * WCodes::kWin];
     __shared__ int64_t xoff[BM];
@@ -523,6 +523,7 @@ struct QArrays {
     const uint8_t *q;
     const uint16_t *scale, *minv;
     int64_t N, K, G;
+    WeightLayout layout = WeightLayout::RowMajor;
 };
 
 void check_common(const char *fn, int64_t T, int64_t H, int64_t d, const QArrays &w, Act act) {
@@ -564,29 +565,34 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     const unsigned epi_blocks = (unsigned)((T * R + 255) / 256);
     const int64_t total_2d_blocks = (int64_t)((R + BN - 1) / BN) * (int64_t)((T + BM - 1) / BM);
     const bool can_fuse = (total_2d_blocks >= 4 * (int64_t)device_mps());
-    auto run = [&](auto tx) {
+    auto run = [&](auto tx, auto p16) {
         using TX = decltype(tx);
+        constexpr bool P16 = decltype(p16)::value;
         const TX *xp = static_cast<const TX *>(x);
         if (can_fuse) {
             if (!inv_ready) hc_inv_kernel<TX><<<(unsigned)T, kInvThreads, 0, stream>>>(xp, d, eps, inv);
             dim3 grid_fused((unsigned)((R + BN - 1) / BN), (unsigned)((T + BM - 1) / BM), 1);
             switch (w.G) {
-                case 32: hc_down_wmma_fused_kernel<TX, BITS, 32><<<grid_fused, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, r, d, T, inv, h, w_in); break;
-                case 64: hc_down_wmma_fused_kernel<TX, BITS, 64><<<grid_fused, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, r, d, T, inv, h, w_in); break;
-                default: hc_down_wmma_fused_kernel<TX, BITS, 128><<<grid_fused, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, r, d, T, inv, h, w_in); break;
+                case 32: hc_down_wmma_fused_kernel<TX, BITS, 32, P16><<<grid_fused, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, r, d, T, inv, h, w_in); break;
+                case 64: hc_down_wmma_fused_kernel<TX, BITS, 64, P16><<<grid_fused, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, r, d, T, inv, h, w_in); break;
+                default: hc_down_wmma_fused_kernel<TX, BITS, 128, P16><<<grid_fused, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, r, d, T, inv, h, w_in); break;
             }
             return;
         }
         if (!inv_ready) hc_inv_kernel<TX><<<(unsigned)T, kInvThreads, 0, stream>>>(xp, d, eps, inv);
         switch (w.G) {
-            case 32: hc_down_wmma_kernel<TX, BITS, 32><<<grid, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, d, T, ws); break;
-            case 64: hc_down_wmma_kernel<TX, BITS, 64><<<grid, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, d, T, ws); break;
-            default: hc_down_wmma_kernel<TX, BITS, 128><<<grid, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, d, T, ws); break;
+            case 32: hc_down_wmma_kernel<TX, BITS, 32, P16><<<grid, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, d, T, ws); break;
+            case 64: hc_down_wmma_kernel<TX, BITS, 64, P16><<<grid, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, d, T, ws); break;
+            default: hc_down_wmma_kernel<TX, BITS, 128, P16><<<grid, block, 0, stream>>>(xp, w.q, w.scale, w.minv, R, d, T, ws); break;
         }
         hc_down_epilogue_kernel<<<epi_blocks, 256, 0, stream>>>(ws, inv, T, R, r, h, w_in);
     };
-    if (act == Act::F32) run(float{});
-    else run(uint16_t{});
+    auto go = [&](auto tx) {
+        if (w.layout == WeightLayout::Panel16) run(tx, std::true_type{});
+        else run(tx, std::false_type{});
+    };
+    if (act == Act::F32) go(float{});
+    else go(uint16_t{});
     STRIX_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " R=", R, " d=", d, " G=", w.G);
 }
 
@@ -640,13 +646,13 @@ size_t hc_wmma_workspace_bytes(int64_t T, int64_t H, int64_t R) {
 void hc_mix_down_wmma(const void *x, const Q4DeviceView &w, int64_t T, int64_t H, int64_t d, int64_t r, bool inject,
                       float eps, float *h, float *w_in, float *inv, float *ws, size_t ws_bytes, Act act,
                       hipStream_t stream, bool inv_ready) {
-    mix_down<4>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, T, H, d, r, inject, eps, h, w_in, inv, ws, ws_bytes, act,
+    mix_down<4>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, T, H, d, r, inject, eps, h, w_in, inv, ws, ws_bytes, act,
                 stream, inv_ready);
 }
 void hc_mix_down_wmma(const void *x, const Q8DeviceView &w, int64_t T, int64_t H, int64_t d, int64_t r, bool inject,
                       float eps, float *h, float *w_in, float *inv, float *ws, size_t ws_bytes, Act act,
                       hipStream_t stream, bool inv_ready) {
-    mix_down<8>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, T, H, d, r, inject, eps, h, w_in, inv, ws, ws_bytes, act,
+    mix_down<8>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, T, H, d, r, inject, eps, h, w_in, inv, ws, ws_bytes, act,
                 stream, inv_ready);
 }
 void hc_mix_up_wmma(const float *h, const Q4ChunkMajorView &w, const void *x, const float *norm_w, const float *inv,

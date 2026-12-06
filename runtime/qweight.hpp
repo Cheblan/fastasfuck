@@ -5,18 +5,24 @@
 // the matching kernel - the per-tensor format is read from the .faf file at load, never guessed.
 
 #include "common/check.hpp"
+#include "common/hip_check.hpp"
 #include "kernels/linear_q4.hpp"
 #include "kernels/linear_q5.hpp"
 #include "kernels/linear_q6.hpp"
 #include "kernels/linear_q8.hpp"
 #include "kernels/linear_wmma.hpp"
 #include "kernels/moe_grouped.hpp"
+#include "kernels/panel16.hpp"
 #include "runtime/q4_device.hpp"
 #include "runtime/q5_device.hpp"
 #include "runtime/q6_device.hpp"
 #include "runtime/q8_device.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <vector>
 
 namespace strix {
 
@@ -41,41 +47,118 @@ inline QWeightView slice_rows(const QWeightView &w, int64_t row0, int64_t num_ro
                 "slice_rows: invalid range [", row0, ", +", num_rows, ") for N=", w.N());
     switch (w.bits) {
         case 4: {
+            if (w.q4.layout == WeightLayout::Panel16) {
+                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q4 Panel16 requires 16-row alignment");
+            }
             const int64_t K = w.q4.K, G = w.q4.G;
             const int64_t q_byte_offset = row0 * (K / 2);
             const int64_t sm_offset = row0 * (K / G);
             STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q4.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q4 q slice not 16-byte aligned");
-            return qweight(Q4DeviceView{w.q4.q + q_byte_offset, w.q4.scale + sm_offset, w.q4.minv + sm_offset, num_rows, K, G});
+            return qweight(Q4DeviceView{w.q4.q + q_byte_offset, w.q4.scale + sm_offset, w.q4.minv + sm_offset, num_rows,
+                                        K, G, w.q4.layout});
         }
         case 8: {
+            if (w.q8.layout == WeightLayout::Panel16) {
+                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q8 Panel16 requires 16-row alignment");
+            }
             const int64_t K = w.q8.K, G = w.q8.G;
             const int64_t q_byte_offset = row0 * K;
             const int64_t sm_offset = row0 * (K / G);
             STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q8.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q8 q slice not 16-byte aligned");
-            return qweight(Q8DeviceView{w.q8.q + q_byte_offset, w.q8.scale + sm_offset, w.q8.minv + sm_offset, num_rows, K, G});
+            return qweight(Q8DeviceView{w.q8.q + q_byte_offset, w.q8.scale + sm_offset, w.q8.minv + sm_offset, num_rows,
+                                        K, G, w.q8.layout});
         }
         case 5: {
-            STRIX_CHECK(w.q5.layout == Q5Layout::RowMajor, "slice_rows: Q5 Panel16 slice unsupported");
+            if (w.q5.layout == WeightLayout::Panel16) {
+                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q5 Panel16 requires 16-row alignment");
+            }
             const int64_t K = w.q5.K, G = w.q5.G;
             const int64_t q_byte_offset = row0 * (5 * K / 8);
             const int64_t sm_offset = row0 * (K / G);
             STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q5.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q5 q slice not 16-byte aligned");
-            return qweight(Q5DeviceView{w.q5.q + q_byte_offset, w.q5.scale + sm_offset, w.q5.minv + sm_offset, num_rows, K, G});
+            return qweight(Q5DeviceView{w.q5.q + q_byte_offset, w.q5.scale + sm_offset, w.q5.minv + sm_offset, num_rows,
+                                        K, G, w.q5.layout});
         }
         case 6: {
+            if (w.q6.layout == WeightLayout::Panel16) {
+                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q6 Panel16 requires 16-row alignment");
+            }
             const int64_t K = w.q6.K, G = w.q6.G;
             const int64_t q_byte_offset = row0 * (3 * K / 4);
             const int64_t sm_offset = row0 * (K / G);
             STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q6.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q6 q slice not 16-byte aligned");
-            return qweight(Q6DeviceView{w.q6.q + q_byte_offset, w.q6.scale + sm_offset, w.q6.minv + sm_offset, num_rows, K, G});
+            return qweight(Q6DeviceView{w.q6.q + q_byte_offset, w.q6.scale + sm_offset, w.q6.minv + sm_offset, num_rows,
+                                        K, G, w.q6.layout});
         }
         default:
             STRIX_FAIL("slice_rows: unsupported weight bits ", w.bits);
     }
+}
+
+inline void repack_to_panel16(const std::vector<QWeightView *> &tensors, const char *tag) {
+    size_t max_q_bytes = 0, max_sm_bytes = 0;
+    std::vector<QWeightView *> eligible;
+    eligible.reserve(tensors.size());
+    for (QWeightView *qw : tensors) {
+        if (!qw || qw->bits == 0) continue;
+        const int64_t N = qw->N(), K = qw->K();
+        const int64_t G = qw->bits == 4 ? qw->q4.G : qw->bits == 5 ? qw->q5.G : qw->bits == 6 ? qw->q6.G : qw->q8.G;
+        if (N < 16 || N % 16 != 0 || K < 64 || K % 64 != 0 || K % G != 0) continue;
+        const size_t qb = qw->bits == 4   ? (size_t)N * (K / 2)
+                          : qw->bits == 5 ? (size_t)N * (5 * K / 8)
+                          : qw->bits == 6 ? (size_t)N * (3 * K / 4)
+                                          : (size_t)N * K;
+        const size_t smb = (size_t)N * (K / G) * sizeof(uint16_t);
+        max_q_bytes = std::max(max_q_bytes, qb);
+        max_sm_bytes = std::max(max_sm_bytes, smb);
+        eligible.push_back(qw);
+    }
+    if (eligible.empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    DeviceBuffer<uint8_t> tmp_q(max_q_bytes, "panel16_tmp_q");
+    DeviceBuffer<uint16_t> tmp_s(max_sm_bytes / sizeof(uint16_t), "panel16_tmp_s");
+    DeviceBuffer<uint16_t> tmp_m(max_sm_bytes / sizeof(uint16_t), "panel16_tmp_m");
+    size_t total_bytes = 0;
+    for (QWeightView *qw : eligible) {
+        const int64_t N = qw->N(), K = qw->K();
+        const uint8_t *q = nullptr;
+        const uint16_t *s = nullptr, *m = nullptr;
+        int64_t G = 0;
+        size_t qb = 0;
+        if (qw->bits == 4) {
+            q = qw->q4.q, s = qw->q4.scale, m = qw->q4.minv, G = qw->q4.G, qb = (size_t)N * (K / 2);
+            kernels::repack_q4_to_panel16(q, s, m, tmp_q.get(), tmp_s.get(), tmp_m.get(), N, K, G, nullptr);
+            qw->q4.layout = WeightLayout::Panel16;
+        } else if (qw->bits == 5) {
+            q = qw->q5.q, s = qw->q5.scale, m = qw->q5.minv, G = qw->q5.G, qb = (size_t)N * (5 * K / 8);
+            kernels::repack_q5_to_panel16(q, s, m, tmp_q.get(), tmp_s.get(), tmp_m.get(), N, K, G, nullptr);
+            qw->q5.layout = WeightLayout::Panel16;
+        } else if (qw->bits == 6) {
+            q = qw->q6.q, s = qw->q6.scale, m = qw->q6.minv, G = qw->q6.G, qb = (size_t)N * (3 * K / 4);
+            kernels::repack_q6_to_panel16(q, s, m, tmp_q.get(), tmp_s.get(), tmp_m.get(), N, K, G, nullptr);
+            qw->q6.layout = WeightLayout::Panel16;
+        } else {
+            q = qw->q8.q, s = qw->q8.scale, m = qw->q8.minv, G = qw->q8.G, qb = (size_t)N * K;
+            kernels::repack_q8_to_panel16(q, s, m, tmp_q.get(), tmp_s.get(), tmp_m.get(), N, K, G, nullptr);
+            qw->q8.layout = WeightLayout::Panel16;
+        }
+        const size_t smb = (size_t)N * (K / G) * sizeof(uint16_t);
+        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint8_t *>(q), tmp_q.get(), qb, hipMemcpyDeviceToDevice, nullptr),
+                        "panel16 repack q copy");
+        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint16_t *>(s), tmp_s.get(), smb, hipMemcpyDeviceToDevice, nullptr),
+                        "panel16 repack scale copy");
+        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint16_t *>(m), tmp_m.get(), smb, hipMemcpyDeviceToDevice, nullptr),
+                        "panel16 repack minv copy");
+        total_bytes += qb + 2 * smb;
+    }
+    STRIX_HIP_CHECK(hipStreamSynchronize(nullptr), "panel16 repack sync");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(stderr, "[%s] repacked %zu tensors (%.2f GiB) to Panel16 in %.1f ms\n", tag, eligible.size(),
+                 (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
 }
 
 // The same for a chunk-major weight (hc_mix_up's W_up).

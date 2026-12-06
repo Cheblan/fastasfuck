@@ -222,6 +222,46 @@ Qwen4ExpModel::Qwen4ExpModel(const std::string &weights, const std::string &ngra
                     vision_->dims().out_hidden, " columns, the trunk's embed width is ", D.d,
                     " - the merged rows wouldn't fit the embedding rows they replace");
     }
+
+    // In-place GPU repack into Panel16 (zero .faf format break).
+    // FAF_PANEL16: 1 = all eligible MoE + dense, 2 = MoE experts only, 0 = RowMajor (default for qwen4exp).
+    const char *p16_env = std::getenv("FAF_PANEL16");
+    const int p16_mode = (p16_env && *p16_env) ? std::atoi(p16_env) : 0;
+    if (p16_mode > 0) {
+        std::vector<QWeightView *> p16_list;
+        auto add_moe = [&](QWeightView &qw) {
+            if (qw.bits != 0 && (qw.N() / Estack) % 16 == 0) p16_list.push_back(&qw);
+        };
+        auto add_dense = [&](QWeightView &qw) {
+            if (p16_mode == 1 && qw.bits != 0) p16_list.push_back(&qw);
+        };
+        for (Layer &l : layers_) {
+            add_moe(l.gate_up);
+            add_moe(l.down);
+            add_dense(l.qkv);
+            add_dense(l.o_proj);
+            add_dense(l.in_proj);
+            add_dense(l.out_proj);
+            add_dense(l.shared_gate_up);
+            add_dense(l.shared_down);
+            add_dense(l.hc_attn.down);
+            add_dense(l.hc_mlp.down);
+        }
+        if (has_mtp_) {
+            add_dense(mtp_.fc_embedding);
+            add_dense(mtp_.fc_hidden);
+            add_dense(mtp_.hc_mixer.down);
+            add_moe(mtp_.layer.gate_up);
+            add_moe(mtp_.layer.down);
+            // Skip mtp_.layer.qkv: sliced at runtime via slice_rows with mtp_qkv_stride
+            add_dense(mtp_.layer.o_proj);
+            add_dense(mtp_.layer.shared_gate_up);
+            add_dense(mtp_.layer.shared_down);
+            add_dense(mtp_.layer.hc_attn.down);
+            add_dense(mtp_.layer.hc_mlp.down);
+        }
+        repack_to_panel16(p16_list, "qwen4exp");
+    }
 }
 
 const VisionTower &Qwen4ExpModel::vision() const {
