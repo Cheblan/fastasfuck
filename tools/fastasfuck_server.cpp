@@ -228,7 +228,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     // adapter that isn't an lm_head LoRA fails here, its d / vocab against the model right after the load.
     const std::string lm_head_lora_path = settings.text("lm-head-lora");  // empty: off
     const double lm_head_lora_strength = settings.number("lm-head-lora-scale");
-    const std::optional<LmHeadLora> lm_head_lora =
+    std::optional<LmHeadLora> lm_head_lora =  // the host copy: released once it is on the device
         lm_head_lora_path.empty() ? std::nullopt
                                   : std::optional<LmHeadLora>(load_lm_head_lora(lm_head_lora_path, lm_head_lora_strength));
 
@@ -548,6 +548,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                  "startup: LM-head LoRA: %lld of the adapter's values aren't BF16 values and were rounded to nearest "
                  "(largest change %g) - the delta is kept in BF16",
                  (long long)lm_head_lora->rounded, (double)lm_head_lora->max_rounding);
+        lm_head_lora.reset();  // both tensors are on the device now: the host copy (14.5 MB for rank 29) goes
     }
     const std::string calib_vocab_key =
         vocab_filter::cache_key(filter_spec, compact_ids) +

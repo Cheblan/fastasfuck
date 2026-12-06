@@ -1,8 +1,10 @@
 #pragma once
 
 // Device-side LM-head LoRA arithmetic (kernels/logits_lora.hpp has the formula), shared by kernels/logits_lora.hip
-// (whole rows) and kernels/draft2s.hip (the two-stage head's gathered candidates), so a candidate's logit gets the
-// very value its full row would.
+// (whole rows) and kernels/draft2s.hip (the two-stage head's gathered candidates), so the delta a candidate gets is
+// the one its full row would: the same fma chain over the same B row and z. The logit it is added to is each
+// path's own - the gather's Q8 dot and linear_q8's sum in different FP32 orders (docs/CONFIGURATION.md 5.3) - so
+// the two results agree to that rounding, not bit for bit.
 
 #include "kernels/math_utils.hpp"
 

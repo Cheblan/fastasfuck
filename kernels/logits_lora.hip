@@ -50,8 +50,8 @@ void logits_lora(float *logits, int64_t rows, int64_t ld, int64_t n, const Logit
         const int64_t nr = std::min(rows_per_launch, rows - r0);
         lora_kernel<<<(unsigned)blocks, kThreads, (size_t)(nr * l.rank) * sizeof(float), stream>>>(
             logits + r0 * ld, ld, n, l.b, l.z + r0 * l.rank, (int)nr, (int)l.rank, l.scale);
+        STRIX_HIP_CHECK_LAUNCH("logits_lora rows=", r0, "..", r0 + nr, " of ", rows, " n=", n, " rank=", l.rank);
     }
-    STRIX_HIP_CHECK_LAUNCH("logits_lora rows=", rows, " n=", n, " rank=", l.rank);
 }
 
 }  // namespace strix::kernels

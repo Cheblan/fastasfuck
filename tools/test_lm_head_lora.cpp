@@ -62,7 +62,9 @@ std::vector<uint16_t> bf16_of(const std::vector<float> &v) {
     return b;
 }
 
-void write_safetensors(const std::string &path, const std::vector<Tensor> &tensors) {
+// odd_header: one more space after the usual padding to 8, so the data starts at an odd file offset (the format
+// doesn't align it; writers only usually do).
+void write_safetensors(const std::string &path, const std::vector<Tensor> &tensors, bool odd_header = false) {
     std::string header = "{";
     size_t off = 0;
     for (size_t i = 0; i < tensors.size(); ++i) {
@@ -74,6 +76,7 @@ void write_safetensors(const std::string &path, const std::vector<Tensor> &tenso
     }
     header += "}";
     while (header.size() % 8) header += ' ';
+    if (odd_header) header += ' ';
     std::ofstream f(path, std::ios::binary);
     STRIX_CHECK(f.good(), "can't write ", path);
     const uint64_t n = header.size();
@@ -127,11 +130,11 @@ std::vector<float> synth_b() {
 }
 
 std::string make_adapter(const TempDir &tmp, const std::string &name, const std::string &cfg,
-                         const std::vector<Tensor> &tensors) {
+                         const std::vector<Tensor> &tensors, bool odd_header = false) {
     const std::string dir = tmp.path + "/" + name;
     fs::create_directories(dir);
     if (!cfg.empty()) write_text(dir + "/adapter_config.json", cfg);
-    if (!tensors.empty()) write_safetensors(dir + "/adapter_model.safetensors", tensors);
+    if (!tensors.empty()) write_safetensors(dir + "/adapter_model.safetensors", tensors, odd_header);
     return dir;
 }
 
@@ -205,6 +208,32 @@ void test_load() {
     STRIX_CHECK(l32.a_bf16 == l.a_bf16 && l32.b_bf16 == l.b_bf16 && l32.rounded == 0, "the FP32 file loaded other values");
     STRIX_CHECK(l16.a_bf16 == l.a_bf16 && l16.b_bf16 == l.b_bf16 && l16.rounded == 0, "the FP16 file loaded other values");
     STRIX_CHECK(l32.fingerprint == l.fingerprint && l16.fingerprint == l.fingerprint, "the dtypes' fingerprints differ");
+
+    // A header of odd length puts every tensor at an odd file offset: the 16- and 32-bit values are then unaligned
+    // in the mapping and must still load to the same bits (under UBSan: without a misaligned load).
+    const std::vector<std::vector<Tensor>> files = {synth_tensors(),
+                                                    {{kNameA, "F16", {kR, kD}, bytes_of(a16)}, {kNameB, "F16", {kV, kR}, bytes_of(b16)}},
+                                                    {{kNameA, "F32", {kR, kD}, bytes_of(synth_a())},
+                                                     {kNameB, "F32", {kV, kR}, bytes_of(synth_b())}}};
+    for (size_t i = 0; i < files.size(); ++i) {
+        const std::string odd = make_adapter(tmp, "odd" + std::to_string(i), config_json(kR, 6), files[i], true);
+        std::ifstream f(odd + "/adapter_model.safetensors", std::ios::binary);
+        uint64_t header_len = 0;
+        f.read(reinterpret_cast<char *>(&header_len), 8);
+        STRIX_CHECK(f.good() && header_len % 2 == 1, "the odd-header file has header length ", header_len);
+        const LmHeadLora lo = load_lm_head_lora(odd);
+        STRIX_CHECK(lo.a_bf16 == l.a_bf16 && lo.b_bf16 == l.b_bf16 && lo.rounded == 0 && lo.fingerprint == l.fingerprint,
+                    "the ", files[i][0].dtype, " file with an odd header loaded other values");
+    }
+
+    // A bare file name (no directory part) names the adapter in the working directory.
+    const fs::path cwd = fs::current_path();
+    fs::current_path(dir);
+    const LmHeadLora bare_cfg = load_lm_head_lora("adapter_config.json");
+    const LmHeadLora bare_st = load_lm_head_lora("adapter_model.safetensors");
+    fs::current_path(cwd);
+    STRIX_CHECK(bare_cfg.fingerprint == l.fingerprint && bare_st.fingerprint == l.fingerprint,
+                "a bare adapter_config.json / adapter_model.safetensors loaded another adapter");
     std::vector<float> a_inexact = synth_a();
     a_inexact[5] = 1.0f + 1.0f / 1024.0f;  // 11 significant bits: BF16 keeps 8
     const LmHeadLora lr = load_lm_head_lora(make_adapter(tmp, "f32r", config_json(kR, 6),
@@ -222,11 +251,16 @@ void test_refusals() {
         const std::string dir = make_adapter(tmp, name, cfg, t);
         return [dir] { load_lm_head_lora(dir); };
     };
-    expect_error("missing directory", [&] { load_lm_head_lora(tmp.path + "/nowhere"); }, {"no such directory"});
+    expect_error("missing directory", [&] { load_lm_head_lora(tmp.path + "/nowhere"); }, {"no such file or directory"});
     write_text(tmp.path + "/adapter.gguf", "GGUF");
     expect_error("a .gguf file", [&] { load_lm_head_lora(tmp.path + "/adapter.gguf"); }, {"gguf", "peft/"});
     expect_error("no config", load("nocfg", "", ok), {"adapter_config.json", "missing"});
     expect_error("no safetensors", load("nost", config_json(kR, 6), {}), {"adapter_model.safetensors", "missing"});
+    // A config that isn't JSON: the parser's position, under the file's name.
+    expect_error("malformed JSON", load("badjson", "{\"peft_type\": \"LORA\", \"r\": }", ok),
+                 {"badjson/adapter_config.json", "isn't valid JSON", "JSON parse error"});
+    expect_error("truncated JSON", load("cutjson", config_json(kR, 6).substr(0, 40), ok),
+                 {"cutjson/adapter_config.json", "isn't valid JSON"});
     expect_error("peft_type", load("loha", config_json(kR, 6, {{"peft_type", "\"LOHA\""}}), ok), {"peft_type", "LORA"});
     expect_error("another target", load("qproj", config_json(kR, 6, {{"target_modules", "[\"q_proj\"]"}}), ok),
                  {"target_modules", "lm_head"});

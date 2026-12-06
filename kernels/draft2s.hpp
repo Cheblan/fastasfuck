@@ -10,8 +10,11 @@
 // With an LM-head LoRA (kernels/logits_lora.hpp; `lora`, the verify head only) the delta goes in twice, so the
 // head keeps doing what it does without one: onto stage 2's preview scores, so the candidates are picked by the
 // corrected scores (a token the delta lifts over the cutoff is gathered, one it sinks makes room), and onto stage
-// 3's exact dots, so a candidate's logit is the full row's (the same arithmetic: kernels/logits_lora_math.hpp).
-// Null (every caller without an adapter): no launch more, and the gather adds nothing - results bit-identical.
+// 3's exact dots, with the delta the full row gets (the same arithmetic: kernels/logits_lora_math.hpp). The dot it
+// is added to stays this head's own, which differs from linear_q8's in FP32 summation order, with or without an
+// adapter - so a candidate's logit matches the full row's to that rounding, not bit for bit.
+// Null (every caller without an adapter): no launch more, and the gather skips the addition - the operations are
+// the ones the head ran before the parameter existed.
 
 #include "kernels/embedding.hpp"
 #include "kernels/logits_lora.hpp"

@@ -50,20 +50,26 @@ float f16_bits_to_f32(uint16_t h) {
 }
 
 // A tensor's values as BF16 bits. BF16: the file's bits. FP16 / FP32: rounded to nearest even, counting the values
-// BF16 doesn't hold. Every value must be finite.
+// BF16 doesn't hold. Every value must be finite. The file's bytes are read with memcpy: a tensor starts at
+// 8 + header length + its offset, which nothing aligns to the element size.
 std::vector<uint16_t> to_bf16(const SafetensorsFile &sf, const TensorInfo &t, LmHeadLora &out) {
     const int64_t n = t.numel();
     std::vector<uint16_t> bits((size_t)n);
-    const void *raw = sf.data(t);
+    const uint8_t *raw = static_cast<const uint8_t *>(sf.data(t));
     for (int64_t i = 0; i < n; ++i) {
         float v;
+        uint16_t h;
         switch (t.dtype) {
         case Dtype::BF16:
-            bits[(size_t)i] = static_cast<const uint16_t *>(raw)[i];
-            v = bf16_bits_to_f32(bits[(size_t)i]);
+            std::memcpy(&h, raw + (size_t)i * 2, 2);
+            bits[(size_t)i] = h;
+            v = bf16_bits_to_f32(h);
             break;
-        case Dtype::F16: v = f16_bits_to_f32(static_cast<const uint16_t *>(raw)[i]); break;
-        case Dtype::F32: std::memcpy(&v, static_cast<const uint8_t *>(raw) + (size_t)i * 4, 4); break;
+        case Dtype::F16:
+            std::memcpy(&h, raw + (size_t)i * 2, 2);
+            v = f16_bits_to_f32(h);
+            break;
+        case Dtype::F32: std::memcpy(&v, raw + (size_t)i * 4, 4); break;
         default:
             STRIX_FAIL("LM-head LoRA '", sf.path(), "': tensor '", t.name, "' is ", dtype_name(t.dtype),
                        ", expected BF16, F16 or F32");
@@ -98,9 +104,10 @@ LmHeadLora load_lm_head_lora(const std::string &path, double strength) {
                     "' is a file that isn't adapter_config.json or adapter_model.safetensors - expected a PEFT "
                     "adapter directory holding both (a .gguf adapter is llama.cpp's format: use the same adapter's "
                     "peft/ directory)");
-        dir = dir.parent_path();
+        // A bare file name has no directory part: the working directory.
+        dir = dir.has_parent_path() ? dir.parent_path() : fs::path(".");
     }
-    STRIX_CHECK(fs::is_directory(dir, ec), "LM-head LoRA '", path, "': no such directory - expected a PEFT adapter "
+    STRIX_CHECK(fs::is_directory(dir, ec), "LM-head LoRA '", path, "': no such file or directory - expected a PEFT adapter "
                 "directory holding adapter_config.json and adapter_model.safetensors");
     const std::string cfg_path = (dir / "adapter_config.json").string();
     const std::string st_path = (dir / "adapter_model.safetensors").string();
@@ -113,7 +120,13 @@ LmHeadLora load_lm_head_lora(const std::string &path, double strength) {
     STRIX_CHECK(cf.good(), "LM-head LoRA: can't open ", cfg_path);
     std::ostringstream cs;
     cs << cf.rdbuf();
-    const json::Value cfg = json::Value::parse(cs.str());
+    const json::Value cfg = [&] {
+        try {
+            return json::Value::parse(cs.str());
+        } catch (const Error &e) {  // the parser knows the byte, not the file
+            STRIX_FAIL("LM-head LoRA: ", cfg_path, " isn't valid JSON: ", e.what());
+        }
+    }();
     STRIX_CHECK(cfg.is_object(), "LM-head LoRA: ", cfg_path, " isn't a JSON object");
     const auto field = [&](const char *k) -> const json::Value * {  // null for an absent key or a JSON null
         const json::Value *v = cfg.find(k);
