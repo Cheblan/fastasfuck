@@ -33,6 +33,7 @@ struct StoredResponse {
     std::optional<json::Value> tools;
     uint64_t config_hash = 0;
     int64_t created_at = 0;
+    std::string response_json;
 };
 
 class ResponseStore {
@@ -41,6 +42,7 @@ public:
 
     void put(StoredResponse resp);
     std::optional<StoredResponse> get(const std::string &id);
+    bool erase(const std::string &id);
     void clear();
     size_t size() const;
     size_t bytes() const;

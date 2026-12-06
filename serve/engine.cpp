@@ -1389,7 +1389,7 @@ void Engine::run(Job &job, Slot &sl) {
         // Logits rows as the sampler takes them: for greedy / top_k 1..20 (the served defaults) each row's top 20
         // candidates, reduced where the logits are (kernels/logits_topk on the real model) - ~160 bytes a row to the
         // host instead of ~1 MB and a full-row scan; same tokens either way.
-        const bool cands = Sampler(req.sampling, tok_.size()).takes_candidates();
+        const bool cands = Sampler(req.sampling, tok_.size()).takes_candidates() && !req.logprobs;
         const int64_t n_valid = tok_.size();
         LogitRows logits;
         // Structured output (response_format / tool_choice): every logits row from the prompt's last one on is masked
@@ -1556,11 +1556,16 @@ void Engine::run(Job &job, Slot &sl) {
         const auto guard = [&](LogitRows &rows, int64_t r) {
             if (options_.think_end_guard && (parser.in_reasoning() || parser.in_call()) && ban_tokens(rows, r, end_ids))
                 ++res.think_end_blocked;
+            if (!req.parallel_tool_calls && (parser.tool_calls() + parser.malformed_calls()) >= 1 && !parser.in_call())
+                ban_tokens(rows, r, {call_begin_});
         };
         // A sampled token just fed to the parser: the nudge watch follows the reasoning ones.
         // think_tail: the reasoning text's last bytes, for the budget's sentence-end wait (ends_sentence).
         std::string think_tail;
+        std::vector<TokenLogprob> pending_lps;
+        bool tool_prefix_fed = req.force_tool_prefix.empty();
         const auto watch_tok = [&](int32_t t) {
+            sampler.observe(t);
             if (!parser.in_reasoning()) return;
             const std::string piece = tok_.decode({t});
             if (options_.think_nudge) watch.observe(t, piece);
@@ -1579,6 +1584,43 @@ void Engine::run(Job &job, Slot &sl) {
                    ends_sentence(think_tail);
         };
         std::vector<OutputEvent> events;
+        const auto feed_with_logprob = [&](int32_t tok_id, const LogitRows &lr, int64_t row_idx) -> bool {
+            std::optional<TokenLogprob> lp;
+            if (req.logprobs) lp = sampler.compute_logprob(lr, row_idx, tok_id, req.top_logprobs);
+            const bool was_content = !parser.in_reasoning() && !parser.in_call();
+            const size_t ev0 = events.size();
+            const bool st = parser.feed(tok_id, events);
+            watch_tok(tok_id);
+            if (lp.has_value()) {
+                OutputEvent *content_ev = nullptr;
+                for (size_t ei = ev0; ei < events.size(); ++ei) {
+                    if (events[ei].kind == OutputEvent::Kind::Content) {
+                        content_ev = &events[ei];
+                        break;
+                    }
+                }
+                const bool now_content = !parser.in_reasoning() && !parser.in_call();
+                if (st) {
+                    if (content_ev && !pending_lps.empty()) {
+                        content_ev->logprobs.insert(content_ev->logprobs.end(),
+                                                    std::make_move_iterator(pending_lps.begin()),
+                                                    std::make_move_iterator(pending_lps.end()));
+                    }
+                    pending_lps.clear();
+                } else if (content_ev) {
+                    if (!pending_lps.empty()) {
+                        content_ev->logprobs.insert(content_ev->logprobs.end(),
+                                                    std::make_move_iterator(pending_lps.begin()),
+                                                    std::make_move_iterator(pending_lps.end()));
+                        pending_lps.clear();
+                    }
+                    if (was_content && now_content) content_ev->logprobs.push_back(std::move(*lp));
+                } else if (was_content && now_content) {
+                    pending_lps.push_back(std::move(*lp));
+                }
+            }
+            return st;
+        };
         std::string reason;
         std::vector<CaptureStep> steps;  // what each decode step did, for --capture-dir
         auto step = [&](int64_t drafted, int64_t accepted, int64_t emitted) {
@@ -1715,6 +1757,52 @@ void Engine::run(Job &job, Slot &sl) {
                     }
                 }
             }
+            if (!tool_prefix_fed && !parser.in_reasoning()) {
+                if (parser.in_call()) {
+                    tool_prefix_fed = true;
+                } else {
+                    std::vector<int32_t> prefix;
+                    if (!parser.after_newline()) {
+                        std::vector<int32_t> nl = tok_.encode("\n");
+                        prefix.insert(prefix.end(), nl.begin(), nl.end());
+                    }
+                    prefix.insert(prefix.end(), req.force_tool_prefix.begin(), req.force_tool_prefix.end());
+                    const int64_t n_pref = (int64_t)prefix.size();
+                    if (res.completion_tokens + n_pref >= req.max_tokens) {
+                        reason = "length";
+                        break;
+                    }
+                    std::vector<int32_t> fed;
+                    if (carry >= 0) {
+                        fed.push_back(carry);
+                        carry = -1;
+                    }
+                    fed.insert(fed.end(), prefix.begin(), prefix.end());
+                    bool stopped_in_prefix = false;
+                    for (int32_t t : prefix) {
+                        if (so) so->feed(t);
+                        const bool st = parser.feed(t, events);
+                        watch_tok(t);
+                        if (st) {
+                            stopped_in_prefix = true;
+                            break;
+                        }
+                    }
+                    if (!events.empty()) sink.on_events(events), events.clear();
+                    tool_prefix_fed = true;
+                    if (stopped_in_prefix) {
+                        reason = "stop";
+                        break;
+                    }
+                    res.completion_tokens += n_pref;
+                    res.fed_tokens += n_pref;
+                    ++res.decode_forwards;
+                    logits = sl.be->forward_rows(fed, 1, cands, n_valid, masks_for({}));
+                    sl.seq.insert(sl.seq.end(), fed.begin(), fed.end());
+                    step(kThinkingStopStep, 0, (int64_t)fed.size());
+                    continue;
+                }
+            }
             int32_t id;
             if (carry >= 0) {  // sampled, counted and fed at the rejected position: straight to drafting
                 id = carry;
@@ -1735,8 +1823,7 @@ void Engine::run(Job &job, Slot &sl) {
                     continue;
                 }
                 if (so) so->feed(id);
-                const bool stopped = parser.feed(id, events);
-                watch_tok(id);
+                const bool stopped = feed_with_logprob(id, logits, 0);
                 if (!events.empty()) sink.on_events(events), events.clear();
                 if (stopped) {
                     reason = "stop";
@@ -1763,7 +1850,7 @@ void Engine::run(Job &job, Slot &sl) {
                 sl.decode_tokens += step_gen;
                 generated_counted = res.completion_tokens;
             }
-            if (sl.be->has_mtp() && !stop_due()) {
+            if (sl.be->has_mtp() && !stop_due() && (tool_prefix_fed || parser.in_reasoning())) {
                 const int64_t room = req.max_tokens - res.completion_tokens;  // >= 1 here
                 // Several slots decoding: at most as many drafts as let every slot's verify run fit one batched
                 // forward (max_verify_rows / decoding slots - 1: 2 slots 7, 3 slots 4, 4 slots 3). Past the budget the
@@ -2020,13 +2107,17 @@ void Engine::run(Job &job, Slot &sl) {
                         if (v != ids[(size_t)j + 1]) break;
                         ++res.mtp_accepted_tokens, ++res.completion_tokens;
                         if (so) so->feed(v);
-                        const bool st = parser.feed(v, events);
-                        watch_tok(v);
+                        const bool st = feed_with_logprob(v, ml, j);
                         if (!events.empty()) sink.on_events(events), events.clear();
                         if (st || res.completion_tokens >= req.max_tokens) {
                             reason = st ? "stop" : "length";
                             ended = true;
                             ++j;
+                            break;
+                        }
+                        if (j + 1 < k && !tool_prefix_fed && !parser.in_reasoning()) {
+                            ++j;
+                            cut = true;
                             break;
                         }
                         // The budget's stop due after this draft, with drafts after it still unchecked: keep id and the
@@ -2116,8 +2207,7 @@ void Engine::run(Job &job, Slot &sl) {
                         continue;
                     }
                     if (so) so->feed(v);
-                    const bool st = parser.feed(v, events);
-                    watch_tok(v);
+                    const bool st = feed_with_logprob(v, ml, j);
                     if (!events.empty()) sink.on_events(events), events.clear();
                     step(k, j, j + 1);  // v is emitted by the next step
                     if (st || res.completion_tokens >= req.max_tokens) {
@@ -2156,6 +2246,16 @@ void Engine::run(Job &job, Slot &sl) {
         const double t_dec_end = now_s();
         decoding.end(t_dec_end);
         parser.finish(events);
+        if (req.logprobs && !pending_lps.empty()) {
+            for (auto it = events.rbegin(); it != events.rend(); ++it) {
+                if (it->kind == OutputEvent::Kind::Content) {
+                    it->logprobs.insert(it->logprobs.end(), std::make_move_iterator(pending_lps.begin()),
+                                        std::make_move_iterator(pending_lps.end()));
+                    break;
+                }
+            }
+            pending_lps.clear();
+        }
         if (!events.empty()) sink.on_events(events);
         res.reasoning_tokens = parser.reasoning_tokens();
         res.dropped_partial_call = parser.dropped_partial_call();

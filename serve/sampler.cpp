@@ -14,7 +14,35 @@ Sampler::Sampler(const SamplingParams &p, int64_t n_valid) : p_(p), n_valid_(n_v
                 "Sampler: temperature ", p.temperature, ", expected 0..100");
     STRIX_CHECK(p.top_k >= 0, "Sampler: top_k ", p.top_k, ", expected >= 0 (0 = off)");
     STRIX_CHECK(std::isfinite(p.top_p) && p.top_p > 0 && p.top_p <= 1, "Sampler: top_p ", p.top_p, ", expected (0, 1]");
+    STRIX_CHECK(std::isfinite(p.presence_penalty) && p.presence_penalty >= -2.0 && p.presence_penalty <= 2.0,
+                "Sampler: presence_penalty ", p.presence_penalty, ", expected [-2, 2]");
+    STRIX_CHECK(std::isfinite(p.frequency_penalty) && p.frequency_penalty >= -2.0 && p.frequency_penalty <= 2.0,
+                "Sampler: frequency_penalty ", p.frequency_penalty, ", expected [-2, 2]");
+    STRIX_CHECK(std::isfinite(p.repetition_penalty) && p.repetition_penalty > 0.0 && p.repetition_penalty <= 2.0,
+                "Sampler: repetition_penalty ", p.repetition_penalty, ", expected (0, 2]");
+    STRIX_CHECK(std::isfinite(p.min_p) && p.min_p >= 0.0 && p.min_p <= 1.0,
+                "Sampler: min_p ", p.min_p, ", expected [0, 1]");
     STRIX_CHECK(n_valid >= 1, "Sampler: n_valid ", n_valid, ", expected >= 1");
+}
+
+void Sampler::observe(int32_t token_id) {
+    if (p_.has_penalties() && token_id >= 0 && token_id < n_valid_) ++gen_counts_[token_id];
+}
+
+void Sampler::reset_history() { gen_counts_.clear(); }
+
+float Sampler::penalize(int32_t id, float logit) const {
+    if (!std::isfinite(logit)) return logit;
+    const auto it = gen_counts_.find(id);
+    if (it == gen_counts_.end() || it->second <= 0) return logit;
+    double v = (double)logit;
+    if (p_.repetition_penalty != 1.0)
+        v = (v > 0.0) ? (v / p_.repetition_penalty) : (v * p_.repetition_penalty);
+    if (p_.presence_penalty != 0.0) v -= p_.presence_penalty;
+    if (p_.frequency_penalty != 0.0) v -= p_.frequency_penalty * (double)it->second;
+    if (!std::isfinite(v) || v > 1e30) return 1e30f;
+    if (v < -1e30) return -1e30f;
+    return (float)v;
 }
 
 int32_t Sampler::sample(const std::vector<float> &logits, float *out_margin) {
@@ -130,6 +158,14 @@ int32_t Sampler::sample(const float *logits, size_t size, float *out_margin) {
     STRIX_CHECK(logits != nullptr, "Sampler::sample: null logits");
     STRIX_CHECK((int64_t)size >= n_valid_, "Sampler::sample: ", size, " logits, expected >= ", n_valid_);
     const int64_t n = n_valid_;
+    if (p_.has_penalties() && !gen_counts_.empty()) {
+        pen_buf_.assign(logits, logits + n);
+        for (const auto &[tid, cnt] : gen_counts_) {
+            (void)cnt;
+            if (tid >= 0 && tid < n) pen_buf_[(size_t)tid] = penalize(tid, pen_buf_[(size_t)tid]);
+        }
+        logits = pen_buf_.data();
+    }
     if (p_.temperature == 0) {
         const Top2 t = top2(logits, n);
         STRIX_CHECK(!t.nan, "Sampler::sample: NaN logit(s) in the row of ", n);
@@ -220,7 +256,7 @@ bool ban_tokens(LogitRows &l, int64_t r, const std::vector<int32_t> &ids) {
 }
 
 bool Sampler::takes_candidates() const {
-    if (n_valid_ < kCandidates) return false;
+    if (n_valid_ < kCandidates || p_.has_penalties()) return false;
     return p_.temperature == 0 || (p_.top_k >= 1 && p_.top_k <= kCandidates);
 }
 
@@ -258,6 +294,32 @@ int32_t Sampler::sample_candidates(const float *v, const int32_t *id, int64_t m,
         padding |= pad;
     }
     STRIX_CHECK(id[0] != INT32_MAX, "Sampler::sample_candidates: the row has no candidate at all (every id masked)");
+    if (p_.has_penalties() && !gen_counts_.empty()) {
+        const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        };
+        cand_.clear();
+        cand_.reserve((size_t)m);
+        for (int64_t i = 0; i < m; ++i) {
+            if (id[i] == INT32_MAX && v[i] == -std::numeric_limits<float>::infinity()) break;
+            cand_.emplace_back(penalize(id[i], v[i]), id[i]);
+        }
+        std::sort(cand_.begin(), cand_.end(), better);
+        if (p_.temperature == 0) {
+            if (out_margin) {
+                const float second = cand_.size() > 1 ? cand_[1].first : -std::numeric_limits<float>::infinity();
+                *out_margin = (n > 1) ? (cand_[0].first - second) : std::numeric_limits<float>::infinity();
+            }
+            return cand_[0].second;
+        }
+        const int64_t k = std::min<int64_t>(p_.top_k, std::min<int64_t>(n, (int64_t)cand_.size()));
+        if (out_margin) {
+            const float second = cand_.size() > 1 ? cand_[1].first : -std::numeric_limits<float>::infinity();
+            *out_margin = (n > 1) ? (cand_[0].first - second) : std::numeric_limits<float>::infinity();
+        }
+        cand_.resize((size_t)k);
+        return draw_from_candidates(k);
+    }
     if (p_.temperature == 0) {
         if (out_margin) *out_margin = (n > 1) ? (v[0] - v[1]) : std::numeric_limits<float>::infinity();
         return id[0];
@@ -283,11 +345,24 @@ int32_t Sampler::draw_from_candidates(int64_t k) {
         prob[(size_t)i] = std::exp(cand_[(size_t)i].first / p_.temperature - top);
         sum += prob[(size_t)i];
     }
+    // Min-p: keep prefix whose probability relative to the top token (prob[0] == 1.0) is >= min_p.
+    int64_t k_eff = k;
+    if (p_.min_p > 0.0) {
+        int64_t m_keep = 1;
+        double m_sum = prob[0];
+        for (int64_t i = 1; i < k; ++i) {
+            if (prob[(size_t)i] < p_.min_p) break;
+            m_sum += prob[(size_t)i];
+            m_keep = i + 1;
+        }
+        k_eff = m_keep;
+        sum = m_sum;
+    }
     // Top-p: the smallest prefix whose probability reaches top_p (at least one token).
-    int64_t keep = k;
+    int64_t keep = k_eff;
     if (p_.top_p < 1) {
         double acc = 0;
-        for (int64_t i = 0; i < k; ++i) {
+        for (int64_t i = 0; i < k_eff; ++i) {
             acc += prob[(size_t)i] / sum;
             if (acc >= p_.top_p) {
                 keep = i + 1;
@@ -308,7 +383,8 @@ int32_t Sampler::draw_from_candidates(int64_t k) {
 
 // A candidate row's top-k/top-p truncated distribution at `temp`: filters padding/out-of-vocab entries and sorts
 // finite candidates descending (matching Sampler::sample) so guard(ban_tokens)/unsorted/padded rows stay exact.
-Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp) const {
+Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp,
+                                                 bool apply_pen) const {
     STRIX_CHECK(temp > 0, "Sampler::trunc_dist_from_cands: temperature ", temp, ", expected > 0");
     const int64_t n = n_valid_;
     STRIX_CHECK(p_.top_k >= 1 && p_.top_k <= kCandidates, "Sampler::trunc_dist_from_cands: top_k ", p_.top_k,
@@ -317,6 +393,7 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
     STRIX_CHECK(m >= std::min<int64_t>(n, k), "Sampler::trunc_dist_from_cands: ", m, " candidates, expected >= ",
                 std::min<int64_t>(n, k));
 
+    const bool do_pen = apply_pen && p_.has_penalties() && !gen_counts_.empty();
     std::vector<std::pair<float, int32_t>> valid;
     valid.reserve((size_t)m);
     for (int64_t i = 0; i < m; ++i) {
@@ -326,7 +403,7 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
         if (v[i] == -std::numeric_limits<float>::infinity()) continue;
         STRIX_CHECK(std::isfinite(v[i]), "Sampler::trunc_dist_from_cands: non-finite logit ", v[i], " for token ",
                     id[i]);
-        valid.emplace_back(v[i], id[i]);
+        valid.emplace_back(do_pen ? penalize(id[i], v[i]) : v[i], id[i]);
     }
     STRIX_CHECK(!valid.empty(), "Sampler::trunc_dist_from_cands: no valid candidates");
 
@@ -345,10 +422,22 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
         sum += prob[(size_t)i];
     }
     STRIX_CHECK(sum > 0, "Sampler::trunc_dist_from_cands: every candidate underflowed at temperature ", temp);
-    int64_t keep = keep_in;
+    int64_t k_eff = keep_in;
+    if (p_.min_p > 0.0) {
+        int64_t m_keep = 1;
+        double m_sum = prob[0];
+        for (int64_t i = 1; i < keep_in; ++i) {
+            if (prob[(size_t)i] < p_.min_p) break;
+            m_sum += prob[(size_t)i];
+            m_keep = i + 1;
+        }
+        k_eff = m_keep;
+        sum = m_sum;
+    }
+    int64_t keep = k_eff;
     if (p_.top_p < 1) {
         double acc = 0;
-        for (int64_t i = 0; i < keep_in; ++i) {
+        for (int64_t i = 0; i < k_eff; ++i) {
             acc += prob[(size_t)i] / sum;
             if (acc >= p_.top_p) {
                 keep = i + 1;
@@ -377,7 +466,7 @@ int32_t Sampler::sample_draft_cands(const float *v, const int32_t *id, int64_t m
     STRIX_CHECK(m >= std::min<int64_t>(n, kCandidates), "Sampler::sample_draft_cands: ", m, " candidates, expected >= ",
                 std::min<int64_t>(n, kCandidates));
     STRIX_CHECK(!nan, "Sampler::sample_draft_cands: NaN logit(s) in the row of ", n);
-    TruncDist d = trunc_dist_from_cands(v, id, m, temp);
+    TruncDist d = trunc_dist_from_cands(v, id, m, temp, /*apply_pen=*/false);
     *q = std::move(d);
     const double u = std::uniform_real_distribution<double>(0, 1)(rng_);
     double acc = 0;
@@ -453,7 +542,7 @@ float Sampler::draft_entropy_confidence(const float *v, const int32_t *id, int64
     STRIX_CHECK(takes_candidates() && p_.temperature > 0.0,
                 "Sampler::draft_entropy_confidence: requires top_k 1..20 and temperature > 0");
     if (p_.top_k <= 1 || n_valid_ <= 1) return 1.0f;
-    const TruncDist q = trunc_dist_from_cands(v, id, m, p_.temperature);
+    const TruncDist q = trunc_dist_from_cands(v, id, m, p_.temperature, /*apply_pen=*/false);
     double H = 0.0;
     for (double pr : q.p) {
         if (pr > 0.0) H -= pr * std::log(pr);
@@ -464,7 +553,7 @@ float Sampler::draft_entropy_confidence(const float *v, const int32_t *id, int64
 double Sampler::overlap_with_draft_at_temp(const TruncDist &p, const float *draft_v, const int32_t *draft_id,
                                            int64_t draft_m, double draft_temp) const {
     if (draft_temp <= 0.0 || p.id.empty() || !draft_v || !draft_id) return 0.0;
-    const TruncDist q = trunc_dist_from_cands(draft_v, draft_id, draft_m, draft_temp);
+    const TruncDist q = trunc_dist_from_cands(draft_v, draft_id, draft_m, draft_temp, /*apply_pen=*/false);
     double ov = 0.0;
     for (size_t i = 0; i < p.id.size(); ++i) {
         const double qi = trunc_prob_of(q, p.id[i]);
@@ -515,6 +604,13 @@ int32_t Sampler::sample_all(const float *logits, float *out_margin) {
     const double t_top = top / p_.temperature;
     double sum = 0;
     for (int64_t i = 0; i < n; ++i) sum += probs_[(size_t)i] = std::exp(logits[i] / p_.temperature - t_top);
+    if (p_.min_p > 0.0) {
+        sum = 0;
+        for (int64_t i = 0; i < n; ++i) {
+            if (probs_[(size_t)i] < p_.min_p) probs_[(size_t)i] = 0.0;
+            else sum += probs_[(size_t)i];
+        }
+    }
     const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
         return a.first != b.first ? a.first > b.first : a.second < b.second;
     };
@@ -523,7 +619,8 @@ int32_t Sampler::sample_all(const float *logits, float *out_margin) {
         for (double t = 0x1p-10;; t = t > 0x1p-80 ? t * 0x1p-10 : 0) {
             cand_.clear();
             for (int64_t i = 0; i < n; ++i)
-                if (probs_[(size_t)i] >= t) cand_.push_back({logits[i], (int32_t)i});
+                if (t > 0 ? probs_[(size_t)i] >= t : probs_[(size_t)i] > 0.0)
+                    cand_.push_back({logits[i], (int32_t)i});
             std::sort(cand_.begin(), cand_.end(), better);
             double acc = 0;
             for (size_t j = 0; j < cand_.size(); ++j) {
@@ -550,6 +647,71 @@ int32_t Sampler::sample_all(const float *logits, float *out_margin) {
     const double r = std::uniform_real_distribution<double>(0, kept)(rng_);
     const size_t at = sorted_prefix([](double p) { return p; }, [&](double acc) { return r < acc; });
     return cand_[at - 1].second;
+}
+
+TokenLogprob Sampler::compute_logprob(const LogitRows &l, int64_t r, int32_t chosen_id, int top_k) const {
+    STRIX_CHECK(l.cands == 0, "Sampler::compute_logprob: requires full logits row");
+    STRIX_CHECK(r >= 0 && r < l.rows, "Sampler::compute_logprob: row ", r, " of ", l.rows);
+    STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row), "Sampler::compute_logprob: ", l.full.size(),
+                " floats for ", l.rows, " rows of ", l.row);
+    const int64_t n = n_valid_;
+    STRIX_CHECK(l.row >= n, "Sampler::compute_logprob: row width ", l.row, ", expected >= ", n);
+    STRIX_CHECK(chosen_id >= 0 && chosen_id < n, "Sampler::compute_logprob: chosen_id ", chosen_id,
+                " out of range [0, ", n, ")");
+    const float *raw = l.full.data() + r * l.row;
+    const bool apply_pen = p_.has_penalties() && !gen_counts_.empty();
+    auto logit_of = [&](int64_t i) -> float {
+        return apply_pen ? penalize((int32_t)i, raw[i]) : raw[i];
+    };
+
+    float max_v = -std::numeric_limits<float>::infinity();
+    bool nan = false;
+    for (int64_t i = 0; i < n; ++i) {
+        const float v = logit_of(i);
+        nan |= v != v;
+        if (v > max_v) max_v = v;
+    }
+    STRIX_CHECK(!nan, "Sampler::compute_logprob: NaN logit(s) in row ", r);
+    STRIX_CHECK(std::isfinite(max_v), "Sampler::compute_logprob: non-finite max logit ", max_v);
+
+    double sum_exp = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        const float v = logit_of(i);
+        if (v > -std::numeric_limits<float>::infinity()) sum_exp += std::exp((double)v - (double)max_v);
+    }
+    const double lse = (double)max_v + std::log(sum_exp);
+
+    TokenLogprob out;
+    out.id = chosen_id;
+    const float v_chosen = logit_of(chosen_id);
+    out.logprob = !std::isfinite(v_chosen) ? -1e30f : (float)((double)v_chosen - lse);
+    if (!std::isfinite(out.logprob)) out.logprob = -1e30f;
+
+    if (top_k > 0) {
+        const size_t m = (size_t)std::min<int64_t>(top_k, n);
+        const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        };
+        std::vector<std::pair<float, int32_t>> top;
+        top.reserve(m);
+        for (int64_t i = 0; i < n; ++i) {
+            const float v = logit_of(i);
+            if (!std::isfinite(v)) continue;
+            if (top.size() == m) {
+                if (!(v > top.back().first)) continue;
+                top.pop_back();
+            }
+            const std::pair<float, int32_t> c{v, (int32_t)i};
+            top.insert(std::upper_bound(top.begin(), top.end(), c, better), c);
+        }
+        out.top.reserve(top.size());
+        for (const auto &[v, tid] : top) {
+            float lp = (float)((double)v - lse);
+            if (!std::isfinite(lp)) lp = -1e30f;
+            out.top.push_back(TokenLogprobEntry{tid, lp});
+        }
+    }
+    return out;
 }
 
 }  // namespace strix

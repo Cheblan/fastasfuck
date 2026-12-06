@@ -12,6 +12,8 @@ size_t calc_bytes(const StoredResponse &r) {
     b += r.prompt_tokens.size() * sizeof(int32_t);
     for (const StoredImage &im : r.images) b += im.bytes.size() + im.mime.size();
     if (r.instructions.has_value()) b += r.instructions->size();
+    if (r.tools.has_value() && !r.tools->is_null()) b += r.tools->dump().size();
+    b += r.response_json.size();
     return b;
 }
 
@@ -36,6 +38,7 @@ void ResponseStore::prune_locked() {
 void ResponseStore::put(StoredResponse resp) {
     std::lock_guard<std::mutex> lock(mu_);
     const size_t b = calc_bytes(resp);
+    if (max_entries_ == 0 || b > max_bytes_) return;
     auto it = entries_.find(resp.id);
     if (it != entries_.end()) {
         const size_t old_b = calc_bytes(it->second);
@@ -56,6 +59,17 @@ std::optional<StoredResponse> ResponseStore::get(const std::string &id) {
     lru_.erase(std::remove(lru_.begin(), lru_.end(), id), lru_.end());
     lru_.push_back(id);
     return it->second;
+}
+
+bool ResponseStore::erase(const std::string &id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = entries_.find(id);
+    if (it == entries_.end()) return false;
+    const size_t b = calc_bytes(it->second);
+    current_bytes_ = current_bytes_ > b ? current_bytes_ - b : 0;
+    entries_.erase(it);
+    lru_.erase(std::remove(lru_.begin(), lru_.end(), id), lru_.end());
+    return true;
 }
 
 void ResponseStore::clear() {

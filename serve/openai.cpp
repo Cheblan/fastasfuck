@@ -139,6 +139,12 @@ template <typename R> void parse_common(const json::Value &body, R &r, bool lega
     }
     if (const json::Value *v = field(body, "seed"))
         r.sampling.seed = (uint64_t)get_int(*v, "seed"), r.seeded = true, r.sampling_asked.push_back("seed");
+    if (const json::Value *v = field(body, "min_p")) {
+        r.sampling.min_p = get_number(*v, "min_p");
+        r.sampling_asked.push_back("min_p");
+        if (!(std::isfinite(r.sampling.min_p) && r.sampling.min_p >= 0.0 && r.sampling.min_p <= 1.0))
+            bad("min_p", "'min_p' must be in [0, 1]");
+    }
     if (const json::Value *v = field(body, "stop")) {
         if (v->is_string()) r.stop.push_back(v->as_string("stop"));
         else if (v->is_array())
@@ -148,16 +154,58 @@ template <typename R> void parse_common(const json::Value &body, R &r, bool lega
         for (const std::string &s : r.stop)
             if (s.empty()) bad("stop", "stop strings must be non-empty");
     }
-    // Known but unsupported: refused rather than silently ignored.
-    if (const json::Value *v = field(body, "n"); v && get_int(*v, "n") != 1) bad("n", "only n = 1 is supported");
-    if (const json::Value *v = field(body, "logprobs")) {
-        // Chat: a boolean; legacy completions: the number of top logprobs per token (0 = none).
-        if (legacy_completions ? get_int(*v, "logprobs") != 0 : get_bool(*v, "logprobs")) bad("logprobs", "logprobs are not supported");
+    if (const json::Value *v = field(body, "n")) {
+        const int64_t n = get_int(*v, "n");
+        if (n < 1 || n > 16) bad("n", "'n' must be in [1, 16]");
+        r.n = (int)n;
     }
-    if (field(body, "top_logprobs")) bad("top_logprobs", "logprobs are not supported");
-    for (const char *pen : {"presence_penalty", "frequency_penalty", "repetition_penalty"})
-        if (const json::Value *v = field(body, pen); v && get_number(*v, pen) != (std::string(pen) == "repetition_penalty" ? 1.0 : 0.0))
-            bad(pen, std::string("'") + pen + "' is not supported");
+    if (const json::Value *v = field(body, "stream_options")) {
+        if (!v->is_object()) bad("stream_options", "'stream_options' must be an object");
+        if (const json::Value *iu = v->find("include_usage"); iu && !iu->is_null())
+            r.stream_include_usage = get_bool(*iu, "stream_options.include_usage");
+    }
+    if (legacy_completions) {
+        if (const json::Value *v = field(body, "logprobs")) {
+            const int64_t lp = get_int(*v, "logprobs");
+            if (lp < 0 || lp > 20) bad("logprobs", "'logprobs' must be in [0, 20]");
+            r.logprobs = (int)lp;
+        }
+        if (field(body, "top_logprobs"))
+            bad("top_logprobs", "'top_logprobs' is only supported on chat completions");
+    } else {
+        if (const json::Value *v = field(body, "logprobs")) {
+            if constexpr (std::is_same_v<R, ChatRequest>) r.logprobs = get_bool(*v, "logprobs");
+        }
+        if (const json::Value *v = field(body, "top_logprobs")) {
+            const int64_t tl = get_int(*v, "top_logprobs");
+            if (tl < 0 || tl > 20) bad("top_logprobs", "'top_logprobs' must be in [0, 20]");
+            if constexpr (std::is_same_v<R, ChatRequest>) {
+                if (!r.logprobs) bad("top_logprobs", "'top_logprobs' requires 'logprobs' to be true");
+                r.top_logprobs = (int)tl;
+            }
+        }
+    }
+    if (const json::Value *v = field(body, "presence_penalty")) {
+        r.sampling.presence_penalty = get_number(*v, "presence_penalty");
+        r.sampling_asked.push_back("presence_penalty");
+        if (!(std::isfinite(r.sampling.presence_penalty) && r.sampling.presence_penalty >= -2.0 &&
+              r.sampling.presence_penalty <= 2.0))
+            bad("presence_penalty", "'presence_penalty' must be in [-2, 2]");
+    }
+    if (const json::Value *v = field(body, "frequency_penalty")) {
+        r.sampling.frequency_penalty = get_number(*v, "frequency_penalty");
+        r.sampling_asked.push_back("frequency_penalty");
+        if (!(std::isfinite(r.sampling.frequency_penalty) && r.sampling.frequency_penalty >= -2.0 &&
+              r.sampling.frequency_penalty <= 2.0))
+            bad("frequency_penalty", "'frequency_penalty' must be in [-2, 2]");
+    }
+    if (const json::Value *v = field(body, "repetition_penalty")) {
+        r.sampling.repetition_penalty = get_number(*v, "repetition_penalty");
+        r.sampling_asked.push_back("repetition_penalty");
+        if (!(std::isfinite(r.sampling.repetition_penalty) && r.sampling.repetition_penalty > 0.0 &&
+              r.sampling.repetition_penalty <= 2.0))
+            bad("repetition_penalty", "'repetition_penalty' must be in (0, 2]");
+    }
     if (const json::Value *v = field(body, "logit_bias"); v && !v->is_null()) {
         if (!v->is_object()) bad("logit_bias", "'logit_bias' must be an object mapping token ids to biases");
         std::vector<std::pair<int32_t, float>> entries;
@@ -269,45 +317,68 @@ ChatRequest parse_chat_request(const json::Value &body, const SamplingParams &de
         }
     }
     // Tools.
-    std::string tool_choice = "auto";
+    if (const json::Value *v = field(body, "parallel_tool_calls"))
+        r.parallel_tool_calls = get_bool(*v, "parallel_tool_calls");
+    enum class TcMode { Auto, None, Required, Named };
+    TcMode tc_mode = TcMode::Auto;
+    std::string tc_name;
     if (const json::Value *v = field(body, "tool_choice")) {
         if (v->is_string()) {
             const std::string tc = v->as_string("tool_choice");
-            if (tc == "auto" || tc == "none" || tc == "required") {
-                tool_choice = tc;
-            } else {
-                bad("tool_choice", "'tool_choice' string must be \"auto\", \"none\", or \"required\", got \"" + tc + "\"");
-            }
+            if (tc == "auto") tc_mode = TcMode::Auto;
+            else if (tc == "none") tc_mode = TcMode::None;
+            else if (tc == "required") tc_mode = TcMode::Required;
+            else bad("tool_choice", "'tool_choice' string must be \"auto\", \"none\", or \"required\", got \"" + tc + "\"");
         } else if (v->is_object()) {
+            if (const json::Value *tp = field(*v, "type")) {
+                if (!tp->is_string() || tp->as_string("tool_choice.type") != "function")
+                    bad("tool_choice.type", "'tool_choice.type' must be \"function\"");
+            }
             const json::Value *fn = field(*v, "function");
             if (!fn || !fn->is_object() || !field(*fn, "name") || !field(*fn, "name")->is_string()) {
                 bad("tool_choice", "named 'tool_choice' needs a 'function' object with a 'name' string");
             }
-            tool_choice = field(*fn, "name")->as_string("tool_choice.function.name");
+            tc_mode = TcMode::Named;
+            tc_name = field(*fn, "name")->as_string("tool_choice.function.name");
+            if (tc_name.empty()) bad("tool_choice.function.name", "'tool_choice.function.name' must be non-empty");
         } else {
             bad("tool_choice", "'tool_choice' must be a string or object");
         }
     }
     if (const json::Value *v = field(body, "tools")) {
         check_tools(*v);
-        if (tool_choice == "none") {
+        if (tc_mode == TcMode::None) {
             // "none": model will not call any tool: tools array is omitted
-        } else if (tool_choice == "auto" || tool_choice == "required") {
-            if (!v->as_array("tools").empty()) r.tools = *v;
+        } else if (tc_mode == TcMode::Auto || tc_mode == TcMode::Required) {
+            if (!v->as_array("tools").empty()) {
+                r.tools = *v;
+                if (tc_mode == TcMode::Required) {
+                    r.tool_choice_required = true;
+                    if (v->as_array("tools").size() == 1) {
+                        const json::Value *fn = field(v->as_array("tools")[0], "function");
+                        if (fn && field(*fn, "name")) r.tool_choice_name = field(*fn, "name")->as_string("");
+                    }
+                }
+            }
         } else {
-            // Specific tool name: filter tools to only keep the selected function
             json::Value filtered = json::Value::array();
             for (const json::Value &t : v->as_array("tools")) {
                 const json::Value *fn = field(t, "function");
-                if (fn && fn->is_object() && field(*fn, "name") && field(*fn, "name")->as_string("") == tool_choice) {
+                if (fn && fn->is_object() && field(*fn, "name") && field(*fn, "name")->as_string("") == tc_name) {
                     filtered.push(t);
                 }
             }
             if (filtered.as_array("tools").empty()) {
-                bad("tool_choice", "named tool '" + tool_choice + "' was not found in 'tools'");
+                bad("tool_choice", "named tool '" + tc_name + "' was not found in 'tools'");
             }
             r.tools = std::move(filtered);
+            r.tool_choice_required = true;
+            r.tool_choice_name = tc_name;
         }
+    }
+    if ((tc_mode == TcMode::Required || tc_mode == TcMode::Named) &&
+        !(r.tools.is_array() && !r.tools.as_array("tools").empty())) {
+        bad("tool_choice", "'tool_choice' requires a non-empty 'tools' array");
     }
     // A JSON answer and tool calls exclude each other: the grammar holds the whole answer, so the model couldn't call
     // a tool - refused rather than tools silently dropped.
@@ -475,6 +546,7 @@ json::Value envelope(const ResponseMeta &m, const char *object) {
     b.set("object", json::Value::string(object));
     b.set("created", json::Value::integer(m.created));
     b.set("model", json::Value::string(m.model));
+    if (!m.system_fingerprint.empty()) b.set("system_fingerprint", json::Value::string(m.system_fingerprint));
     return b;
 }
 json::Value strix_ext(const GenerationResult &r, bool clamped, const std::string &thinking) {
@@ -512,25 +584,183 @@ CompletionRequest parse_completion_request(const json::Value &body, const Sampli
     r.sampling = defaults;
     const json::Value *p = field(body, "prompt");
     if (!p) bad("prompt", "'prompt' is required");
-    if (p->is_string()) r.prompt = p->as_string("prompt");
-    else if (p->is_array() && p->as_array("prompt").size() == 1 && p->as_array("prompt")[0].is_string())
-        r.prompt = p->as_array("prompt")[0].as_string("prompt");
-    else bad("prompt", "'prompt' must be a string (or an array of one string); token-id prompts and batches are not supported");
-    if (r.prompt.empty()) bad("prompt", "'prompt' must not be empty");
+    const auto parse_int_arr = [](const std::vector<json::Value> &arr, const char *where) {
+        if (arr.empty()) bad(where, "'prompt' token array must not be empty");
+        std::vector<int32_t> ids;
+        ids.reserve(arr.size());
+        for (const json::Value &el : arr) {
+            const int64_t id = get_int(el, where);
+            if (id < 0 || id > INT32_MAX) bad(where, "'prompt' token id out of range");
+            ids.push_back((int32_t)id);
+        }
+        return ids;
+    };
+    if (p->is_string()) {
+        const std::string &s = p->as_string("prompt");
+        if (s.empty()) bad("prompt", "'prompt' must not be empty");
+        r.prompts.push_back(CompletionPrompt{s, {}, false});
+    } else if (p->is_array()) {
+        const auto &arr = p->as_array("prompt");
+        if (arr.empty()) bad("prompt", "'prompt' must not be empty");
+        if (arr[0].is_int() || arr[0].is_number()) {
+            r.prompts.push_back(CompletionPrompt{{}, parse_int_arr(arr, "prompt"), true});
+        } else if (arr[0].is_string()) {
+            if (arr.size() > 16) bad("prompt", "at most 16 batched prompts");
+            for (const json::Value &el : arr) {
+                const std::string &s = get_string(el, "prompt");
+                if (s.empty()) bad("prompt", "'prompt' items must not be empty");
+                r.prompts.push_back(CompletionPrompt{s, {}, false});
+            }
+        } else if (arr[0].is_array()) {
+            if (arr.size() > 16) bad("prompt", "at most 16 batched prompts");
+            for (const json::Value &el : arr) {
+                if (!el.is_array()) bad("prompt", "batched token-id 'prompt' elements must all be arrays");
+                r.prompts.push_back(CompletionPrompt{{}, parse_int_arr(el.as_array("prompt"), "prompt"), true});
+            }
+        } else {
+            bad("prompt", "'prompt' must be a string, token-id array, or batch of strings/token-id arrays");
+        }
+    } else {
+        bad("prompt", "'prompt' must be a string or an array");
+    }
     if (const json::Value *v = field(body, "model"); v && v->is_string()) r.model = v->as_string("model");
     parse_common(body, r, /*legacy_completions=*/true);
-    if (const json::Value *v = field(body, "echo"); v && get_bool(*v, "echo")) bad("echo", "'echo' is not supported");
-    if (const json::Value *v = field(body, "best_of"); v && get_int(*v, "best_of") != 1) bad("best_of", "only best_of = 1 is supported");
-    if (const json::Value *v = field(body, "suffix"); v && !(v->is_string() && v->as_string("suffix").empty()))
-        bad("suffix", "'suffix' (fill-in-the-middle) is not supported");
+    if (const json::Value *v = field(body, "echo")) r.echo = get_bool(*v, "echo");
+    r.best_of = r.n;
+    if (const json::Value *v = field(body, "best_of")) {
+        const int64_t bo = get_int(*v, "best_of");
+        if (bo < 1 || bo > 16) bad("best_of", "'best_of' must be in [1, 16]");
+        if (bo < r.n) bad("best_of", "'best_of' must be >= 'n'");
+        if (r.stream && bo > r.n) bad("best_of", "'best_of' > 'n' is not supported with stream=true");
+        r.best_of = (int)bo;
+    }
+    if (r.prompts.size() * (size_t)std::max(r.n, r.best_of) > 32)
+        bad("n", "total choices (prompts * max(n, best_of)) must be <= 32");
+    if (const json::Value *v = field(body, "suffix")) {
+        r.suffix = get_string(*v, "suffix");
+        if (!r.suffix.empty()) {
+            for (const auto &pr : r.prompts)
+                if (pr.is_tokens) bad("suffix", "'suffix' cannot be combined with token-id prompts");
+        }
+    }
     return r;
 }
 
-std::string chunk_body(const ResponseMeta &m, const json::Value &delta, const char *finish_reason) {
+std::string utf8_safe_token(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const uint8_t b0 = (uint8_t)s[i];
+        size_t len = 0;
+        if (b0 < 0x80) {
+            len = 1;
+        } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+            if (i + 1 < s.size() && ((uint8_t)s[i + 1] & 0xC0) == 0x80) len = 2;
+        } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+            if (i + 2 < s.size()) {
+                const uint8_t b1 = (uint8_t)s[i + 1], b2 = (uint8_t)s[i + 2];
+                const bool ok1 = (b0 == 0xE0) ? (b1 >= 0xA0 && b1 <= 0xBF)
+                               : (b0 == 0xED) ? (b1 >= 0x80 && b1 <= 0x9F)
+                                              : ((b1 & 0xC0) == 0x80);
+                if (ok1 && (b2 & 0xC0) == 0x80) len = 3;
+            }
+        } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+            if (i + 3 < s.size()) {
+                const uint8_t b1 = (uint8_t)s[i + 1], b2 = (uint8_t)s[i + 2], b3 = (uint8_t)s[i + 3];
+                const bool ok1 = (b0 == 0xF0) ? (b1 >= 0x90 && b1 <= 0xBF)
+                               : (b0 == 0xF4) ? (b1 >= 0x80 && b1 <= 0x8F)
+                                              : ((b1 & 0xC0) == 0x80);
+                if (ok1 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) len = 4;
+            }
+        }
+        if (len > 0) {
+            out.append(s, i, len);
+            i += len;
+        } else {
+            out += "\xEF\xBF\xBD";
+            ++i;
+        }
+    }
+    return out;
+}
+
+namespace {
+double finite_lp(float v) { return std::isfinite(v) ? (double)v : -1e30; }
+
+int64_t utf8_codepoints(const std::string &s) {
+    int64_t n = 0;
+    for (uint8_t c : s)
+        if ((c & 0xC0) != 0x80) ++n;
+    return n;
+}
+
+json::Value bytes_array(const std::string &s) {
+    json::Value a = json::Value::array();
+    for (uint8_t b : s) a.push(json::Value::integer(b));
+    return a;
+}
+}  // namespace
+
+json::Value chat_logprobs_json(const std::vector<TokenLogprob> &lps, const Tokenizer &tok) {
+    json::Value content = json::Value::array();
+    for (const TokenLogprob &lp : lps) {
+        const std::string raw = tok.decode({lp.id});
+        json::Value item = json::Value::object();
+        item.set("token", json::Value::string(utf8_safe_token(raw)));
+        item.set("logprob", json::Value::number(finite_lp(lp.logprob)));
+        item.set("bytes", bytes_array(raw));
+        json::Value tops = json::Value::array();
+        for (const TokenLogprobEntry &t : lp.top) {
+            const std::string traw = tok.decode({t.id});
+            json::Value ti = json::Value::object();
+            ti.set("token", json::Value::string(utf8_safe_token(traw)));
+            ti.set("logprob", json::Value::number(finite_lp(t.logprob)));
+            ti.set("bytes", bytes_array(traw));
+            tops.push(std::move(ti));
+        }
+        item.set("top_logprobs", std::move(tops));
+        content.push(std::move(item));
+    }
+    json::Value out = json::Value::object();
+    out.set("content", std::move(content));
+    out.set("refusal", json::Value());
+    return out;
+}
+
+json::Value text_logprobs_json(const std::vector<TokenLogprob> &lps, const Tokenizer &tok, int64_t &text_offset) {
+    json::Value tokens = json::Value::array();
+    json::Value token_lps = json::Value::array();
+    json::Value top_lps = json::Value::array();
+    json::Value offsets = json::Value::array();
+    for (const TokenLogprob &lp : lps) {
+        const std::string raw = tok.decode({lp.id});
+        const std::string safe = utf8_safe_token(raw);
+        tokens.push(json::Value::string(safe));
+        token_lps.push(json::Value::number(finite_lp(lp.logprob)));
+        offsets.push(json::Value::integer(text_offset));
+        text_offset += utf8_codepoints(safe);
+        json::Value top_map = json::Value::object();
+        for (const TokenLogprobEntry &t : lp.top) {
+            const std::string key = utf8_safe_token(tok.decode({t.id}));
+            if (!top_map.find(key)) top_map.set(key, json::Value::number(finite_lp(t.logprob)));
+        }
+        top_lps.push(std::move(top_map));
+    }
+    json::Value out = json::Value::object();
+    out.set("tokens", std::move(tokens));
+    out.set("token_logprobs", std::move(token_lps));
+    out.set("top_logprobs", std::move(top_lps));
+    out.set("text_offset", std::move(offsets));
+    return out;
+}
+
+std::string chunk_body(const ResponseMeta &m, const json::Value &delta, const char *finish_reason, int index,
+                       const json::Value *logprobs) {
     json::Value b = envelope(m, "chat.completion.chunk");
     json::Value choice = json::Value::object();
-    choice.set("index", json::Value::integer(0));
+    choice.set("index", json::Value::integer(index));
     choice.set("delta", delta);
+    choice.set("logprobs", logprobs ? *logprobs : json::Value());
     choice.set("finish_reason", finish_reason ? json::Value::string(finish_reason) : json::Value());
     json::Value choices = json::Value::array();
     choices.push(std::move(choice));
@@ -547,27 +777,29 @@ std::string usage_chunk_body(const ResponseMeta &m, const GenerationResult &r, b
     return b.dump();
 }
 
-std::string completion_body(const ResponseMeta &m, const std::string &reasoning, const std::string &content,
-                            const std::vector<ToolCallOut> &calls, const GenerationResult &r, bool clamped) {
+std::string completion_body_multi(const ResponseMeta &m, const std::vector<ChatChoiceResult> &choices_in,
+                                  const GenerationResult &r, bool clamped, bool has_logprobs,
+                                  const Tokenizer *tok) {
     json::Value b = envelope(m, "chat.completion");
-    json::Value msg = json::Value::object();
-    msg.set("role", json::Value::string("assistant"));
-    msg.set("content", content.empty() && !calls.empty() ? json::Value() : json::Value::string(content));
-    if (!reasoning.empty()) msg.set("reasoning_content", json::Value::string(reasoning));
-    if (!calls.empty()) {
-        json::Value tcs = json::Value::array();
-        for (size_t k = 0; k < calls.size(); ++k) {
-            json::Value tc = tool_call_delta(calls[k], (int)k);
-            tcs.push(std::move(tc));
-        }
-        msg.set("tool_calls", std::move(tcs));
-    }
-    json::Value choice = json::Value::object();
-    choice.set("index", json::Value::integer(0));
-    choice.set("message", std::move(msg));
-    choice.set("finish_reason", json::Value::string(r.finish_reason));
     json::Value choices = json::Value::array();
-    choices.push(std::move(choice));
+    for (size_t i = 0; i < choices_in.size(); ++i) {
+        const ChatChoiceResult &c = choices_in[i];
+        json::Value msg = json::Value::object();
+        msg.set("role", json::Value::string("assistant"));
+        msg.set("content", c.content.empty() && !c.calls.empty() ? json::Value() : json::Value::string(c.content));
+        if (!c.reasoning.empty()) msg.set("reasoning_content", json::Value::string(c.reasoning));
+        if (!c.calls.empty()) {
+            json::Value tcs = json::Value::array();
+            for (size_t k = 0; k < c.calls.size(); ++k) tcs.push(tool_call_delta(c.calls[k], (int)k));
+            msg.set("tool_calls", std::move(tcs));
+        }
+        json::Value choice = json::Value::object();
+        choice.set("index", json::Value::integer((int64_t)i));
+        choice.set("message", std::move(msg));
+        choice.set("logprobs", has_logprobs && tok ? chat_logprobs_json(c.logprobs, *tok) : json::Value());
+        choice.set("finish_reason", json::Value::string(c.finish_reason.empty() ? r.finish_reason : c.finish_reason));
+        choices.push(std::move(choice));
+    }
     b.set("choices", std::move(choices));
     b.set("usage", usage_json(r));
     b.set("timings", timings_json(r));
@@ -575,21 +807,41 @@ std::string completion_body(const ResponseMeta &m, const std::string &reasoning,
     return b.dump();
 }
 
+std::string completion_body(const ResponseMeta &m, const std::string &reasoning, const std::string &content,
+                            const std::vector<ToolCallOut> &calls, const GenerationResult &r, bool clamped) {
+    ChatChoiceResult c{reasoning, content, calls, {}, r.finish_reason};
+    return completion_body_multi(m, {std::move(c)}, r, clamped, false, nullptr);
+}
+
 namespace {
-json::Value text_choice(const std::string &text, const json::Value &finish_reason) {
+json::Value text_choice(const std::string &text, const json::Value &finish_reason, int index = 0,
+                        const json::Value *logprobs = nullptr) {
     json::Value c = json::Value::object();
-    c.set("index", json::Value::integer(0));
+    c.set("index", json::Value::integer(index));
     c.set("text", json::Value::string(text));
-    c.set("logprobs", json::Value());
+    c.set("logprobs", logprobs ? *logprobs : json::Value());
     c.set("finish_reason", finish_reason);
     return c;
 }
 }  // namespace
 
-std::string text_completion_body(const ResponseMeta &m, const std::string &text, const GenerationResult &r, bool clamped) {
+std::string text_completion_body_multi(const ResponseMeta &m, const std::vector<TextChoiceResult> &choices_in,
+                                       const GenerationResult &r, bool clamped, bool has_logprobs,
+                                       const Tokenizer *tok) {
     json::Value b = envelope(m, "text_completion");
     json::Value choices = json::Value::array();
-    choices.push(text_choice(text, json::Value::string(r.finish_reason)));
+    for (size_t i = 0; i < choices_in.size(); ++i) {
+        const TextChoiceResult &c = choices_in[i];
+        json::Value lp;
+        bool has_lp = false;
+        if (has_logprobs && tok) {
+            int64_t off = c.initial_offset;
+            lp = text_logprobs_json(c.logprobs, *tok, off);
+            has_lp = true;
+        }
+        choices.push(text_choice(c.text, json::Value::string(c.finish_reason.empty() ? r.finish_reason : c.finish_reason),
+                                 (int)i, has_lp ? &lp : nullptr));
+    }
     b.set("choices", std::move(choices));
     b.set("usage", usage_json(r));
     b.set("timings", timings_json(r));
@@ -597,10 +849,16 @@ std::string text_completion_body(const ResponseMeta &m, const std::string &text,
     return b.dump();
 }
 
-std::string text_chunk_body(const ResponseMeta &m, const std::string &text, const char *finish_reason) {
+std::string text_completion_body(const ResponseMeta &m, const std::string &text, const GenerationResult &r, bool clamped) {
+    TextChoiceResult c{text, {}, 0, r.finish_reason};
+    return text_completion_body_multi(m, {std::move(c)}, r, clamped, false, nullptr);
+}
+
+std::string text_chunk_body(const ResponseMeta &m, const std::string &text, const char *finish_reason, int index,
+                            const json::Value *logprobs) {
     json::Value b = envelope(m, "text_completion");
     json::Value choices = json::Value::array();
-    choices.push(text_choice(text, finish_reason ? json::Value::string(finish_reason) : json::Value()));
+    choices.push(text_choice(text, finish_reason ? json::Value::string(finish_reason) : json::Value(), index, logprobs));
     b.set("choices", std::move(choices));
     return b.dump();
 }
