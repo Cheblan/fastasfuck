@@ -81,10 +81,11 @@ public:
 
     // The longest earlier occurrence of the suffix of H = the indexed tokens + `extra` (the token about to be
     // verified - not indexed yet). Its continuation starts at H[next], next <= size() (H[size()] is `extra`).
-    Match find(int32_t extra) const {
+    Match find(int32_t extra, int min_match = kMinMatch) const {
         Match best;
+        const int req_len = std::max(kMinMatch, min_match);
         const int64_t n = (int64_t)tok_.size();  // H has n + 1 tokens, H[n] = extra
-        if (n + 1 < kMinMatch) return best;
+        if (n + 1 < req_len) return best;
         int32_t gram[kMinMatch];
         for (int i = 0; i < kMinMatch - 1; ++i) gram[i] = tok_[(size_t)(n - (kMinMatch - 1) + i)];
         gram[kMinMatch - 1] = extra;
@@ -95,7 +96,7 @@ public:
             while (len < kMaxMatch && p - len >= 0 &&
                    tok_[(size_t)(p - len)] == (len == 0 ? extra : tok_[(size_t)(n - len)]))
                 ++len;
-            if (len >= kMinMatch && len > best.len) best = {len, p + 1};
+            if (len >= req_len && len > best.len) best = {len, p + 1};
             if (best.len >= kMaxMatch) break;
         }
         return best;
@@ -137,6 +138,8 @@ public:
         if (match_len <= 33) return 4;
         return 5;
     }
+
+    void reset() { *this = SuffixAcceptance{}; }
 
     // Per-token acceptance estimate (posterior mean).
     double rate(int regime, int b) const {

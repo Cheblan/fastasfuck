@@ -343,6 +343,8 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "draft agrees with it (lossless: the verify decides every token)"},
         {"suffix-draft-max", K::Int, 1, 23, "10",
          "suffix drafting: most suffix tokens per verify (the length itself follows the verify cost curve)"},
+        {"suffix-min-match", K::Int, 3, 16, "4",
+         "suffix drafting: minimum backward match length (tokens) to trigger a suffix draft"},
         {"mtp-escalating-margin", K::OnOff, 0, 0, "on", "escalate MTP margin with draft depth (slope 0.08 per step)"},
         {"mtp-margin-slope", K::Number, 0, 10, "0.08", "margin increase per draft step in escalating mode"},
         {"mtp-margin", K::Number, 0, 100, "1.5", "MTP: draft only while the top-1 logit margin is at least this"},

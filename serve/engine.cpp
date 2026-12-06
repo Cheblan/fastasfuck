@@ -117,6 +117,8 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
     STRIX_CHECK(options_.mtp_margin_slope >= 0.0f, "Engine: mtp_margin_slope must be >= 0");
     STRIX_CHECK(options_.suffix_draft_max >= 1 && options_.suffix_draft_max <= 23, "Engine: suffix_draft_max ",
                 options_.suffix_draft_max, ", expected 1..23");
+    STRIX_CHECK(options_.suffix_min_match >= SuffixIndex::kMinMatch && options_.suffix_min_match <= 16,
+                "Engine: suffix_min_match ", options_.suffix_min_match, ", expected 3..16");
     STRIX_CHECK(options_.capture_dir.empty() || std::filesystem::is_directory(options_.capture_dir),
                 "Engine: capture_dir '", options_.capture_dir, "' is not a directory");
     (void)ThinkWatch{options_.think_nudge_policy};  // a bad nudge policy fails here, at startup, not on a request
@@ -754,6 +756,7 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
     }
     sl.be->reset();
     sl.seq.clear();
+    sl.suffix_acc.reset();
     none();
     return 0;
 }
@@ -1633,7 +1636,10 @@ void Engine::run(Job &job, Slot &sl) {
         // sl.seq only grows inside this loop).
         const bool suffix_on = options_.suffix_draft && sl.be->has_mtp();
         const int suffix_regime = is_greedy ? 0 : 1;
-        if (suffix_on) sl.suffix.sync(sl.seq);
+        if (suffix_on) {
+            sl.suffix.sync(sl.seq);
+            sl.suffix_acc.reset();
+        }
         std::vector<int32_t> sfx;  // a step's suffix continuation
         const int64_t spec_max =
             std::max<int64_t>(1, std::max<int64_t>(mtp_cfg.draft, suffix_on ? options_.suffix_draft_max : 0));
@@ -1795,7 +1801,7 @@ void Engine::run(Job &job, Slot &sl) {
                 sfx.clear();
                 if (suffix_on) {
                     sl.suffix.append(sl.seq);
-                    const SuffixIndex::Match m = sl.suffix.find(id);
+                    const SuffixIndex::Match m = sl.suffix.find(id, options_.suffix_min_match);
                     int64_t cap = std::min<int64_t>(options_.suffix_draft_max, room);
                     if (arbiter_)
                         cap = std::min(cap, std::max<int64_t>(1, arbiter_->backend().max_verify_rows() /

@@ -107,6 +107,7 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 | `mtp-draft` | `Int` | `1` to `16` | `7` | Maximum speculative chain length per verification pass (up to 7 candidate tokens). |
 | `suffix-draft` | `OnOff` | `on`, `off` | `on` | Model-free suffix drafting (SuffixDecoding, arXiv 2411.04975): when the MTP head's first draft agrees with the continuation of the context's longest earlier repeat (code re-emitted from a file, tool-call arguments, paths, quoted text), that continuation is verified instead of the head's chain. **Lossless** — the verify decides every token (greedy: argmax; `T > 0`: Leviathan with a point-mass `q`). See Section 6. |
 | `suffix-draft-max` | `Int` | `1` to `23` | `10` | Most suffix tokens per verify. The length itself is chosen per step from the calibrated verify cost curve and the online acceptance estimate. On `Qwen 3.8 Flash Next`, values above `10` let a solo verify reach the `12`-row WMMA dense threshold (`kWmmaMinTokens`), whose rounding differs from the GEMV path. |
+| `suffix-min-match` | `Int` | `3` to `16` | `4` | Minimum backward match length (tokens) required to trigger a suffix draft. `4` suppresses noisy 3-token false hits in free-form prose while preserving full speedup on code/diff/tool-call spans. |
 | `mtp-margin` | `Number` | `0.0` to `100.0` | `1.5` | Base logit margin between top-1 and top-2 candidates under greedy decoding (T = 0). Candidate is drafted only if logit_1 - logit_2 >= margin. |
 | `mtp-escalating-margin` | `OnOff` | `on`, `off` | `on` | Increases margin threshold with each successive step in the draft chain to suppress tail hallucinations. |
 | `mtp-margin-slope` | `Number` | `0.0` to `1.0` | `0.08` | Margin increase per draft step: margin_k = margin_0 + k * slope. |
@@ -230,6 +231,7 @@ mtp = on
 mtp-draft = 7
 suffix-draft = on
 suffix-draft-max = 10
+suffix-min-match = 4
 mtp-margin = 1.5
 mtp-escalating-margin = on
 mtp-margin-slope = 0.08
@@ -316,6 +318,7 @@ mtp = on
 mtp-draft = 7
 suffix-draft = on
 suffix-draft-max = 10
+suffix-min-match = 4
 mtp-margin = 1.5
 mtp-escalating-margin = on
 mtp-margin-slope = 0.08
@@ -459,7 +462,8 @@ Agentic coding turns re-emit long spans that already sit in the context: file co
 
 **Losslessness:** a suffix token is an ordinary draft, so the verify accepts it only when the target's own row picks it (greedy: the argmax; `T > 0`: Leviathan with `q` a point mass on the token). `tools/test_suffix_engine.cpp` runs `Engine`'s real decode loop on a deterministic fake target. It checks that greedy output is identical with suffix drafting on and off, including chains rejected mid-way. `tools/test_suffix_draft.cpp` checks the index against a brute-force search.
 
-**Calibration:** the solo verify grid now spans 1–12 rows, which covers suffix chains up to `suffix-draft-max = 10`. The calibration cache key gained `+solo12`, so existing `mtp_calib_cache.json` profiles recalibrate once.
+**Calibration:** the solo verify grid now spans 1–12 rows, which covers suffix chains up to `suffix-draft-max = 10
+suffix-min-match = 4`. The calibration cache key gained `+solo12`, so existing `mtp_calib_cache.json` profiles recalibrate once.
 
 **Metrics:** per response, `strix.suffix_rounds`, `strix.suffix_drafted_tokens` and `strix.suffix_accepted_tokens`. Suffix tokens are also counted in `mtp_drafted_tokens` and `mtp_accepted_tokens`. The request log's debug `suffix` row reports the same counts.
 

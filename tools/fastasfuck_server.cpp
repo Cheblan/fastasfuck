@@ -775,6 +775,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.mtp_draft = mtp_draft;
     eng_opts.suffix_draft = settings.on("suffix-draft");
     eng_opts.suffix_draft_max = settings.integer("suffix-draft-max");
+    eng_opts.suffix_min_match = (int)settings.integer("suffix-min-match");
     eng_opts.mtp_escalating_margin = settings.on("mtp-escalating-margin");
     eng_opts.mtp_margin_slope = (float)settings.number("mtp-margin-slope");
     eng_opts.set_mtp_gate_rule(mtp_gate_rule);

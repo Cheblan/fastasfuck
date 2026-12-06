@@ -736,6 +736,7 @@ public:
         // suffix_draft_max tokens, length chosen by the verify cost curve) is verified instead of the head's chain.
         bool suffix_draft = true;
         int64_t suffix_draft_max = 10;
+        int suffix_min_match = 4;
         bool mtp_escalating_margin = true; // escalate MTP margin with draft depth (slope 0.08 per step)
         float mtp_margin_slope = 0.08f;    // margin increase per draft step in escalating mode
         float mtp_alpha = 0.85f;

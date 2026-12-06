@@ -125,6 +125,13 @@ void test_acceptance_and_length() {
     STRIX_CHECK(SuffixAcceptance::bucket(3) == 0 && SuffixAcceptance::bucket(4) == 1 &&
                     SuffixAcceptance::bucket(64) == SuffixAcceptance::kBuckets - 1,
                 "buckets");
+    acc.reset();
+    STRIX_CHECK(acc.rate(0, 2) == p0, "reset restores prior rate");
+
+    SuffixIndex mm;
+    for (int32_t t : {10, 20, 30, 99, 10, 20}) mm.push(t);
+    STRIX_CHECK(mm.find(30, 3).len == 3, "min_match=3 finds 3-gram");
+    STRIX_CHECK(mm.find(30, 4).len == 0, "min_match=4 skips 3-gram");
 }
 
 }  // namespace
