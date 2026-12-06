@@ -196,8 +196,15 @@ fastasfuck builds natively on Arch Linux using official ROCm packages for `gfx11
 sudo pacman -S rocm-hip-sdk hip-runtime-amd rocm-llvm cmake ninja
 
 git clone https://github.com/Cheblan/fastasfuck && cd fastasfuck
-cmake --preset strix && cmake --build --preset strix
+cmake --preset prod && cmake --build --preset prod
 ```
+
+Available CMake presets:
+- `prod`: Release build of `fastasfuck_server` only (`build/prod/fastasfuck_server`).
+- `test`: RelWithDebInfo build of `fastasfuck_server` and the `tests` suite (`build/test/`).
+- `tools`: Release build of `.faf` / n-gram conversion and inspection utilities (`build/prod/`).
+- `quant`: Offline HT4 trellis encoder libraries (`ht_trellis_hip`, `ht_trellis_cpu`; requires GCC 16 / `libstdc++ 16`).
+- `profile`: Release build of `fastasfuck_server` with ROCTX ranges enabled (`build/profile/`).
 
 ### 3. Download Quantized Model Weights
 Download pre-quantized weights, n-gram table, and tokenizer from the [Hugging Face Collection](https://huggingface.co/collections/Cheblan/fastasfuck-quantizations):
@@ -215,16 +222,16 @@ Serve an OpenAI-compatible API on port 5300 using the matching model config:
 
 ```sh
 # Qwen4-35B-A3B:
-build/strix/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf
+build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf
 
 # Qwen 3.8 Flash Next (125B):
-build/strix/fastasfuck_server --config deploy/fastasfuck-server.qwen3.8-flash-next.conf
+build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen3.8-flash-next.conf
 ```
 
 You can layer a personal override file on top of either default config so `git pull` stays conflict-free:
 
 ```sh
-build/strix/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf --config deploy/my.conf
+build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf --config deploy/my.conf
 ```
 
 #### Container (Podman / Docker)

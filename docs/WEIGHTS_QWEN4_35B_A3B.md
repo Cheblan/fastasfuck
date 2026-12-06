@@ -125,15 +125,15 @@ python3 -u tools/quantize_qwen4moe_pareto_gptq.py \
   --src /path/to/Qwen4-35B-A3B \
   --out /mnt/nvme2/tmp-qwen4-35b-pareto
 
-# 3. Assemble prebuilt farm (Q5_G64 GPTQ experts + P02 dense shards) and convert to .faf v5
-./build/strix/convert_qwen4moe \
+# 3. Assemble prebuilt farm (Q5_G64 GPTQ experts + P02 dense shards) and convert to .faf v5 (after cmake --preset prod && cmake --build --preset tools)
+./build/prod/convert_qwen4moe \
   --src /path/to/Qwen4-35B-A3B \
   --out /path/to/Qwen4-35B-A3B-faf \
   --prebuilt /mnt/nvme2/tmp-p02-prebuilt \
   --git "$(git rev-parse HEAD)" \
   --layout default=q8g64,exp_gu=q5g64,exp_down=q5g64,gdn_in=q6g64,gdn_out=q6g64,attn_qkv=ht4,attn_o=ht4,sh_gu=q5g64,sh_down=q5g64,hc_down=q8g64,hc_up=q8g64,ple_kv=q8g64,lm_head=q8g64,mtp_fc=q8g64,embed=bf16
 
-./build/strix/inspect_faf /path/to/Qwen4-35B-A3B-faf/weights.faf --verify | tail -n 5
+./build/prod/inspect_faf /path/to/Qwen4-35B-A3B-faf/weights.faf --verify | tail -n 5
 ```
 
 ---

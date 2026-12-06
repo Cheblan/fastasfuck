@@ -95,9 +95,9 @@ In addition to the 14 layout fields:
    ```
    *(On a 24 GB GPU, `--expert-chunk 64` and `40 × 1536 = 61,440` calibration tokens completes all 48 layers in ~30–35 minutes and produces `calib_meta.json`, `calib_manifest.json`, and `layer_stats.json` alongside the prebuilt `.safetensors` shards.)*
 
-3. **Assemble & Hash-Verify `.faf` v4:**
+3. **Assemble & Hash-Verify `.faf` v4** (build tools first via `cmake --preset prod && cmake --build --preset tools`):
    ```bash
-   ./build/strix/convert_qwen4exp \
+   ./build/prod/convert_qwen4exp \
      --src /path/to/Custom-Qwen3.8-BF16 \
      --out /path/to/Custom-Qwen3.8-faf \
      --prebuilt /mnt/nvme2/tmp-gptq-q4 \
@@ -106,7 +106,7 @@ In addition to the 14 layout fields:
    ```
    Verify `prebuilt_fingerprint` and `"calibration"` metadata via:
    ```bash
-   ./build/strix/inspect_faf /path/to/Custom-Qwen3.8-faf/weights.faf | head -n 20
+   ./build/prod/inspect_faf /path/to/Custom-Qwen3.8-faf/weights.faf | head -n 20
    ```
 
 4. **Run Sterile A/B Verification (`AGENTS.md` Standard):**

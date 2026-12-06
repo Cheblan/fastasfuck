@@ -204,13 +204,13 @@ set(ht4_offload_flags "")
 foreach(a IN LISTS STRIX_HT4_ARCH)
     list(APPEND ht4_offload_flags "--offload-arch=${a}")
 endforeach()
-add_library(ht_trellis_hip SHARED tools/ht_trellis/ht_trellis_hip.hip)
+add_library(ht_trellis_hip SHARED EXCLUDE_FROM_ALL tools/ht_trellis/ht_trellis_hip.hip)
 set_source_files_properties(tools/ht_trellis/ht_trellis_hip.hip PROPERTIES
     LANGUAGE CXX
     COMPILE_OPTIONS "-x;hip;${ht4_offload_flags};--rocm-path=${STRIX_ROCM_ROOT}")
 target_link_libraries(ht_trellis_hip PRIVATE strix_rocm)
 target_compile_options(ht_trellis_hip PRIVATE -fno-fast-math -ffp-contract=off)
-add_library(ht_trellis_cpu SHARED tools/ht_trellis/ht_trellis.cpp)
+add_library(ht_trellis_cpu SHARED EXCLUDE_FROM_ALL tools/ht_trellis/ht_trellis.cpp)
 target_compile_options(ht_trellis_cpu PRIVATE -ffp-contract=off -fopenmp)
 target_link_options(ht_trellis_cpu PRIVATE -fopenmp)
 
@@ -341,6 +341,32 @@ target_link_libraries(bench_ht4 PRIVATE strix_kernels strix_formats strix_runtim
 
 add_executable(bench_qwen4_pareto tools/bench_qwen4_pareto.cpp)
 target_link_libraries(bench_qwen4_pareto PRIVATE strix_kernels strix_formats strix_runtime)
+
+add_custom_target(tools DEPENDS
+    convert_qwen4exp
+    convert_qwen4moe
+    convert_ngram_table
+    inspect_faf
+    extract_faf_experts
+    transcode_ngram_table
+)
+
+add_custom_target(tests DEPENDS
+    check_stream_calls
+    test_online_mtp_lut
+    test_leviathan_sampler
+    test_vocab_filter
+    test_prompt_cache
+    test_slot_lru
+    test_server_config
+    test_split_invariance
+    test_vision_batchable_edge_cases
+    test_linear_q6
+    test_ngram_cache
+    test_draft2s
+    test_ablit
+)
+
 
 
 

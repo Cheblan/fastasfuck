@@ -45,21 +45,16 @@ RUN printf 'Server = https://mirror.yandex.ru/archlinux/$repo/os/$arch\nServer =
 COPY . /src
 WORKDIR /src
 
-# Compile with preset strix (targets gfx1151 / Zen 5)
-RUN cmake --preset strix && \
-    cmake --build --preset strix --target \
-        fastasfuck_server \
-        inspect_faf \
-        convert_qwen4exp \
-        convert_qwen4moe \
-        convert_ngram_table \
-        transcode_ngram_table
+# Compile with preset prod (targets gfx1151 / Zen 5)
+RUN cmake --preset prod && \
+    cmake --build --preset prod && \
+    cmake --build --preset tools
 
 # Stage binaries and configs
 RUN mkdir -p /opt/fastasfuck/bin /opt/fastasfuck/share && \
     for b in fastasfuck_server inspect_faf convert_qwen4exp convert_qwen4moe convert_ngram_table transcode_ngram_table; do \
-        test -x build/strix/$b || { echo "Containerfile: build/strix/$b missing"; exit 1; }; \
-        cp build/strix/$b /opt/fastasfuck/bin/; \
+        test -x build/prod/$b || { echo "Containerfile: build/prod/$b missing"; exit 1; }; \
+        cp build/prod/$b /opt/fastasfuck/bin/; \
     done && \
     cp deploy/fastasfuck-server.conf /opt/fastasfuck/ && \
     cp -r presets /opt/fastasfuck/ && \

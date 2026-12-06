@@ -11,7 +11,7 @@ LimitNOFILE=1048576
 Environment=HSA_DISABLE_COREDUMP_ON_EXCEPTION=1
 Environment=STRIX_WEIGHTS=/models/Thinking-Cap-Qwen-3.8-FN-faf/weights.faf
 Environment=STRIX_EXTRA_ARGS=
-ExecStart=%h/fastasfuck/build/strix/fastasfuck_server --config %h/fastasfuck-server.conf --weights ${STRIX_WEIGHTS} $STRIX_EXTRA_ARGS
+ExecStart=%h/fastasfuck/build/prod/fastasfuck_server --config %h/fastasfuck-server.conf --weights ${STRIX_WEIGHTS} $STRIX_EXTRA_ARGS
 TimeoutStopSec=90
 Restart=on-failure
 RestartSec=10

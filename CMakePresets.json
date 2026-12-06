@@ -7,45 +7,69 @@
   },
   "configurePresets": [
     {
-      "name": "strix",
-      "displayName": "Strix Halo (gfx1151), Release",
+      "name": "prod",
+      "displayName": "Production (gfx1151, Release)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/strix",
+      "binaryDir": "${sourceDir}/build/prod",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
-      "name": "strix-debug",
-      "displayName": "Strix Halo (gfx1151), RelWithDebInfo",
-      "inherits": "strix",
-      "binaryDir": "${sourceDir}/build/strix-debug",
+      "name": "test",
+      "displayName": "Test & Debug (gfx1151, RelWithDebInfo)",
+      "inherits": "prod",
+      "binaryDir": "${sourceDir}/build/test",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
     },
     {
-      "name": "strix-roctx",
-      "inherits": "strix",
-      "displayName": "strix + ROCTX ranges (profiling only)",
-      "binaryDir": "${sourceDir}/build/strix-roctx",
+      "name": "profile",
+      "displayName": "Profiling (gfx1151, Release + ROCTX)",
+      "inherits": "prod",
+      "binaryDir": "${sourceDir}/build/profile",
       "cacheVariables": {
         "STRIX_ROCTX": "ON"
       }
+    },
+    {
+      "name": "strix",
+      "displayName": "Compatibility alias for prod (gfx1151, Release)",
+      "inherits": "prod",
+      "binaryDir": "${sourceDir}/build/strix"
     }
   ],
   "buildPresets": [
     {
+      "name": "prod",
+      "configurePreset": "prod",
+      "targets": ["fastasfuck_server"]
+    },
+    {
+      "name": "test",
+      "configurePreset": "test",
+      "targets": ["fastasfuck_server", "tests"]
+    },
+    {
+      "name": "tools",
+      "configurePreset": "prod",
+      "targets": ["tools"]
+    },
+    {
+      "name": "quant",
+      "configurePreset": "prod",
+      "targets": ["ht_trellis_hip", "ht_trellis_cpu"]
+    },
+    {
+      "name": "profile",
+      "configurePreset": "profile",
+      "targets": ["fastasfuck_server"]
+    },
+    {
       "name": "strix",
-      "configurePreset": "strix"
-    },
-    {
-      "name": "strix-debug",
-      "configurePreset": "strix-debug"
-    },
-    {
-      "name": "strix-roctx",
-      "configurePreset": "strix-roctx"
+      "configurePreset": "strix",
+      "targets": ["fastasfuck_server"]
     }
   ]
 }
