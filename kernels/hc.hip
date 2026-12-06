@@ -73,7 +73,7 @@ template <int BITS> __device__ inline float code(const uint32_t (&w)[BITS], int 
 // VALU work at T = 5). Partials meet by shuffles, then in LDS across the KS waves. The token stays in the grid:
 // sharing each weight load across a verify's tokens was slower here (28.2 vs 26.9 us at T = 5, Q8 - the T blocks
 // read the matrix at the same time, so L2 serves the repeats, and T x the waves hide the latency better).
-template <typename T, int G, int RW, int BITS>
+template <typename T, int G, int RW, int BITS, bool P16 = false>
 __global__ void __launch_bounds__(kThreads)
     hc_down_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, int64_t R, int64_t K,
                    int64_t d, int r, float eps, int KS, float *h, float *w_in, float *inv) {
@@ -84,7 +84,8 @@ __global__ void __launch_bounds__(kThreads)
     const int ks = wave % KS;
     const int64_t t = blockIdx.y;
     const T *xr = x + t * K;
-    const int64_t nc = K / kChunk;
+    const int64_t nc = K / kChunk, groups = K / G;
+    const int64_t KT = (BITS == 8) ? (K / 16) : nc;
     float v[kV];
 #pragma unroll
     for (int i = 0; i < kV; ++i) v[i] = 0.f;
@@ -101,9 +102,22 @@ __global__ void __launch_bounds__(kThreads)
                 const int64_t n = n0 + rw;
                 if (n >= R) break;
                 uint32_t words[BITS];
-                load_chunk<BITS>(q + n * (K * BITS / 8) + c * (kChunk * BITS / 8), words);
-                const float sc = bf16_bits_to_f32(scale[n * (K / G) + c * kChunk / G]);
-                const float mn = bf16_bits_to_f32(minv[n * (K / G) + c * kChunk / G]);
+                float sc, mn;
+                if constexpr (P16) {
+                    const int64_t p = n / 16, rr = n & 15, gr = c * kChunk / G;
+                    if constexpr (BITS == 4) {
+                        *reinterpret_cast<uint4 *>(words) = reinterpret_cast<const uint4 *>(q + (p * KT + c) * 256)[rr];
+                    } else {
+                        *reinterpret_cast<uint4 *>(words) = reinterpret_cast<const uint4 *>(q + (p * KT + 2 * c) * 256)[rr];
+                        *reinterpret_cast<uint4 *>(words + 4) = reinterpret_cast<const uint4 *>(q + (p * KT + 2 * c + 1) * 256)[rr];
+                    }
+                    sc = bf16_bits_to_f32(scale[(p * groups + gr) * 16 + rr]);
+                    mn = bf16_bits_to_f32(minv[(p * groups + gr) * 16 + rr]);
+                } else {
+                    load_chunk<BITS>(q + n * (K * BITS / 8) + c * (kChunk * BITS / 8), words);
+                    sc = bf16_bits_to_f32(scale[n * groups + c * kChunk / G]);
+                    mn = bf16_bits_to_f32(minv[n * groups + c * kChunk / G]);
+                }
                 float dot = 0.f;
 #pragma unroll
                 for (int i = 0; i < kChunk; ++i) dot = fmaf(xv[i], code<BITS>(words, i), dot);
@@ -297,6 +311,7 @@ struct QArrays {
     const uint8_t *q;
     const uint16_t *scale, *minv;
     int64_t N, K, G;
+    WeightLayout layout = WeightLayout::RowMajor;
 };
 
 void check_weight(const char *fn, const QArrays &w, int bits) {
@@ -342,21 +357,26 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     const int RW = rows_per_wave(T);
     const int64_t rows_per_block = waves / KS * RW;
     dim3 grid((unsigned)((R + rows_per_block - 1) / rows_per_block), (unsigned)T), block(kThreads);
-#define STRIX_HC_DOWN_RW(TT, G, RWV)                                                                             \
-    hc_down_kernel<TT, G, RWV, BITS><<<grid, block, 0, stream>>>(static_cast<const TT *>(x), w.q, w.scale, w.minv, \
-                                                                R, w.K, d, (int)r, eps, KS, h, w_in, inv)
-#define STRIX_HC_DOWN(TT, G)                                                                    \
+#define STRIX_HC_DOWN_RW(TT, G, RWV, P16V)                                                                        \
+    hc_down_kernel<TT, G, RWV, BITS, P16V><<<grid, block, 0, stream>>>(static_cast<const TT *>(x), w.q, w.scale,  \
+                                                                       w.minv, R, w.K, d, (int)r, eps, KS, h,     \
+                                                                       w_in, inv)
+#define STRIX_HC_DOWN(TT, G, P16V)                                                              \
     switch (RW) {                                                                               \
-        case 1: STRIX_HC_DOWN_RW(TT, G, 1); break;                                              \
-        default: STRIX_HC_DOWN_RW(TT, G, 2); break;                                             \
+        case 1: STRIX_HC_DOWN_RW(TT, G, 1, P16V); break;                                        \
+        default: STRIX_HC_DOWN_RW(TT, G, 2, P16V); break;                                       \
     }
-#define STRIX_HC_DOWN_G(TT)                                                                     \
+#define STRIX_HC_DOWN_G(TT, P16V)                                                               \
     switch (w.G) {                                                                              \
-        case 32: STRIX_HC_DOWN(TT, 32); break;                                                  \
-        case 64: STRIX_HC_DOWN(TT, 64); break;                                                  \
-        default: STRIX_HC_DOWN(TT, 128); break;                                                 \
+        case 32: STRIX_HC_DOWN(TT, 32, P16V); break;                                            \
+        case 64: STRIX_HC_DOWN(TT, 64, P16V); break;                                            \
+        default: STRIX_HC_DOWN(TT, 128, P16V); break;                                           \
     }
-    if (act == Act::F32) STRIX_HC_DOWN_G(float) else STRIX_HC_DOWN_G(uint16_t)
+    if (w.layout == WeightLayout::Panel16) {
+        if (act == Act::F32) STRIX_HC_DOWN_G(float, true) else STRIX_HC_DOWN_G(uint16_t, true)
+    } else {
+        if (act == Act::F32) STRIX_HC_DOWN_G(float, false) else STRIX_HC_DOWN_G(uint16_t, false)
+    }
 #undef STRIX_HC_DOWN_G
 #undef STRIX_HC_DOWN
 #undef STRIX_HC_DOWN_RW
@@ -414,11 +434,11 @@ void mix_up(const float *h, const QArrays &w_up, const void *x, const float *nor
 
 void hc_mix_down(const void *x, const Q4DeviceView &w, int64_t T, int64_t H, int64_t d, int64_t r, bool inject,
                  float eps, float *h, float *w_in, float *inv, Act act, hipStream_t stream, int ks_override) {
-    mix_down<4>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, T, H, d, r, inject, eps, h, w_in, inv, act, stream, ks_override);
+    mix_down<4>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, T, H, d, r, inject, eps, h, w_in, inv, act, stream, ks_override);
 }
 void hc_mix_down(const void *x, const Q8DeviceView &w, int64_t T, int64_t H, int64_t d, int64_t r, bool inject,
                  float eps, float *h, float *w_in, float *inv, Act act, hipStream_t stream, int ks_override) {
-    mix_down<8>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, T, H, d, r, inject, eps, h, w_in, inv, act, stream, ks_override);
+    mix_down<8>(x, {w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout}, T, H, d, r, inject, eps, h, w_in, inv, act, stream, ks_override);
 }
 
 void hc_mix_up(const float *h, const Q4ChunkMajorView &w, const void *x, const float *norm_w, const float *inv,

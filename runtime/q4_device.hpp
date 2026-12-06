@@ -5,6 +5,7 @@
 
 #include "formats/q4.hpp"
 #include "runtime/device_buffer.hpp"
+#include "runtime/weight_layout.hpp"
 
 #include <string>
 
@@ -15,6 +16,7 @@ struct Q4DeviceView {
     const uint16_t *scale = nullptr;
     const uint16_t *minv = nullptr;
     int64_t N = 0, K = 0, G = 0;
+    WeightLayout layout = WeightLayout::RowMajor;
 };
 
 struct Q4Device {

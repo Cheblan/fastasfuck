@@ -74,7 +74,7 @@ constexpr uint32_t kOnePair = 0x3F803F80u;  // BF16 (1, 1)
 // K chunks with index = w % KS (mod KS), interleaved so the KS waves of a row
 // read adjacent 512-byte runs. Partial sums meet in LDS.
 // TX/TY: activation types of x and y (the same except BF16 -> F32, for outputs kept FP32 such as the router logits).
-template <typename TX, typename TY, int G, int MR>
+template <typename TX, typename TY, int G, int MR, bool P16 = false>
 __global__ void __launch_bounds__(kThreads) linear_q4_kernel(const TX *x, const uint8_t *q, const uint16_t *scale,
                                                              const uint16_t *minv, TY *y, int64_t M, int64_t N,
                                                              int64_t K, int KS) {
@@ -91,9 +91,22 @@ __global__ void __launch_bounds__(kThreads) linear_q4_kernel(const TX *x, const 
     for (int r = 0; r < MR; ++r) acc[r] = 0.f;
 
     if (n < N) {  // no early return: every wave reaches the barrier below
+        const int64_t p16_p = n / 16, p16_rr = n & 15, KT = K / kChunk, groups = K / G;
         const uint4 *qrow = reinterpret_cast<const uint4 *>(q + n * (K / 2));
-        const uint16_t *srow = scale + n * (K / G);
-        const uint16_t *mrow = minv + n * (K / G);
+        const uint16_t *srow = scale + n * groups;
+        const uint16_t *mrow = minv + n * groups;
+        auto load_w = [&](int64_t k, uint4 &packed, float &s, float &mn) {
+            if constexpr (P16) {
+                const int64_t c = k / kChunk, g = k / G;
+                packed = reinterpret_cast<const uint4 *>(q + (p16_p * KT + c) * 256)[p16_rr];
+                s = bf16_bits_to_f32(scale[(p16_p * groups + g) * 16 + p16_rr]);
+                mn = bf16_bits_to_f32(minv[(p16_p * groups + g) * 16 + p16_rr]);
+            } else {
+                packed = qrow[k / kChunk];
+                s = bf16_bits_to_f32(srow[k / G]);
+                mn = bf16_bits_to_f32(mrow[k / G]);
+            }
+        };
         for (int64_t k = ((int64_t)ks * warpSize + lane) * kChunk; k < K; k += (int64_t)KS * warpSize * kChunk) {
             if constexpr (std::is_same_v<TX, uint16_t>) {
                 if constexpr (MR <= 11) {
@@ -109,10 +122,10 @@ __global__ void __launch_bounds__(kThreads) linear_q4_kernel(const TX *x, const 
                         }
                     }
 
-                    const uint4 packed = qrow[k / kChunk];
+                    uint4 packed;
+                    float s, mn;
+                    load_w(k, packed, s, mn);
                     const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
-                    const float s = bf16_bits_to_f32(srow[k / G]);
-                    const float mn = bf16_bits_to_f32(mrow[k / G]);
 
                     uint32_t cp[kChunk / 2];
 #pragma unroll
@@ -150,10 +163,10 @@ __global__ void __launch_bounds__(kThreads) linear_q4_kernel(const TX *x, const 
                         }
                     }
                 } else {
-                    const uint4 packed = qrow[k / kChunk];
+                    uint4 packed;
+                    float s, mn;
+                    load_w(k, packed, s, mn);
                     const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
-                    const float s = bf16_bits_to_f32(srow[k / G]);
-                    const float mn = bf16_bits_to_f32(mrow[k / G]);
 
                     uint32_t cp[kChunk / 2];
 #pragma unroll
@@ -199,10 +212,10 @@ __global__ void __launch_bounds__(kThreads) linear_q4_kernel(const TX *x, const 
                 continue;
             }
 
-            const uint4 packed = qrow[k / kChunk];
+            uint4 packed;
+            float s, mn;
+            load_w(k, packed, s, mn);
             const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
-            const float s = bf16_bits_to_f32(srow[k / G]);
-            const float mn = bf16_bits_to_f32(mrow[k / G]);
 
 #pragma nounroll
             for (int r = 0; r < MR; ++r) {
@@ -260,7 +273,8 @@ __device__ inline bool expert_id_ok(int32_t id, int64_t E, uint32_t *err, int64_
 template <typename T, int G, int HB = 0, bool P16 = false>
 __device__ inline float q4_row_partial(const uint8_t *qrow, const uint16_t *srow, const uint16_t *mrow, const T *xrow,
                                        int64_t chunks, int ks, int KS, int lane, int64_t K = 0, int64_t row = 0) {
-    static_assert(!P16 || HB == 1, "Panel16 only for Q5");
+    static_assert(!P16 || HB == 0 || HB == 1, "Panel16 only for Q4/Q5");
+    constexpr int64_t kTileBytes = HB ? 320 : 256;
     const int64_t groups = K / G, p = row / 16, rr = row & 15;
     float acc = 0.f;
     for (int64_t c = (int64_t)ks * warpSize + lane; c < chunks; c += (int64_t)KS * warpSize) {
@@ -268,9 +282,9 @@ __device__ inline float q4_row_partial(const uint8_t *qrow, const uint16_t *srow
         uint32_t hi_p16 = 0;
         float s, mn;
         if constexpr (P16) {
-            const uint8_t *tp = qrow + (p * chunks + c) * 320;
+            const uint8_t *tp = qrow + (p * chunks + c) * kTileBytes;
             packed = reinterpret_cast<const uint4 *>(tp)[rr];
-            hi_p16 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
+            if constexpr (HB == 1) hi_p16 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
             s = bf16_bits_to_f32(srow[(p * groups + c * kChunk / G) * 16 + rr]);
             mn = bf16_bits_to_f32(mrow[(p * groups + c * kChunk / G) * 16 + rr]);
         } else {
@@ -387,7 +401,8 @@ __global__ void __launch_bounds__(kThreads)
     linear_q4_experts_combine_kernel(const T *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                                      const int32_t *ids, const float *coef, int64_t E, int64_t A, T *y, int64_t N,
                                      int64_t K, int KS, uint32_t *err) {
-    static_assert(!P16 || HB == 1, "Panel16 only for Q5");
+    static_assert(!P16 || HB == 0 || HB == 1, "Panel16 only for Q4/Q5");
+    constexpr int64_t kTileBytes = HB ? 320 : 256;
     __shared__ float part[kThreads / 32];
     const int lane = threadIdx.x % warpSize, wave = threadIdx.x / warpSize, ks = wave % KS;
     const int64_t n = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
@@ -407,9 +422,9 @@ __global__ void __launch_bounds__(kThreads)
             const uint8_t *qrow = nullptr;
             if constexpr (P16) {
                 const int64_t p = row / 16, rr = row & 15;
-                const uint8_t *tp = q + (p * kc + cc) * 320;
+                const uint8_t *tp = q + (p * kc + cc) * kTileBytes;
                 packed = reinterpret_cast<const uint4 *>(tp)[rr];
-                hi_p16 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
+                if constexpr (HB == 1) hi_p16 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
                 s = bf16_bits_to_f32(scale[(p * groups + (int64_t)cc * kChunk / G) * 16 + rr]);
                 mn = bf16_bits_to_f32(minv[(p * groups + (int64_t)cc * kChunk / G) * 16 + rr]);
             } else {
@@ -450,12 +465,17 @@ void launch_mr(const TX *x, const Q4DeviceView &w, TY *y, int64_t M, int KS, hip
     int64_t rows_per_block = waves / KS;
     dim3 grid((unsigned)((w.N + rows_per_block - 1) / rows_per_block), (unsigned)((M + MR - 1) / MR)),
         block(kThreads);
-    switch (w.G) {
-        case 32: linear_q4_kernel<TX, TY, 32, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        case 64: linear_q4_kernel<TX, TY, 64, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        case 128: linear_q4_kernel<TX, TY, 128, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        default: STRIX_FAIL("linear_q4: group size ", w.G, " unsupported (32, 64 or 128)");
-    }
+    auto go = [&](auto p16_c) {
+        constexpr bool P16 = decltype(p16_c)::value;
+        switch (w.G) {
+            case 32: linear_q4_kernel<TX, TY, 32, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            case 64: linear_q4_kernel<TX, TY, 64, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            case 128: linear_q4_kernel<TX, TY, 128, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            default: STRIX_FAIL("linear_q4: group size ", w.G, " unsupported (32, 64 or 128)");
+        }
+    };
+    if (w.layout == WeightLayout::Panel16) go(std::true_type{});
+    else go(std::false_type{});
 }
 
 // Split-K factor: waves per output row. One wave per row leaves long-K
@@ -553,7 +573,8 @@ void linear_q4_experts(const char *fn, const void *x, const Q4DeviceView &w, int
     STRIX_CHECK(hb == 0 || hb == 1, fn, ": high bits ", hb, ", expected 0 (Q4) or 1 (Q5)");
     STRIX_CHECK(hb == 0 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
     STRIX_CHECK(E >= 1 && w.N % E == 0, fn, ": weight has ", w.N, " rows, not a multiple of E = ", E, " experts");
-    STRIX_CHECK(!p16 || (hb == 1 && (w.N / E) % 16 == 0), fn, ": Panel16 requires Q5 and (N/E) % 16 == 0");
+    STRIX_CHECK(!p16 || ((hb == 0 || hb == 1) && (w.N / E) % 16 == 0), fn,
+                ": Panel16 requires Q4/Q5 and (N/E) % 16 == 0");
     STRIX_CHECK(M >= 1 && M <= 65535, fn, ": M (tokens) = ", M, ", expected 1..65535");
     STRIX_CHECK(A >= 1 && A <= 64 && A <= E, fn, ": A (active experts per token) = ", A, ", expected 1..min(64, E=",
                 E, ")");
@@ -579,7 +600,8 @@ void linear_q4_experts(const char *fn, const void *x, const Q4DeviceView &w, int
         if (p16) go(std::integral_constant<int, 1>{}, std::true_type{});
         else go(std::integral_constant<int, 1>{}, std::false_type{});
     } else {
-        go(std::integral_constant<int, 0>{}, std::false_type{});
+        if (p16) go(std::integral_constant<int, 0>{}, std::true_type{});
+        else go(std::integral_constant<int, 0>{}, std::false_type{});
     }
     STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", E, " N=", N, " K=", w.K, " G=", w.G,
                            swiglu ? " swiglu" : "");
@@ -625,25 +647,28 @@ namespace strix::kernels {
 
 void linear_q4_experts_gather(const void *x, const Q4DeviceView &w, int64_t E, const int32_t *ids, int64_t M,
                               int64_t A, void *y, Act act, uint32_t *err, hipStream_t stream) {
-    linear_q4_experts("linear_q4_experts_gather", x, w, E, ids, nullptr, M, A, y, act, err, stream);
+    linear_q4_experts("linear_q4_experts_gather", x, w, E, ids, nullptr, M, A, y, act, err, stream, 0, false,
+                      w.layout == WeightLayout::Panel16);
 }
 
 void linear_q4_experts_gather_swiglu(const void *x, const Q4DeviceView &w, int64_t E, const int32_t *ids, int64_t M,
                                      int64_t A, void *h, Act act, uint32_t *err, hipStream_t stream) {
-    linear_q4_experts("linear_q4_experts_gather_swiglu", x, w, E, ids, nullptr, M, A, h, act, err, stream, 0, true);
+    linear_q4_experts("linear_q4_experts_gather_swiglu", x, w, E, ids, nullptr, M, A, h, act, err, stream, 0, true,
+                      w.layout == WeightLayout::Panel16);
 }
 
 void linear_q5_experts_gather_swiglu(const void *x, const Q5DeviceView &w, int64_t E, const int32_t *ids, int64_t M,
                                      int64_t A, void *h, Act act, uint32_t *err, hipStream_t stream) {
     linear_q4_experts("linear_q5_experts_gather_swiglu", x, {w.q, w.scale, w.minv, w.N, w.K, w.G}, E, ids, nullptr, M,
-                      A, h, act, err, stream, 1, true, w.layout == Q5Layout::Panel16);
+                      A, h, act, err, stream, 1, true, w.layout == WeightLayout::Panel16);
 }
 
 void linear_q4_experts_combine(const void *h, const Q4DeviceView &w, int64_t E, const int32_t *ids,
                                const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err,
                                hipStream_t stream) {
     STRIX_CHECK(coef != nullptr, "linear_q4_experts_combine: null coef");
-    linear_q4_experts("linear_q4_experts_combine", h, w, E, ids, coef, M, A, y, act, err, stream);
+    linear_q4_experts("linear_q4_experts_combine", h, w, E, ids, coef, M, A, y, act, err, stream, 0, false,
+                      w.layout == WeightLayout::Panel16);
 }
 
 void linear_q5_experts_gather(const void *x, const Q5DeviceView &w, int64_t E, const int32_t *ids, int64_t M,

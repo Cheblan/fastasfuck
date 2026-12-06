@@ -5,16 +5,18 @@
 
 #include "formats/q6.hpp"
 #include "runtime/device_buffer.hpp"
+#include "runtime/weight_layout.hpp"
 
 #include <string>
 
 namespace strix {
 
 struct Q6DeviceView {
-    const uint8_t *q = nullptr;  // N rows of 3K/4 bytes: low plane [K/2], high plane [K/4]
+    const uint8_t *q = nullptr;  // N rows of 3K/4 bytes: low plane [K/2], high plane [K/4] (or Panel16)
     const uint16_t *scale = nullptr;
     const uint16_t *minv = nullptr;
     int64_t N = 0, K = 0, G = 0;
+    WeightLayout layout = WeightLayout::RowMajor;
 };
 
 struct Q6Device {

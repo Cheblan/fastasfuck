@@ -72,7 +72,7 @@ constexpr uint32_t kOnePair = 0x3F803F80u;  // BF16 (1, 1)
 
 // One output row per KS waves of a block (as linear_q4_kernel): wave w handles row w / KS and the chunks with
 // index = w % KS (mod KS), so the KS waves of a row read adjacent 512-byte runs; partial sums meet in LDS.
-template <typename TX, typename TY, int G, int MR>
+template <typename TX, typename TY, int G, int MR, bool P16 = false>
 __global__ void __launch_bounds__(kThreads) linear_q8_kernel(const TX *x, const uint8_t *q, const uint16_t *scale,
                                                              const uint16_t *minv, TY *y, int64_t M, int64_t N,
                                                              int64_t K, int KS) {
@@ -89,9 +89,22 @@ __global__ void __launch_bounds__(kThreads) linear_q8_kernel(const TX *x, const 
     for (int r = 0; r < MR; ++r) acc[r] = 0.f;
 
     if (n < N) {  // no early return: every wave reaches the barrier below
+        const int64_t p16_p = n / 16, p16_rr = n & 15, KT = K / kChunk, groups = K / G;
         const uint4 *qrow = reinterpret_cast<const uint4 *>(q + n * K);
-        const uint16_t *srow = scale + n * (K / G);
-        const uint16_t *mrow = minv + n * (K / G);
+        const uint16_t *srow = scale + n * groups;
+        const uint16_t *mrow = minv + n * groups;
+        auto load_w = [&](int64_t k, uint4 &packed, float &s, float &mn) {
+            if constexpr (P16) {
+                const int64_t c = k / kChunk, g = k / G;
+                packed = reinterpret_cast<const uint4 *>(q + (p16_p * KT + c) * 256)[p16_rr];
+                s = bf16_bits_to_f32(scale[(p16_p * groups + g) * 16 + p16_rr]);
+                mn = bf16_bits_to_f32(minv[(p16_p * groups + g) * 16 + p16_rr]);
+            } else {
+                packed = qrow[k / kChunk];
+                s = bf16_bits_to_f32(srow[k / G]);
+                mn = bf16_bits_to_f32(mrow[k / G]);
+            }
+        };
         for (int64_t k = ((int64_t)ks * warpSize + lane) * kChunk; k < K; k += (int64_t)KS * warpSize * kChunk) {
             if constexpr (std::is_same_v<TX, uint16_t>) {
                 if constexpr (MR <= 11) {
@@ -105,10 +118,10 @@ __global__ void __launch_bounds__(kThreads) linear_q8_kernel(const TX *x, const 
                         }
                     }
 
-                    const uint4 packed = qrow[k / kChunk];
+                    uint4 packed;
+                    float s, mn;
+                    load_w(k, packed, s, mn);
                     const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
-                    const float s = bf16_bits_to_f32(srow[k / G]);
-                    const float mn = bf16_bits_to_f32(mrow[k / G]);
 
                     uint32_t cp[kChunk / 2];
 #pragma unroll
@@ -129,10 +142,10 @@ __global__ void __launch_bounds__(kThreads) linear_q8_kernel(const TX *x, const 
                         }
                     }
                 } else {
-                    const uint4 packed = qrow[k / kChunk];
+                    uint4 packed;
+                    float s, mn;
+                    load_w(k, packed, s, mn);
                     const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
-                    const float s = bf16_bits_to_f32(srow[k / G]);
-                    const float mn = bf16_bits_to_f32(mrow[k / G]);
 
                     uint32_t cp[kChunk / 2];
 #pragma unroll
@@ -159,10 +172,10 @@ __global__ void __launch_bounds__(kThreads) linear_q8_kernel(const TX *x, const 
                 continue;
             }
 
-            const uint4 packed = qrow[k / kChunk];
+            uint4 packed;
+            float s, mn;
+            load_w(k, packed, s, mn);
             const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
-            const float s = bf16_bits_to_f32(srow[k / G]);
-            const float mn = bf16_bits_to_f32(mrow[k / G]);
 
 #pragma nounroll
             for (int r = 0; r < MR; ++r) {
@@ -218,12 +231,17 @@ void launch_mr(const TX *x, const Q8DeviceView &w, TY *y, int64_t M, int KS, hip
     const int64_t rows_per_block = waves / KS;
     const dim3 grid((unsigned)((w.N + rows_per_block - 1) / rows_per_block), (unsigned)((M + MR - 1) / MR)),
         block(kThreads);
-    switch (w.G) {
-        case 32: linear_q8_kernel<TX, TY, 32, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        case 64: linear_q8_kernel<TX, TY, 64, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        case 128: linear_q8_kernel<TX, TY, 128, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        default: STRIX_FAIL("linear_q8: group size ", w.G, " unsupported (32, 64 or 128)");
-    }
+    auto go = [&](auto p16_c) {
+        constexpr bool P16 = decltype(p16_c)::value;
+        switch (w.G) {
+            case 32: linear_q8_kernel<TX, TY, 32, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            case 64: linear_q8_kernel<TX, TY, 64, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            case 128: linear_q8_kernel<TX, TY, 128, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            default: STRIX_FAIL("linear_q8: group size ", w.G, " unsupported (32, 64 or 128)");
+        }
+    };
+    if (w.layout == WeightLayout::Panel16) go(std::true_type{});
+    else go(std::false_type{});
 }
 
 template <typename TX, typename TY>

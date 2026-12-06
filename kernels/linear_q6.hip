@@ -89,7 +89,7 @@ __device__ inline uint32_t code_pair_q6(const uint32_t (&words)[4], const HighBi
 
 // One output row per KS waves of a block: wave w handles row w / KS and the chunks with
 // index = w % KS (mod KS); partial sums meet in LDS. Code i of a chunk = low nibble i | high bits i << 4.
-template <typename TX, typename TY, int G, int MR>
+template <typename TX, typename TY, int G, int MR, bool P16 = false>
 __global__ void __launch_bounds__(kThreads) linear_q6_kernel(const TX *x, const uint8_t *q, const uint16_t *scale,
                                                             const uint16_t *minv, TY *y, int64_t M, int64_t N,
                                                             int64_t K, int KS) {
@@ -106,19 +106,37 @@ __global__ void __launch_bounds__(kThreads) linear_q6_kernel(const TX *x, const 
     for (int r = 0; r < MR; ++r) acc[r] = 0.f;
 
     if (n < N) {  // no early return: every wave reaches the barrier below
+        const int64_t p16_p = n / 16, p16_rr = n & 15, KT = K / kChunk, groups = K / G;
         const uint8_t *row = q + n * (K / 2 + K * 2 / 8);  // K * 3/4 row bytes
         const uint4 *lo_row = reinterpret_cast<const uint4 *>(row);
         const uint8_t *hi_plane = row + K / 2;
-        const uint16_t *srow = scale + n * (K / G);
-        const uint16_t *mrow = minv + n * (K / G);
+        const uint16_t *srow = scale + n * groups;
+        const uint16_t *mrow = minv + n * groups;
+        auto load_w = [&](int64_t k, uint4 &lo, HighBitsQ6 &hb, float &s, float &mn) {
+            if constexpr (P16) {
+                const int64_t c = k / kChunk, g = k / G;
+                const uint8_t *tp = q + (p16_p * KT + c) * 384;
+                lo = reinterpret_cast<const uint4 *>(tp)[p16_rr];
+                const uint2 v = reinterpret_cast<const uint2 *>(tp + 256)[p16_rr];
+                hb.w[0] = v.x;
+                hb.w[1] = v.y;
+                s = bf16_bits_to_f32(scale[(p16_p * groups + g) * 16 + p16_rr]);
+                mn = bf16_bits_to_f32(minv[(p16_p * groups + g) * 16 + p16_rr]);
+            } else {
+                lo = lo_row[k / kChunk];
+                hb = HighBitsQ6::load(hi_plane, k);
+                s = bf16_bits_to_f32(srow[k / G]);
+                mn = bf16_bits_to_f32(mrow[k / G]);
+            }
+        };
         for (int64_t k = ((int64_t)ks * warpSize + lane) * kChunk; k < K; k += (int64_t)KS * warpSize * kChunk) {
             if constexpr (std::is_same_v<TX, uint16_t>) {
                 if constexpr (MR <= 11) {
-                    const uint4 lo = lo_row[k / kChunk];
-                    const HighBitsQ6 hb = HighBitsQ6::load(hi_plane, k);
+                    uint4 lo;
+                    HighBitsQ6 hb;
+                    float s, mn;
+                    load_w(k, lo, hb, s, mn);
                     const uint32_t words[4] = {lo.x, lo.y, lo.z, lo.w};
-                    const float s = bf16_bits_to_f32(srow[k / G]);
-                    const float mn = bf16_bits_to_f32(mrow[k / G]);
 
                     uint32_t cp[kChunk / 2];
 #pragma unroll
@@ -187,11 +205,11 @@ __global__ void __launch_bounds__(kThreads) linear_q6_kernel(const TX *x, const 
                         }
                     }
                 } else {
-                    const uint4 lo = lo_row[k / kChunk];
-                    const HighBitsQ6 hb = HighBitsQ6::load(hi_plane, k);
+                    uint4 lo;
+                    HighBitsQ6 hb;
+                    float s, mn;
+                    load_w(k, lo, hb, s, mn);
                     const uint32_t words[4] = {lo.x, lo.y, lo.z, lo.w};
-                    const float s = bf16_bits_to_f32(srow[k / G]);
-                    const float mn = bf16_bits_to_f32(mrow[k / G]);
 
                     uint32_t cp[kChunk / 2];
 #pragma unroll
@@ -238,11 +256,11 @@ __global__ void __launch_bounds__(kThreads) linear_q6_kernel(const TX *x, const 
             }
 
             // Fallback for non-BF16 activations (float)
-            const uint4 lo = lo_row[k / kChunk];
-            const HighBitsQ6 hb = HighBitsQ6::load(hi_plane, k);
+            uint4 lo;
+            HighBitsQ6 hb;
+            float s, mn;
+            load_w(k, lo, hb, s, mn);
             const uint32_t lw[4] = {lo.x, lo.y, lo.z, lo.w};
-            const float s = bf16_bits_to_f32(srow[k / G]);
-            const float mn = bf16_bits_to_f32(mrow[k / G]);
 #pragma nounroll
             for (int r = 0; r < MR; ++r) {
                 if (r < rows) {
@@ -294,12 +312,17 @@ void launch_mr(const char *fn, const TX *x, const Q6DeviceView &w, TY *y, int64_
     const int64_t rows_per_block = waves / KS;
     const dim3 grid((unsigned)((w.N + rows_per_block - 1) / rows_per_block), (unsigned)((M + MR - 1) / MR)),
         block(kThreads);
-    switch (w.G) {
-        case 32: linear_q6_kernel<TX, TY, 32, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        case 64: linear_q6_kernel<TX, TY, 64, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        case 128: linear_q6_kernel<TX, TY, 128, MR><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-        default: STRIX_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    }
+    auto go = [&](auto p16_c) {
+        constexpr bool P16 = decltype(p16_c)::value;
+        switch (w.G) {
+            case 32: linear_q6_kernel<TX, TY, 32, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            case 64: linear_q6_kernel<TX, TY, 64, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            case 128: linear_q6_kernel<TX, TY, 128, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
+            default: STRIX_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+        }
+    };
+    if (w.layout == WeightLayout::Panel16) go(std::true_type{});
+    else go(std::false_type{});
 }
 
 template <typename TX, typename TY>

@@ -191,7 +191,8 @@ template <typename T, int G, bool COMBINE, int HB, bool P16 = false>
 __global__ void __launch_bounds__(kThreads)
     grouped_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, const int32_t *ws,
                    int64_t A, int64_t N, int64_t K, int KS, T *y, float *partial) {
-    static_assert(!P16 || HB == 1, "Panel16 only for Q5");
+    static_assert(!P16 || HB == 0 || HB == 1, "Panel16 only for Q4/Q5");
+    constexpr int64_t kTileBytes = HB ? 320 : 256;
     __shared__ float part[kThreads / 32][R];
     __shared__ int64_t xoff[R], ooff[R];
     const int32_t n_tiles = ws[0], S = ws[1], E = ws[2];
@@ -232,9 +233,9 @@ __global__ void __launch_bounds__(kThreads)
             uint32_t hi_p16 = 0;
             float s, mn;
             if constexpr (P16) {
-                const uint8_t *tp = q + (p * KT + k / kChunk) * 320;
+                const uint8_t *tp = q + (p * KT + k / kChunk) * kTileBytes;
                 packed = reinterpret_cast<const uint4 *>(tp)[rr];
-                hi_p16 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
+                if constexpr (HB == 1) hi_p16 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
                 s = bf16_bits_to_f32(scale[(p * groups + k / G) * 16 + rr]);
                 mn = bf16_bits_to_f32(minv[(p * groups + k / G) * 16 + rr]);
             } else {
@@ -377,7 +378,8 @@ __global__ void __launch_bounds__(kWmmaThreads)
     static_assert(!(SWI && COMBINE), "SwiGLU fuses into the gather only");
     static_assert(!XH || ((COMBINE || SWI) && sizeof(T) == 2), "XH: the down's x / the SwiGLU gather's h, BF16 path");
     static_assert(HB == 0 || HB == 1, "grouped_wmma_f16_kernel: Q4 (HB=0) or Q5 (HB=1)");
-    static_assert(!P16 || HB == 1, "Panel16 only for Q5");
+    static_assert(!P16 || HB == 0 || HB == 1, "Panel16 only for Q4/Q5");
+    constexpr int64_t kTileBytes = HB ? 320 : 256;
     constexpr int kHalf = kWmmaBN / 2;  // SWI: h columns a block
     static_assert(G == 32 || G == 64 || G == 128, "group sizes: a 32-code half-step lies in one group");
     constexpr int TM = TR / 16;
@@ -455,9 +457,9 @@ __global__ void __launch_bounds__(kWmmaThreads)
         if constexpr (P16) {
             const int64_t c = k0 / 32 + chalf;
             const int64_t p = grow_c / 16, rr = grow_c & 15;
-            const uint8_t *tp = q + (p * KT + c) * 320;
+            const uint8_t *tp = q + (p * KT + c) * kTileBytes;
             cq = reinterpret_cast<const uint4 *>(tp)[rr];
-            ch = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
+            if constexpr (HB == 1) ch = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
         } else {
             cq = *reinterpret_cast<const uint4 *>(cptr_lo + k0 / 2);
             if constexpr (HB == 1) ch = *reinterpret_cast<const uint32_t *>(cptr_hi + k0 / 8);
@@ -758,7 +760,8 @@ __global__ void __launch_bounds__(kWmmaThreads)
     static_assert(!(SWI && COMBINE), "SwiGLU fuses into the gather only");
     static_assert(!XH || ((COMBINE || SWI) && sizeof(T) == 2), "XH: the down's x / the SwiGLU gather's h, BF16 path");
     static_assert(HB == 0 || HB == 1, "grouped_wmma_f16_wide256_kernel: Q4 (HB=0) or Q5 (HB=1)");
-    static_assert(!P16 || HB == 1, "Panel16 only for Q5");
+    static_assert(!P16 || HB == 0 || HB == 1, "Panel16 only for Q4/Q5");
+    constexpr int64_t kTileBytes = HB ? 320 : 256;
     static_assert(G == 32 || G == 64 || G == 128, "group sizes: a step's 32 codes lie in one group");
     constexpr int TR = RX, BW = kWmmaThreads, KC = 32, LD = KC + 8, kSegs = KC / 8;
     constexpr int kXPasses = TR * kSegs / kWmmaThreads;
@@ -809,7 +812,7 @@ __global__ void __launch_bounds__(kWmmaThreads)
     const int64_t groups = K / G, row_bytes = K / 2 + K * HB / 8, KT = K / 32;
     const int64_t p16_p = (P16 && wrow >= 0) ? wrow / 16 : 0;
     const int p16_rr = (P16 && wrow >= 0) ? (int)(wrow & 15) : 0;
-    const uint8_t *w_ptr = (P16 && wrow >= 0) ? q + (p16_p * KT) * 320 : nullptr;
+    const uint8_t *w_ptr = (P16 && wrow >= 0) ? q + (p16_p * KT) * kTileBytes : nullptr;
     const uint16_t *s_ptr = (P16 && wrow >= 0) ? scale + (p16_p * groups) * 16 + p16_rr : nullptr;
     const uint16_t *m_ptr = (P16 && wrow >= 0) ? minv + (p16_p * groups) * 16 + p16_rr : nullptr;
     uint4 qc = make_uint4(0, 0, 0, 0);  // this step's codes of row wrow
@@ -820,8 +823,8 @@ __global__ void __launch_bounds__(kWmmaThreads)
         if (wrow >= 0) {
             if constexpr (P16) {
                 qc = reinterpret_cast<const uint4 *>(w_ptr)[p16_rr];
-                qh = *reinterpret_cast<const uint32_t *>(w_ptr + 256 + p16_rr * 4);
-                w_ptr += 320;
+                if constexpr (HB == 1) qh = *reinterpret_cast<const uint32_t *>(w_ptr + 256 + p16_rr * 4);
+                w_ptr += kTileBytes;
                 if (k0 % G == 0) {
                     const int64_t g = k0 / G;
                     sb = s_ptr[g * 16];
@@ -1239,7 +1242,7 @@ template <typename T, bool COMBINE, int HB, bool SWI = false, bool XH = false>
 void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws, int64_t M, int64_t A, T *y,
                     float *partial, MoeMath math, hipStream_t stream, bool p16 = false) {
     const int64_t N = w.N / E;
-    STRIX_CHECK(!p16 || (HB == 1 && N % 16 == 0), "moe grouped: Panel16 requires Q5 and N % 16 == 0");
+    STRIX_CHECK(!p16 || ((HB == 0 || HB == 1) && N % 16 == 0), "moe grouped: Panel16 requires Q4/Q5 and N % 16 == 0");
     if (math == MoeMath::WmmaF16)
         math = COMBINE ? (M >= kWideMinMCombine ? MoeMath::WmmaF16Wide256 : MoeMath::WmmaF16Narrow)
                        : (M >= kWideMinMGather ? MoeMath::WmmaF16Wide256 : MoeMath::WmmaF16Narrow);
@@ -1278,12 +1281,8 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
                 default: grouped_wmma_f16_wide256_kernel<T, 128, COMBINE, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
             }
         };
-        if constexpr (HB == 1) {
-            if (p16) go(std::true_type{});
-            else go(std::false_type{});
-        } else {
-            go(std::false_type{});
-        }
+        if (p16) go(std::true_type{});
+        else go(std::false_type{});
         return;
     }
     if (math == MoeMath::WmmaF16Narrow) {
@@ -1301,12 +1300,8 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
                 default: grouped_wmma_f16_kernel<T, 128, COMBINE, RW, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
             }
         };
-        if constexpr (HB == 1) {
-            if (p16) go(std::true_type{});
-            else go(std::false_type{});
-        } else {
-            go(std::false_type{});
-        }
+        if (p16) go(std::true_type{});
+        else go(std::false_type{});
         return;
     }
     if (math == MoeMath::WmmaBf16) {
@@ -1500,14 +1495,15 @@ void experts_combine_grouped(const char *fn, const void *h, const Q4DeviceView &
 void linear_q4_experts_gather_grouped(const void *x, const Q4DeviceView &w, int64_t E, const void *ws,
                                       size_t ws_bytes, int64_t M, int64_t A, void *y, Act act, MoeMath math,
                                       hipStream_t stream) {
-    experts_gather_grouped<0>("linear_q4_experts_gather_grouped", x, w, E, ws, ws_bytes, M, A, y, act, math, stream);
+    experts_gather_grouped<0>("linear_q4_experts_gather_grouped", x, w, E, ws, ws_bytes, M, A, y, act, math, stream,
+                              w.layout == WeightLayout::Panel16);
 }
 
 void linear_q4_experts_gather_grouped_swiglu(const void *x, const Q4DeviceView &w, int64_t E, const void *ws,
                                               size_t ws_bytes, int64_t M, int64_t A, void *h, Act act, MoeMath math,
                                               hipStream_t stream, bool h_f16) {
     experts_gather_grouped_swiglu<0>("linear_q4_experts_gather_grouped_swiglu", x, w, E, ws, ws_bytes, M, A, h, act,
-                                     math, stream, h_f16);
+                                     math, stream, h_f16, w.layout == WeightLayout::Panel16);
 }
 
 void linear_q4_experts_combine_grouped(const void *h, const Q4DeviceView &w, int64_t E, const int32_t *ids,
@@ -1515,7 +1511,7 @@ void linear_q4_experts_combine_grouped(const void *h, const Q4DeviceView &w, int
                                        int64_t A, void *y, Act act, MoeMath math, hipStream_t stream,
                                        const MoeSharedAdd *shared, bool h_f16) {
     experts_combine_grouped<0>("linear_q4_experts_combine_grouped", h, w, E, ids, coef, ws, ws_bytes, partial, M, A,
-                               y, act, math, stream, shared, h_f16);
+                               y, act, math, stream, shared, h_f16, w.layout == WeightLayout::Panel16);
 }
 
 void linear_q5_experts_gather_grouped(const void *x, const Q5DeviceView &w, int64_t E, const void *ws,
@@ -1573,7 +1569,8 @@ void repack_q5_to_panel16(const uint8_t *src_q, const uint16_t *src_s, const uin
                           uint16_t *dst_s, uint16_t *dst_m, int64_t N, int64_t K, int64_t G, hipStream_t stream) {
     STRIX_CHECK(src_q && src_s && src_m && dst_q && dst_s && dst_m, "repack_q5_to_panel16: null pointer");
     STRIX_CHECK(N >= 16 && N % 16 == 0, "repack_q5_to_panel16: N=", N, " must be a positive multiple of 16");
-    STRIX_CHECK(K >= 128 && K % 128 == 0, "repack_q5_to_panel16: K=", K, " must be a positive multiple of 128");
+    STRIX_CHECK(K >= 64 && K % 64 == 0 && K % G == 0, "repack_q5_to_panel16: K=", K,
+                " must be a positive multiple of 64 and G=", G);
     const dim3 grid((unsigned)((K / 32 + 15) / 16), (unsigned)(N / 16)), block(256);
     switch (G) {
         case 32: repack_q5_to_p16_kernel<32><<<grid, block, 0, stream>>>(src_q, src_s, src_m, dst_q, dst_s, dst_m, N, K); break;
