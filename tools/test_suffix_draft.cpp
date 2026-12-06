@@ -13,6 +13,7 @@ namespace {
 
 using strix::SuffixAcceptance;
 using strix::SuffixIndex;
+using strix::strip_line_numbers;
 
 // Brute force: the longest earlier occurrence (ending at p < n) of H's suffix, H = seq + extra, the most recent among
 // equals, lengths capped at kMaxMatch, at least kMinMatch.
@@ -132,6 +133,29 @@ void test_acceptance_and_length() {
     for (int32_t t : {10, 20, 30, 99, 10, 20}) mm.push(t);
     STRIX_CHECK(mm.find(30, 3).len == 3, "min_match=3 finds 3-gram");
     STRIX_CHECK(mm.find(30, 4).len == 0, "min_match=4 skips 3-gram");
+
+    // Line-number stripping (opencode, nl, zcode, grep -n) & negative controls
+    const auto s_oc = strip_line_numbers("00001| int a = 1;\n00002| int b = 2;\n00003| return a + b;");
+    STRIX_CHECK(s_oc && *s_oc == "int a = 1;\nint b = 2;\nreturn a + b;", "opencode | format stripped");
+    const auto s_nl = strip_line_numbers("     1\tfoo();\n     2\tbar();\n\n     3\tbaz();");
+    STRIX_CHECK(s_nl && *s_nl == "foo();\nbar();\n\nbaz();", "nl tab format stripped");
+    const auto s_zc = strip_line_numbers("  10→x = 1\n  11→y = 2\n  12→z = 3");
+    STRIX_CHECK(s_zc && *s_zc == "x = 1\ny = 2\nz = 3", "zcode arrow format stripped");
+    const auto s_gp = strip_line_numbers("42: int x;\n43: int y;\n44: int z;");
+    STRIX_CHECK(s_gp && *s_gp == "int x;\nint y;\nint z;", "grep -n colon-space format stripped");
+    STRIX_CHECK(!strip_line_numbers("1. First item\n2. Second item\n3. Third item"), "numbered list untouched");
+    STRIX_CHECK(!strip_line_numbers("{\"port\": 5300,\n \"host\": \"0.0.0.0\"}"), "JSON untouched");
+    STRIX_CHECK(!strip_line_numbers("switch (k) {\n  case 42: return 1;\n  default: return 0;\n}"), "C++ switch untouched");
+
+    // find_against across -1 sentinel
+    SuffixIndex lv;
+    lv.sync({1, 2, 3, 4, 5, -1, 6, 7, 8, 9});
+    const std::vector<int32_t> q = {100, 1, 2, 3};
+    const SuffixIndex::Match lm = lv.find_against(q, 4, 4);
+    STRIX_CHECK(lm.len == 4 && lm.next == 4, "find_against matches stripped span");
+    std::vector<int32_t> cont;
+    lv.continuation(lm, 4, 4, cont);
+    STRIX_CHECK(cont.size() == 1 && cont[0] == 5, "continuation stops at sentinel");
 }
 
 }  // namespace

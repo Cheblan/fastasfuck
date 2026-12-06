@@ -25,9 +25,73 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace strix {
+
+// Strip line-number prefixes (e.g. `00042| `, `   42\t`, `   42→`, `42: `) from tool outputs (read_file, grep -n,
+// nl -ba) so SuffixIndex can match multi-line code spans without line numbers breaking every newline.
+// Returns std::nullopt unless >= 3 lines and >= 50% of non-empty lines carry a line-number prefix.
+inline std::optional<std::string> strip_line_numbers(std::string_view text) {
+    auto match_prefix = [](std::string_view line) -> size_t {
+        size_t p = 0;
+        while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+        const size_t d0 = p;
+        while (p < line.size() && line[p] >= '0' && line[p] <= '9') ++p;
+        if (p == d0 || p - d0 > 7) return 0;  // 1..7 digits
+        if (p >= line.size()) return 0;
+        if (line[p] == '|') {
+            ++p;
+            if (p < line.size() && line[p] == ' ') ++p;
+            return p;
+        }
+        if (line[p] == '\t') return p + 1;
+        if (line.size() - p >= 3 && (unsigned char)line[p] == 0xE2 && (unsigned char)line[p + 1] == 0x86 &&
+            (unsigned char)line[p + 2] == 0x92) {  // UTF-8 '→'
+            p += 3;
+            if (p < line.size() && line[p] == ' ') ++p;
+            return p;
+        }
+        if (line[p] == ':' && p + 1 < line.size() && (line[p + 1] == ' ' || line[p + 1] == '\t')) {
+            return p + 2;
+        }
+        return 0;
+    };
+
+    size_t non_empty = 0, matched = 0, total_stripped = 0;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        const size_t nl = text.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (!line.empty()) {
+            ++non_empty;
+            if (const size_t cut = match_prefix(line); cut > 0) {
+                ++matched;
+                total_stripped += cut;
+            }
+        }
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    if (matched < 3 || matched * 2 < non_empty) return std::nullopt;
+
+    std::string out;
+    out.reserve(text.size() - total_stripped);
+    pos = 0;
+    while (pos <= text.size()) {
+        const size_t nl = text.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        const size_t cut = line.empty() ? 0 : match_prefix(line);
+        out.append(line.substr(cut));
+        if (nl == std::string_view::npos) break;
+        out.push_back('\n');
+        pos = nl + 1;
+    }
+    return out;
+}
 
 class SuffixIndex {
 public:
@@ -64,7 +128,10 @@ public:
         const int64_t p = (int64_t)tok_.size();
         tok_.push_back(t);
         prev_.push_back(-1);
-        if (p + 1 < kMinMatch) return;
+        if (t < 0 || p + 1 < kMinMatch) return;
+        for (int i = 1; i < kMinMatch; ++i) {
+            if (tok_[(size_t)(p - i)] < 0) return;  // never index across a negative sentinel
+        }
         const uint32_t h = hash(&tok_[(size_t)(p + 1 - kMinMatch)]);
         prev_[(size_t)p] = head_[h];
         head_[h] = (int32_t)p;
@@ -73,33 +140,46 @@ public:
     void truncate(int64_t n) {
         n = std::max<int64_t>(0, n);
         for (int64_t p = (int64_t)tok_.size() - 1; p >= n; --p) {
-            if (p + 1 >= kMinMatch) head_[hash(&tok_[(size_t)(p + 1 - kMinMatch)])] = prev_[(size_t)p];
+            if (tok_[(size_t)p] >= 0 && p + 1 >= kMinMatch) {
+                bool ok = true;
+                for (int i = 1; i < kMinMatch; ++i)
+                    if (tok_[(size_t)(p - i)] < 0) {
+                        ok = false;
+                        break;
+                    }
+                if (ok) head_[hash(&tok_[(size_t)(p + 1 - kMinMatch)])] = prev_[(size_t)p];
+            }
             tok_.pop_back();
             prev_.pop_back();
         }
     }
 
-    // The longest earlier occurrence of the suffix of H = the indexed tokens + `extra` (the token about to be
-    // verified - not indexed yet). Its continuation starts at H[next], next <= size() (H[size()] is `extra`).
-    Match find(int32_t extra, int min_match = kMinMatch) const {
+    // The longest earlier occurrence of the suffix of H = `query_seq` + `extra` inside this index's `tok_`.
+    Match find_against(const std::vector<int32_t> &query_seq, int32_t extra, int min_match = kMinMatch) const {
         Match best;
         const int req_len = std::max(kMinMatch, min_match);
-        const int64_t n = (int64_t)tok_.size();  // H has n + 1 tokens, H[n] = extra
-        if (n + 1 < req_len) return best;
+        const int64_t qn = (int64_t)query_seq.size();
+        if (qn + 1 < req_len || tok_.empty()) return best;
         int32_t gram[kMinMatch];
-        for (int i = 0; i < kMinMatch - 1; ++i) gram[i] = tok_[(size_t)(n - (kMinMatch - 1) + i)];
+        for (int i = 0; i < kMinMatch - 1; ++i) gram[i] = query_seq[(size_t)(qn - (kMinMatch - 1) + i)];
         gram[kMinMatch - 1] = extra;
         int64_t p = head_[hash(gram)];
+        const bool same_buf = (&query_seq == &tok_);
         for (int c = 0; p >= 0 && c < kMaxChain; ++c, p = prev_[(size_t)p]) {
-            // H[p - t] vs H[n - t]: H[n] = extra, the rest is tok_ (p < n always: only tok_ is indexed)
             int64_t len = 0;
-            while (len < kMaxMatch && p - len >= 0 &&
-                   tok_[(size_t)(p - len)] == (len == 0 ? extra : tok_[(size_t)(n - len)]))
+            while (len < kMaxMatch && p - len >= 0 && qn - len >= 0 && tok_[(size_t)(p - len)] >= 0 &&
+                   tok_[(size_t)(p - len)] == (len == 0 ? extra : query_seq[(size_t)(qn - len)]))
                 ++len;
-            if (len >= req_len && len > best.len) best = {len, p + 1};
+            if (len >= req_len && len > best.len && (!same_buf || p + 1 <= qn)) best = {len, p + 1};
             if (best.len >= kMaxMatch) break;
         }
         return best;
+    }
+
+    // The longest earlier occurrence of the suffix of H = the indexed tokens + `extra` (the token about to be
+    // verified - not indexed yet). Its continuation starts at H[next], next <= size() (H[size()] is `extra`).
+    Match find(int32_t extra, int min_match = kMinMatch) const {
+        return find_against(tok_, extra, min_match);
     }
 
     // Up to `max` continuation tokens of m into out (H = the indexed tokens + extra, as in find).
@@ -107,7 +187,11 @@ public:
         out.clear();
         if (m.len == 0) return 0;
         const int64_t n = (int64_t)tok_.size();
-        for (int64_t q = m.next; q <= n && (int64_t)out.size() < max; ++q) out.push_back(q < n ? tok_[(size_t)q] : extra);
+        for (int64_t q = m.next; q <= n && (int64_t)out.size() < max; ++q) {
+            const int32_t tok = q < n ? tok_[(size_t)q] : extra;
+            if (tok < 0) break;
+            out.push_back(tok);
+        }
         return (int64_t)out.size();
     }
 
