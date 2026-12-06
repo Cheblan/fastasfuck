@@ -53,6 +53,22 @@ __device__ inline void load_x32(const uint16_t *x, int64_t off, float (&v)[kChun
     }
 }
 
+__device__ inline void load_x8(const float *x, int64_t off, float (&v)[8]) {
+    const float4 *p = reinterpret_cast<const float4 *>(x + off);
+    const float4 f0 = p[0], f1 = p[1];
+    v[0] = f0.x, v[1] = f0.y, v[2] = f0.z, v[3] = f0.w;
+    v[4] = f1.x, v[5] = f1.y, v[6] = f1.z, v[7] = f1.w;
+}
+__device__ inline void load_x8(const uint16_t *x, int64_t off, float (&v)[8]) {
+    const uint4 u = *reinterpret_cast<const uint4 *>(x + off);
+    const uint32_t w4[4] = {u.x, u.y, u.z, u.w};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        v[2 * j] = __uint_as_float(w4[j] << 16);
+        v[2 * j + 1] = __uint_as_float(w4[j] & 0xffff0000u);
+    }
+}
+
 // BF16 activations: the products go through v_dot2_f32_bf16, as linear_q8_kernel (kernels/linear_q8.hip): the codes
 // (0..15, exact in BF16) are converted to packed BF16 pairs once per chunk and shared by every row, x stays in its
 // packed BF16 pairs, and the group sum of x is a second dot2 against (1, 1). At M = 8 the scalar form ran 2.3x its
@@ -395,7 +411,7 @@ __global__ void __launch_bounds__(kThreads)
 
 // Combine: y[m, :] = sum_a coef[m, a] * h[m, a, :] * W[ids[m, a]]^T - one
 // output row is a single A*K-long reduction; lanes walk its chunks flattened
-// across experts, so short expert rows (K=640 is 20 chunks) still fill a wave.
+// across experts in 4x8 streaming (float xv[8]) to keep VGPR <= 64.
 template <typename T, int G, int HB, bool P16 = false>
 __global__ void __launch_bounds__(kThreads)
     linear_q4_experts_combine_kernel(const T *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
@@ -433,15 +449,21 @@ __global__ void __launch_bounds__(kThreads)
                 s = bf16_bits_to_f32(scale[row * groups + (int64_t)cc * kChunk / G]);
                 mn = bf16_bits_to_f32(minv[row * groups + (int64_t)cc * kChunk / G]);
             }
-            uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
+            const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
             const QHigh32<HB> hb = P16 ? QHigh32<HB>{hi_p16} : QHigh32<HB>::load(qrow, K, (int64_t)cc * kChunk);
-            float xv[kChunk];
-            load_x32(h, (m * A + a) * K + (int64_t)cc * kChunk, xv);
             float dot = 0.f, xsum = 0.f;
+            const int64_t hoff = (m * A + a) * K + (int64_t)cc * kChunk;
 #pragma unroll
-            for (int i = 0; i < kChunk; ++i) {
-                dot = fmaf(xv[i], (float)(((words[i / 8] >> (4 * (i % 8))) & 0xFu) | hb.at(i)), dot);
-                xsum += xv[i];
+            for (int g8 = 0; g8 < 4; ++g8) {
+                float xv[8];
+                load_x8(h, hoff + g8 * 8, xv);
+                const uint32_t wi = words[g8];
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    const float xval = xv[k];
+                    dot = fmaf(xval, (float)(((wi >> (4 * k)) & 0xFu) | hb.at(g8 * 8 + k)), dot);
+                    xsum += xval;
+                }
             }
             acc = fmaf(coef[m * A + a], fmaf(s, dot, mn * xsum), acc);
         }

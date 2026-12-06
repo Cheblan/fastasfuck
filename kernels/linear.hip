@@ -79,7 +79,7 @@ __device__ inline void load_x8(const uint16_t *x, int64_t off, float (&v)[kW8]) 
     for (int j = 0; j < 4; ++j) v[2 * j] = __uint_as_float(w4[j] << 16), v[2 * j + 1] = __uint_as_float(w4[j] & 0xffff0000u);
 }
 
-template <typename TX, typename TY, int MR>
+template <typename TX, typename TY, int MR, bool FULL = false>
 __global__ void __launch_bounds__(kThreads)
     linear_bf16w_rows_kernel(const TX *x, const uint16_t *w, TY *y, int64_t M, int64_t N, int64_t K, int KS) {
     __shared__ float part[kThreads / 32][MR];  // per wave (wave32 worst case)
@@ -87,14 +87,18 @@ __global__ void __launch_bounds__(kThreads)
     const int64_t n = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
     const int ks = wave % KS;
     const int64_t m0 = (int64_t)blockIdx.y * MR;
-    const int rows = (int)((M - m0) < MR ? (M - m0) : MR);
+    const int rows = FULL ? MR : (int)((M - m0) < MR ? (M - m0) : MR);
     float acc[MR];
 #pragma unroll
     for (int r = 0; r < MR; ++r) acc[r] = 0.f;
     if (n < N) {  // no early return: every wave reaches the barrier below
         const uint4 *wr = reinterpret_cast<const uint4 *>(w + n * K);
-        for (int64_t k = ((int64_t)ks * warpSize + lane) * kW8; k < K; k += (int64_t)KS * warpSize * kW8) {
-            const uint4 u = wr[k / kW8];
+        const int64_t step = (int64_t)KS * warpSize * kW8;
+        const int64_t k0 = ((int64_t)ks * warpSize + lane) * kW8;
+        uint4 next_u = (k0 < K) ? wr[k0 / kW8] : make_uint4(0, 0, 0, 0);
+        for (int64_t k = k0; k < K; k += step) {
+            const uint4 u = next_u;
+            if (k + step < K) next_u = wr[(k + step) / kW8];
             const uint32_t w4[4] = {u.x, u.y, u.z, u.w};
             float wv[kW8];
 #pragma unroll
@@ -102,7 +106,7 @@ __global__ void __launch_bounds__(kThreads)
                 wv[2 * j] = __uint_as_float(w4[j] << 16), wv[2 * j + 1] = __uint_as_float(w4[j] & 0xffff0000u);
 #pragma unroll
             for (int r = 0; r < MR; ++r) {
-                if (r < rows) {
+                if (FULL || r < rows) {
                     float xv[kW8];
                     load_x8(x, (m0 + r) * K + k, xv);
 #pragma unroll
@@ -115,20 +119,27 @@ __global__ void __launch_bounds__(kThreads)
     for (int r = 0; r < MR; ++r)
         for (int off = warpSize / 2; off > 0; off >>= 1) acc[r] += __shfl_xor(acc[r], off);
     if (KS == 1) {
-        if (lane == 0 && n < N)
-            for (int r = 0; r < rows; ++r) store(y, (m0 + r) * N + n, acc[r]);
+        if (lane == 0 && n < N) {
+#pragma unroll
+            for (int r = 0; r < MR; ++r)
+                if (FULL || r < rows) store(y, (m0 + r) * N + n, acc[r]);
+        }
         return;
     }
     if (lane == 0)
 #pragma unroll
         for (int r = 0; r < MR; ++r) part[wave][r] = acc[r];
     __syncthreads();
-    if (lane == 0 && ks == 0 && n < N)
-        for (int r = 0; r < rows; ++r) {
-            float v = 0.f;
-            for (int i = 0; i < KS; ++i) v += part[wave + i][r];
-            store(y, (m0 + r) * N + n, v);
+    if (lane == 0 && ks == 0 && n < N) {
+#pragma unroll
+        for (int r = 0; r < MR; ++r) {
+            if (FULL || r < rows) {
+                float v = 0.f;
+                for (int i = 0; i < KS; ++i) v += part[wave + i][r];
+                store(y, (m0 + r) * N + n, v);
+            }
         }
+    }
 }
 
 int device_warp_size() { return kernels::device_warp_size(kThreads); }
@@ -150,12 +161,21 @@ void launch_rows(const TX *x, const uint16_t *w, TY *y, int64_t M, int64_t N, in
     STRIX_CHECK(KS >= 1 && waves % KS == 0, "linear_bf16w: split-K factor ", KS, " must divide the ", waves,
                 " waves of a block");
     const int64_t rows_per_block = waves / KS;
-    if (M == 1) {
+    if (M <= 8) {
         dim3 grid((unsigned)((N + rows_per_block - 1) / rows_per_block), 1u);
-        linear_bf16w_rows_kernel<TX, TY, 1><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS);
+        switch ((int)M) {
+            case 1: linear_bf16w_rows_kernel<TX, TY, 1, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            case 2: linear_bf16w_rows_kernel<TX, TY, 2, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            case 3: linear_bf16w_rows_kernel<TX, TY, 3, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            case 4: linear_bf16w_rows_kernel<TX, TY, 4, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            case 5: linear_bf16w_rows_kernel<TX, TY, 5, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            case 6: linear_bf16w_rows_kernel<TX, TY, 6, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            case 7: linear_bf16w_rows_kernel<TX, TY, 7, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+            default: linear_bf16w_rows_kernel<TX, TY, 8, true><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS); break;
+        }
     } else {
         dim3 grid((unsigned)((N + rows_per_block - 1) / rows_per_block), (unsigned)((M + kRowsPerBlock - 1) / kRowsPerBlock));
-        linear_bf16w_rows_kernel<TX, TY, kRowsPerBlock><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS);
+        linear_bf16w_rows_kernel<TX, TY, kRowsPerBlock, false><<<grid, dim3(kThreads), 0, stream>>>(x, w, y, M, N, K, KS);
     }
 }
 
