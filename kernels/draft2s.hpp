@@ -6,8 +6,15 @@
 //            2-pass 24-bit radix histogram -> up to `cap` exact candidate IDs per row (zero overflow)
 //   Stage 3: exact Q8 dot products on those <= cap rows of W_q8[N_full, K], mapped via row_map (if non-null)
 //            fused top-kLogitCands extraction + MtpPick (with p_top1 = 1 / sum_{cand} exp((v - max)/T))
+//
+// With an LM-head LoRA (kernels/logits_lora.hpp; `lora`, the verify head only) the delta goes in twice, so the
+// head keeps doing what it does without one: onto stage 2's preview scores, so the candidates are picked by the
+// corrected scores (a token the delta lifts over the cutoff is gathered, one it sinks makes room), and onto stage
+// 3's exact dots, so a candidate's logit is the full row's (the same arithmetic: kernels/logits_lora_math.hpp).
+// Null (every caller without an adapter): no launch more, and the gather adds nothing - results bit-identical.
 
 #include "kernels/embedding.hpp"
+#include "kernels/logits_lora.hpp"
 #include "kernels/logits_topk.hpp"
 #include "kernels/mtp_pick.hpp"
 #include "runtime/q4_device.hpp"
@@ -39,9 +46,11 @@ size_t draft2s_workspace_bytes(int64_t max_T, int64_t max_V, int64_t max_R, int3
 // inv_T_dev: [T] F32 on device (only required if out_picks != nullptr).
 // err pointers may be nullptr if out_picks == nullptr; otherwise must point to valid device error slots.
 // At least one of out_cands / out_picks must be non-null.
+// lora: null, or the LM-head LoRA of these T rows (lora->z [T, rank]; lora->b indexed by vocab id, so p.row_map must
+// be null - a compact head's preview rows are not vocab ids).
 void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int64_t n_valid, const float *inv_T_dev,
                      const uint32_t *router_err, const uint32_t *expert_err, const uint32_t *attn_err,
                      const EmbeddingError *emb_err, LogitCand *out_cands, uint32_t *out_cands_nan, MtpPick *out_picks,
-                     void *ws, size_t ws_bytes, hipStream_t stream);
+                     void *ws, size_t ws_bytes, hipStream_t stream, const LogitsLora *lora = nullptr);
 
 }  // namespace strix::kernels

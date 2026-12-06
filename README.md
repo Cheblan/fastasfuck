@@ -125,6 +125,7 @@ On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 un
 | :--- | :---: | :--- |
 | `--draft-head-2stage` | `on` | Two-Stage Act-PCA draft head (`R=512, M=512`, exact Q8 gather). **100% lossless** (`KLD = 0.0000`) — verified by the exact main head. Cuts draft step time ~30–44% and saves ~126 MB VRAM vs legacy Q4 draft (`en+ru`). |
 | `--lm-head-2stage` | `on` | Two-Stage Act-PCA verify LM head (`R=512, M=1536`, exact Q8 gather over the full 248k vocab). Saves 2.2–2.7 ms per verify round (+6–12% end-to-end tok/s). Auto-falls back to full Q8 for `top_k=0`, `top_k > 20`, grammars/structured output, `logit_bias`, and FP32. |
+| `--lm-head-lora` | `off` | LM-head LoRA: path to a PEFT adapter directory on `lm_head` (e.g. the Multilingual-Fix adapters for both models). Its low-rank delta is added to every verify / decode logits row at run time, the quantized head stays untouched, and `--lm-head-2stage` stays on. `--lm-head-lora-scale` (default `1`) sets the strength. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) Section 7. |
 
 ### Two-Stage Act-PCA Vocabulary Heads (`--draft-head-2stage`, `--lm-head-2stage`)
 

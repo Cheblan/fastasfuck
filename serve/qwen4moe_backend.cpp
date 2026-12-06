@@ -261,6 +261,7 @@ std::string Qwen4MoeBackend::describe() const {
                return s;
            }() : std::string()) +
            (model_.has_lm_head_2s() ? ", lm_head_2s" : "") +
+           (model_.has_lm_head_lora() ? ", lm_head_lora r" + std::to_string(model_.lm_head_lora().rank) : std::string()) +
            (ablit_.has_value() ? ", uncensor" : "") +
            (model_.has_vision() ? ", vision tower on" : "") + [&] {
                const NgramTableRows *t = ngram_table();

@@ -25,6 +25,7 @@
 #include "kernels/embedding.hpp"
 #include "kernels/logits_topk.hpp"
 #include "kernels/logits_bias.hpp"
+#include "kernels/logits_lora.hpp"
 #include "kernels/attention_gqa.hpp"  // AttnPrecision
 #include "kernels/gdn.hpp"        // DrPrecision
 #include "kernels/norm.hpp"  // Act
@@ -37,6 +38,7 @@
 #include "runtime/q4_device.hpp"
 #include "runtime/qweight.hpp"
 #include "runtime/faf_loader.hpp"
+#include "runtime/lm_head_lora.hpp"
 #include "runtime/vision_tower.hpp"
 
 #include <array>
@@ -84,6 +86,19 @@ struct Qwen4ExpDims {
 // config.json image_token_id: the placeholder whose expanded copies mark the rows where the vision
 // tower's merged rows replace the token embeddings (the id is in the vocabulary, below vocab).
 constexpr int32_t kVisionImageTokenId = 248056;
+
+// An LM-head LoRA on the device (runtime/lm_head_lora.hpp; shared with Qwen4MoeModel): rank 0 = none.
+struct LmHeadLoraDevice {
+    int64_t rank = 0;
+    float scale = 0.0f;             // the adapter's factor times the configured strength
+    DeviceBuffer<uint16_t> a_bf16;  // lora_A [rank, d]
+    DeviceBuffer<uint16_t> b_bf16;  // lora_B [vocab, rank]
+    size_t bytes = 0;
+    uint64_t fingerprint = 0;       // LmHeadLora::fingerprint
+};
+// Checks the adapter against a model of hidden size d and `vocab` LM head rows (LmHeadLora::check_model), then
+// uploads both tensors.
+LmHeadLoraDevice upload_lm_head_lora(const LmHeadLora &lora, int64_t d, int64_t vocab);
 
 class Qwen4ExpModel {
 public:
@@ -206,6 +221,22 @@ public:
     const Head2S &lm_head_2s() const { return lm_head_2s_; }
     size_t lm_head_2s_bytes() const { return lm_head_2s_.bytes; }
 
+    // An LM-head LoRA (runtime/lm_head_lora.hpp): logits = W * h + scale * B * (A * h), the delta added at run time
+    // (kernels/logits_lora.hpp) - the quantized head is not touched, so a model without an adapter is exactly the
+    // model (no launch, no buffer), and one with it keeps its head's rows as loaded.
+    //   - Every logits row the trunk's LM head makes gets it (Qwen4ExpSession::forward_batch: decode, a prefill's
+    //     sampled rows, verify rows, batched runs; candidates and full rows alike; with lm_head_2s the two-stage
+    //     head's preview scores and its exact candidates).
+    //   - The MTP draft heads do not: a draft only proposes, the verify decides every token from the corrected
+    //     rows, so the output is the same either way and a draft step keeps its launches. What it costs is a
+    //     rejected draft where the delta moves the verify's pick past the draft's.
+    // Preconditions (each a thrown error naming the values): the adapter's d and vocab are this model's
+    // (LmHeadLora::check_model); none attached yet (one adapter, attached once at load before requests run -
+    // sessions read it without locking).
+    void set_lm_head_lora(const LmHeadLora &lora);
+    bool has_lm_head_lora() const { return lm_head_lora_.rank > 0; }
+    const LmHeadLoraDevice &lm_head_lora() const { return lm_head_lora_; }
+
 private:
     void build_head_2s(const char *fn, Head2S &out, const std::vector<uint16_t> &e_bf16, int64_t R,
                        const std::vector<int32_t> &selected_rows, int32_t M_cand, int32_t cap, int threads,
@@ -229,6 +260,7 @@ private:
     size_t draft_q8_bytes_ = 0;
     Head2S draft_head_2s_;
     Head2S lm_head_2s_;
+    LmHeadLoraDevice lm_head_lora_;  // set_lm_head_lora's (rank 0: none)
     bool truncated_ = false, shared_separate_ = false, has_mtp_ = false;
     MtpHead mtp_;
     Hc final_;
@@ -1032,6 +1064,11 @@ private:
     // lg_src_: the batched forward's compacted logits rows - each run's last nL rows gathered contiguous so
     // the LM head's weights are read once for the whole batch. kMaxLogits rows, decode-size (a few MB).
     DeviceBuffer<uint8_t> lg_src_;
+    // LM-head LoRA (the model's set_lm_head_lora): z = A * h of a forward's logits rows, [kMaxLogits, rank] FP32 -
+    // lm_head_lora_rows launches it ahead of the head and returns the kernels' view of the adapter over those rows.
+    // Allocated by the first forward that finds an adapter on the model; without one, never.
+    DeviceBuffer<float> lora_z_;
+    kernels::LogitsLora lm_head_lora_rows(const void *h, int64_t rows);
     // WMMA prefill attention over the 8-bit cache reads a staged copy (kernels/kv8.hpp Kv8View::staged_k): one
     // layer's K | V rows [0, kv8_cap_) (K in F16, V in BF16), re-filled per layer and call (kv8_dequant; kv8_stage_pays). Empty
     // unless the session has the 8-bit cache, WMMA prefill and BF16 activations, and forwards of kKv8StageMinTokens

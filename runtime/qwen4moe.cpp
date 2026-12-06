@@ -655,6 +655,16 @@ void Qwen4MoeModel::make_lm_head_2s(const std::vector<uint16_t> &e_bf16, int64_t
     build_head_2s(fn, lm_head_2s_, e_bf16, R, {}, M_cand, cap, threads, "lm_head.full_2s");
 }
 
+void Qwen4MoeModel::set_lm_head_lora(const LmHeadLora &lora) {
+    const char *fn = "Qwen4MoeModel::set_lm_head_lora";
+    STRIX_CHECK(!has_lm_head_lora(), fn, ": an LM-head LoRA of rank ", lm_head_lora_.rank,
+                " is already attached (one adapter, attached once at load)");
+    STRIX_CHECK(lm_head_.bits != 0 && lm_head_.N() == dims_.vocab && lm_head_.K() == dims_.d, fn, ": the LM head is [",
+                lm_head_.N(), ", ", lm_head_.K(), "] at ", lm_head_.bits, " bits, expected the loaded [", dims_.vocab,
+                ", ", dims_.d, "]");
+    lm_head_lora_ = upload_lm_head_lora(lora, dims_.d, dims_.vocab);
+}
+
 const Qwen4MoeModel::Layer &Qwen4MoeModel::layer(int64_t i) const {
     STRIX_CHECK(i >= 0 && i < (int64_t)layers_.size(), "Qwen4MoeModel::layer: ", i, " outside [0, ", layers_.size(), ")");
     return layers_[(size_t)i];
@@ -3548,6 +3558,11 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     const int64_t n_logits = lrow;  // the batch's returned logits rows
     const bool cands = cand_n_valid > 0 && n_logits > 0;
     const bool use_lm_2s = cands && m_.has_lm_head_2s() && act == Act::BF16 && mask_rows == 0 && bias_n == 0;
+    // The LM-head LoRA (none: nothing of it runs - no launch, no buffer): z = A * h of the logits rows, then its
+    // delta on whichever head makes them, ahead of the bias, the candidates' top-k and any copy to the host - so
+    // sampling sees the corrected rows on every path (decode, a prefill's sampled rows, verify rows, batched runs).
+    const bool lora = n_logits > 0 && m_.has_lm_head_lora();
+    const kernels::LogitsLora lora_rows = lora ? lm_head_lora_rows(logits_src, n_logits) : kernels::LogitsLora{};
     if (use_lm_2s) {
         const auto &h = m_.lm_head_2s();
         ensure_draft2s_ws(std::max<int64_t>(kMaxLogits, n_logits), h.V, h.R, h.cap);
@@ -3556,10 +3571,12 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         kernels::Draft2SParams params{h.E_bf16.get(), h.P_q4.view(), m_.lm_head().q8,
                                       h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
         kernels::draft2s_forward(logits_src, params, n_logits, std::min(cand_n_valid, h.V), nullptr, nullptr, nullptr,
-                                 nullptr, nullptr, cd, nan_ptr, nullptr, draft2s_ws_.get(), draft2s_ws_bytes_, stream_);
+                                 nullptr, nullptr, cd, nan_ptr, nullptr, draft2s_ws_.get(), draft2s_ws_bytes_, stream_,
+                                 lora ? &lora_rows : nullptr);
     } else {
         if (n_logits > 0) {
             lin(logits_src, m_.lm_head(), logits_.get(), n_logits, Act::F32);
+            if (lora) kernels::logits_lora(logits_.get(), n_logits, D.vocab, D.vocab, lora_rows, stream_);
         }
         if (cands) {
             auto *cd = reinterpret_cast<kernels::LogitCand *>(cand_dev_.get());
@@ -4110,6 +4127,16 @@ void Qwen4MoeSession::ensure_draft2s_ws(int64_t max_T, int64_t max_V, int64_t ma
     }
 }
 
+kernels::LogitsLora Qwen4MoeSession::lm_head_lora_rows(const void *h, int64_t rows) {
+    const LmHeadLoraDevice &l = m_.lm_head_lora();
+    STRIX_CHECK(rows >= 1 && rows <= kMaxLogits, "Qwen4MoeSession::lm_head_lora_rows: ", rows, " rows, expected 1..",
+                kMaxLogits);
+    const size_t need = (size_t)(kMaxLogits * l.rank);
+    if (lora_z_.size() < need) lora_z_ = DeviceBuffer<float>(need, "lm_head LoRA z");
+    kernels::linear_bf16w(h, l.a_bf16.get(), lora_z_.get(), rows, l.rank, m_.dims().d, m_.act(), Act::F32, stream_);
+    return {l.b_bf16.get(), lora_z_.get(), l.rank, l.scale};
+}
+
 std::vector<uint16_t> Qwen4MoeSession::capture_calibration_hidden_states(const std::vector<int32_t> &prompt_ids,
                                                                         int mtp_probe_steps) {
     STRIX_CHECK(m_.act() == Act::BF16, "capture_calibration_hidden_states: BF16 activations required");
@@ -4376,6 +4403,8 @@ int64_t Qwen4MoeSession::mtp_batch_body(const std::vector<MtpDraftRun> &runs) {
     const int64_t T = (int64_t)runs.size();
     const QWeightView &draft = m_.draft_head_q4();
     const bool is_compact = !m_.compact_to_vocab().empty();
+    // No LM-head LoRA on a draft, here or in the two-stage draft head (the model's set_lm_head_lora): a draft only
+    // proposes, the verify's corrected row decides the token - and a draft step keeps its launches.
     QWeightView head = (draft.bits != 0 && (is_compact || mtp_vocab_ <= draft.N())) ? draft : m_.lm_head();
     const int64_t target_rows = is_compact ? draft.N() : mtp_vocab_;
     STRIX_CHECK(head.K() == m_.lm_head().K() && target_rows <= head.N(),
@@ -4790,6 +4819,8 @@ void Qwen4MoeSession::run_mtp(int seq, int32_t token_id, int64_t step) {
     hc_mix(mtp.hc_mixer, false);
     const QWeightView &draft = m_.draft_head_q4();
     const bool is_compact = !m_.compact_to_vocab().empty();
+    // No LM-head LoRA on a draft, here or in the two-stage draft head (the model's set_lm_head_lora): a draft only
+    // proposes, the verify's corrected row decides the token - and a draft step keeps its launches.
     QWeightView head = (draft.bits != 0 && (is_compact || mtp_vocab_ <= draft.N())) ? draft : m_.lm_head();
     const int64_t target_rows = is_compact ? draft.N() : mtp_vocab_;
     STRIX_CHECK(head.K() == m_.lm_head().K() && target_rows <= head.N(), "Qwen4MoeSession::forward_mtp: draft head [",
