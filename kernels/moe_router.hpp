@@ -62,4 +62,11 @@ void moe_shared_add_inject(void *y, const void *s, const float *gate_logit, int6
                            uint32_t gate_index, void *x, const float *w_in, int64_t H, Act act, uint32_t *err,
                            hipStream_t stream);
 
+// Fused linear_bf16w (BF16 x, BF16 w -> FP32 logits [M, E+1]) + moe_router for M = 1..8, E <= 512, K % 8 == 0.
+// Populates logits [M, E+1] identically to linear_bf16w and runs moe_router in the last-finishing block.
+// done_cnt must point to a 1-word device buffer initialized to 0 (self-resetting).
+void linear_bf16w_moe_router(const uint16_t *x, const uint16_t *w, float *logits, int64_t M, int64_t E, int64_t K,
+                             int64_t k, bool has_shared, int32_t shared_id, int32_t *ids, float *coef, uint32_t *err,
+                             uint32_t *done_cnt, hipStream_t stream);
+
 }  // namespace strix::kernels

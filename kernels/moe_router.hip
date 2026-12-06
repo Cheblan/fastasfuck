@@ -1,6 +1,7 @@
 #include "kernels/moe_router.hpp"
 
 #include "common/hip_check.hpp"
+#include "kernels/device_info.hpp"
 
 #include <climits>
 #include <cmath>
@@ -287,6 +288,206 @@ void check_router_error(const uint32_t *err, const char *what) {
 void report_router_error(const uint32_t e[3], const char *what) {
     STRIX_CHECK(e[0] == 0, what, ": non-finite router logit at token ", e[1], ", expert ", e[2],
                 " (E = the shared-expert gate); that token's ids are -1 and its coefficients NaN");
+}
+
+namespace {
+
+constexpr int kFusedLinThreads = 256;
+constexpr int kW8 = 8;
+
+template <int MR, int NV>
+__global__ void __launch_bounds__(kFusedLinThreads)
+    linear_bf16w_moe_router_kernel(const uint16_t *x, const uint16_t *w, float *logits, int64_t E, int64_t K, int KS,
+                                   int k, bool has_shared, int32_t shared_id, int32_t *ids, float *coef, int A,
+                                   uint32_t *err, uint32_t *done_cnt) {
+    __shared__ float part[kFusedLinThreads / 32][MR];
+    const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
+    const int64_t N = E + 1;
+    const int64_t n = (int64_t)blockIdx.x * (kFusedLinThreads / 32 / KS) + wave / KS;
+    const int ks = wave % KS;
+
+    float acc[MR];
+#pragma unroll
+    for (int r = 0; r < MR; ++r) acc[r] = 0.f;
+    if (n < N) {
+        const uint4 *wr = reinterpret_cast<const uint4 *>(w + n * K);
+        const int64_t step = (int64_t)KS * 32 * kW8;
+        const int64_t k0 = ((int64_t)ks * 32 + lane) * kW8;
+        uint4 next_u = (k0 < K) ? wr[k0 / kW8] : make_uint4(0, 0, 0, 0);
+        for (int64_t kk = k0; kk < K; kk += step) {
+            const uint4 u = next_u;
+            if (kk + step < K) next_u = wr[(kk + step) / kW8];
+            const uint32_t w4[4] = {u.x, u.y, u.z, u.w};
+            float wv[kW8];
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+                wv[2 * j] = __uint_as_float(w4[j] << 16), wv[2 * j + 1] = __uint_as_float(w4[j] & 0xffff0000u);
+#pragma unroll
+            for (int r = 0; r < MR; ++r) {
+                const uint4 xu = *reinterpret_cast<const uint4 *>(x + r * K + kk);
+                const uint32_t x4[4] = {xu.x, xu.y, xu.z, xu.w};
+                float xv[kW8];
+#pragma unroll
+                for (int j = 0; j < 4; ++j)
+                    xv[2 * j] = __uint_as_float(x4[j] << 16), xv[2 * j + 1] = __uint_as_float(x4[j] & 0xffff0000u);
+#pragma unroll
+                for (int j = 0; j < kW8; ++j) acc[r] = fmaf(xv[j], wv[j], acc[r]);
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < MR; ++r)
+        for (int off = 16; off > 0; off >>= 1) acc[r] += __shfl_xor(acc[r], off, 32);
+    if (KS == 1) {
+        if (lane == 0 && n < N) {
+#pragma unroll
+            for (int r = 0; r < MR; ++r) logits[r * N + n] = acc[r];
+        }
+    } else {
+        if (lane == 0)
+#pragma unroll
+            for (int r = 0; r < MR; ++r) part[wave][r] = acc[r];
+        __syncthreads();
+        if (lane == 0 && ks == 0 && n < N) {
+#pragma unroll
+            for (int r = 0; r < MR; ++r) {
+                float v = 0.f;
+                for (int i = 0; i < KS; ++i) v += part[wave + i][r];
+                logits[r * N + n] = v;
+            }
+        }
+    }
+
+    __syncthreads();
+    __threadfence();
+    __shared__ bool is_last;
+    if (threadIdx.x == 0) {
+        const uint32_t done = atomicAdd(done_cnt, 1u) + 1u;
+        is_last = (done == gridDim.x);
+    }
+    __syncthreads();
+    if (!is_last) return;
+    if (threadIdx.x == 0) *done_cnt = 0u;
+
+    // One wave32 per token m = 0..MR-1 (MR <= 8 <= 8 waves/block).
+    if (wave >= MR) return;
+    const int64_t m = wave;
+    const float *row = logits + m * N;
+
+    float v[NV];
+    int bad = INT_MAX;
+#pragma unroll
+    for (int j = 0; j < NV; ++j) {
+        const int e = lane + j * kLanes;
+        const float lv_e = e < E ? row[e] : -INFINITY;
+        v[j] = lv_e;
+        if (e < E && !isfinite(lv_e) && e < bad) bad = e;
+    }
+    float sl = 0.f;
+    if (has_shared) {
+        sl = row[E];
+        if (!isfinite(sl) && E < bad) bad = (int)E;
+    }
+    for (int off = kLanes / 2; off > 0; off >>= 1) bad = min(bad, __shfl_xor(bad, off, kLanes));
+    int32_t *id_row = ids + m * A;
+    float *coef_row = coef + m * A;
+    if (bad != INT_MAX) {
+        if (lane == 0 && atomicCAS(&err[0], 0u, 1u) == 0u) {
+            err[1] = (uint32_t)m;
+            err[2] = (uint32_t)bad;
+        }
+        for (int a = lane; a < A; a += kLanes) {
+            id_row[a] = -1;
+            coef_row[a] = __builtin_nanf("");
+        }
+        return;
+    }
+
+    auto lane_best = [&](float &bv, int &bi) {
+        bv = -INFINITY, bi = INT_MAX;
+#pragma unroll
+        for (int j = 0; j < NV; ++j)
+            if (v[j] > bv) bv = v[j], bi = lane + j * kLanes;
+    };
+    float lv;
+    int li;
+    lane_best(lv, li);
+    float my_v = -INFINITY, top = 0.f;
+    int my_i = -1;
+    for (int r = 0; r < k; ++r) {
+        float bv = lv;
+        int bi = li;
+        for (int off = kLanes / 2; off > 0; off >>= 1) {
+            const float ov = __shfl_xor(bv, off, kLanes);
+            const int oi = __shfl_xor(bi, off, kLanes);
+            if (ov > bv || (ov == bv && oi < bi)) bv = ov, bi = oi;
+        }
+        if (r == 0) top = bv;
+        if (lane == r) my_v = bv, my_i = bi;
+        if (bi == li) {
+#pragma unroll
+            for (int j = 0; j < NV; ++j)
+                if (lane + j * kLanes == bi) v[j] = -INFINITY;
+            lane_best(lv, li);
+        }
+    }
+
+    const float ex = lane < k ? expf(my_v - top) : 0.f;
+    float sum = ex;
+    for (int off = kLanes / 2; off > 0; off >>= 1) sum += __shfl_xor(sum, off, kLanes);
+    if (lane < k) {
+        id_row[lane] = my_i;
+        coef_row[lane] = ex / sum;
+    }
+    if (has_shared && lane == 0) {
+        id_row[k] = shared_id;
+        coef_row[k] = 1.0f / (1.0f + expf(-sl));
+    }
+}
+
+}  // namespace
+
+void linear_bf16w_moe_router(const uint16_t *x, const uint16_t *w, float *logits, int64_t M, int64_t E, int64_t K,
+                             int64_t k, bool has_shared, int32_t shared_id, int32_t *ids, float *coef, uint32_t *err,
+                             uint32_t *done_cnt, hipStream_t stream) {
+    STRIX_CHECK(M >= 1 && M <= 8, "linear_bf16w_moe_router: M = ", M, ", expected 1..8");
+    STRIX_CHECK(E >= 1 && E <= 512, "linear_bf16w_moe_router: E = ", E, ", expected 1..512");
+    STRIX_CHECK(K % kW8 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0 &&
+                    reinterpret_cast<uintptr_t>(w) % 16 == 0,
+                "linear_bf16w_moe_router: alignment/K requirement failed");
+    STRIX_CHECK(device_warp_size(kFusedLinThreads) == 32, "linear_bf16w_moe_router: needs wave32");
+    const int waves = kFusedLinThreads / 32;
+    const int64_t per_wave_load = 32 * kW8;
+    int KS = 1;
+    while (KS < 8 && K > 5 * per_wave_load * KS) KS *= 2;
+    const int64_t rows_per_block = waves / KS;
+    const int64_t N = E + 1;
+    const int A = (int)k + (has_shared ? 1 : 0);
+    const int nv = E <= 128 ? 4 : E <= 256 ? 8 : 16;
+    dim3 grid((unsigned)((N + rows_per_block - 1) / rows_per_block)), block(kFusedLinThreads);
+
+    auto launch_nv = [&](auto mr_tag, auto nv_tag) {
+        linear_bf16w_moe_router_kernel<decltype(mr_tag)::value, decltype(nv_tag)::value><<<grid, block, 0, stream>>>(
+            x, w, logits, E, K, KS, (int)k, has_shared, shared_id, ids, coef, A, err, done_cnt);
+    };
+    auto by_nv = [&](auto mr_tag) {
+        switch (nv) {
+            case 4: launch_nv(mr_tag, std::integral_constant<int, 4>{}); break;
+            case 8: launch_nv(mr_tag, std::integral_constant<int, 8>{}); break;
+            default: launch_nv(mr_tag, std::integral_constant<int, 16>{}); break;
+        }
+    };
+    switch ((int)M) {
+        case 1: by_nv(std::integral_constant<int, 1>{}); break;
+        case 2: by_nv(std::integral_constant<int, 2>{}); break;
+        case 3: by_nv(std::integral_constant<int, 3>{}); break;
+        case 4: by_nv(std::integral_constant<int, 4>{}); break;
+        case 5: by_nv(std::integral_constant<int, 5>{}); break;
+        case 6: by_nv(std::integral_constant<int, 6>{}); break;
+        case 7: by_nv(std::integral_constant<int, 7>{}); break;
+        default: by_nv(std::integral_constant<int, 8>{}); break;
+    }
+    STRIX_HIP_CHECK_LAUNCH("linear_bf16w_moe_router M=", M, " E=", E, " K=", K);
 }
 
 }  // namespace strix::kernels
