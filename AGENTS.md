@@ -15,12 +15,11 @@ This repository is **fastasfuck**, an independent, production-grade LLM inferenc
 
 All contributors and AI agents must adhere strictly to the following branch lifecycle:
 
-| Branch Prefix | Purpose and Verification Level | Permitted Actions |
+| Branch / Tag | Purpose and Verification Level | Permitted Actions |
 | :--- | :--- | :--- |
-| `feat/*` | **Theories, isolated experiments, and prototypes.** Standalone HIP/C++ testbeds, kernel exploration, parameter sweeps. Fast iteration. | Can be wild, dirty, or non-functional. Must prove concept via micro-benchmark before graduating. |
-| `preprod/*` | **Integrated candidate builds.** A theoretical optimization or kernel integrated into the full engine (`strix_server`). Tested under realistic continuous loads. | Must compile cleanly under `CMakePresets.json` with `-O3`. Must pass Bit-Identity validation. |
-| `prod/*` | **Production-ready staging.** Changes fully validated, candidate for immediate merge into `main`. Actively stress-tested under **REAL multi-agent production workloads** (not synthetic toy loops). | Must maintain 100.000% Bit-Identity, zero memory leaks, zero GpuArbiter deadlocks under 4–6 agent concurrency. |
-| `main` | **The single source of truth.** The stable, battle-tested, high-performance production release. | Fast-forward or clean squashed merge from `prod/*` only. Never commit untested experimental code directly. |
+| `feat/*` | **Working development branches.** Theories, isolated experiments, prototypes, kernel exploration, and parameter sweeps. Fast iteration. | Can be rough or experimental. Must prove concept via micro-benchmark and Bit-Identity before merging into `main`. |
+| `main` | **Rolling integration / pre-release production.** Functionally production-ready, but still where subtle regressions or edge-case bugs may surface under live workloads before a release is cut. | Only verified `feat/*` PRs (100% Bit-Identity, `0` spills, `CMakePresets.json` release build). Do not recommend `main` to end users for unattended production. |
+| **Release tags (`1.x.y`, e.g. `1.6.0`)** | **Full production releases.** Stable, battle-tested, verified under real multi-agent concurrency with zero expected surprises. | Immutable release snapshots. If any bug or surprise ever surfaces on a release tag, file a GitHub Issue immediately and we will fix it. |
 
 ---
 

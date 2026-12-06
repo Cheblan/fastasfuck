@@ -191,11 +191,16 @@ ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepag
 ### 2. Install Native Arch ROCm Packages & Build
 fastasfuck builds natively on Arch Linux using official ROCm packages for `gfx1151` (tested with ROCm 10.1 / HIP 7.16):
 
+> [!IMPORTANT]
+> **Do not build from `main` for production use — always check out the latest release tag** (e.g. `1.6.0`).
+> `main` is our rolling integration branch where new features land and subtle regressions can still surface before a release is cut. Release tags are fully verified production snapshots with no expected surprises — and if you ever hit a bug on a release tag, please open a GitHub Issue so we can fix it right away.
+
 ```sh
 # Install native Arch ROCm packages
 sudo pacman -S rocm-hip-sdk hip-runtime-amd rocm-llvm cmake ninja
 
 git clone https://github.com/Cheblan/fastasfuck && cd fastasfuck
+git checkout "$(git describe --tags --abbrev=0)"
 cmake --preset prod && cmake --build --preset prod
 ```
 
