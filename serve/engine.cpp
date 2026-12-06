@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace strix {
 
@@ -221,13 +222,15 @@ void Engine::submit(GenerationRequest req, std::shared_ptr<GenerationSink> sink)
         STRIX_CHECK(!stop_, "Engine::submit: shutting down");
         STRIX_CHECK(fatal_.empty(), "Engine::submit: the GPU failed on an earlier request (", fatal_,
                     "); nothing runs until the server restarts");
-        // One line from the HTTP thread for a request that waits; its block prints when it starts.
-        if (stats_.busy >= stats_.slots || !queue_.empty()) {
+        // One line from the HTTP thread for a request that waits (no slot yet); its start line prints when it runs.
+        if ((stats_.busy >= stats_.slots || !queue_.empty()) && log_enabled(LogLevel::Info)) {
             std::string running;
             for (const auto &sl : slots_)
-                if (sl->running_id) running += (running.empty() ? "" : ", ") + std::to_string(sl->running_id);
-            slog(LogLevel::Info, "Request %lld queued: %s ahead of it (Request%s %s running)", (long long)req.id,
-                 fmt_n((long long)queue_.size() + stats_.busy).c_str(), stats_.busy > 1 ? "s" : "", running.c_str());
+                if (sl->running_id) running += (running.empty() ? "" : ",") + std::to_string(sl->running_id);
+            LogEvent(LogLevel::Info, "queued", req.id, -1)
+                .num("ahead", (long long)queue_.size() + stats_.busy)
+                .str("running", running.empty() ? "-" : running)
+                .emit();
         }
         queue_.push_back({std::move(req), std::move(sink), now_s(), "", false, ""});
         ++stats_.queued;
@@ -292,18 +295,17 @@ void Engine::dispatch_locked() {
             if (mine != nullptr) {
                 if (held_logged_ != req.id) {
                     held_logged_ = req.id;
-                    if (mine_point > 0)
-                        slog(LogLevel::Info, "Request %lld waits for slot %d: it rewrote Request %lld's conversation, "
-                             "and a resume point at %s tokens lies on that slot's K/V", (long long)req.id, mine->index,
-                             (long long)mine->running_id, fmt_n(mine_point).c_str());
-                    else if (mine_user)
-                        slog(LogLevel::Info, "Request %lld waits for slot %d: it rewrote Request %lld's last user "
-                             "message while that slot saves its states (its user-turn snapshot at %s tokens)",
-                             (long long)req.id, mine->index, (long long)mine->running_id, fmt_n(mine->user_pos).c_str());
-                    else
-                        slog(LogLevel::Info, "Request %lld waits for slot %d: it continues Request %lld's conversation "
-                             "(%s tokens), still running there", (long long)req.id, mine->index, (long long)mine->running_id,
-                             fmt_n((long long)mine->running_key.size()).c_str());
+                    // why: rewrite (a resume point on that slot's K/V, at=its position), rewrite-user (the last user
+                    // message rewritten while that slot saves its states, at=its user-turn snapshot), continues
+                    // (the conversation still running there, at=its tokens).
+                    LogEvent(LogLevel::Info, "wait", req.id, -1)
+                        .num("for_slot", (long long)mine->index)
+                        .num("behind", (long long)mine->running_id)
+                        .word("why", mine_point > 0 ? "rewrite" : mine_user ? "rewrite-user" : "continues")
+                        .num("at", mine_point > 0 ? mine_point
+                                   : mine_user    ? mine->user_pos
+                                                  : (long long)mine->running_key.size())
+                        .emit();
                 }
                 return;  // FIFO: the requests behind it wait too
             }
@@ -342,8 +344,8 @@ void Engine::dispatch_locked() {
         }
         Slot *best = cont ? cont : pointed ? pointed : empty ? empty : lru;
         if (best == nullptr) return;  // FIFO: the oldest request waits for a slot, the ones behind it too
-        std::string why;
-        if (slots_.size() > 1) {
+        std::string why;  // the debug "slot" line's text: built only when it prints
+        if (slots_.size() > 1 && log_enabled(LogLevel::Debug)) {
             std::string idle;  // the other idle slots and what they hold
             for (const auto &sl : slots_)
                 if (sl.get() != best && !sl->busy)
@@ -467,7 +469,7 @@ void Engine::deliver(Job &job, const GenerationResult &r) {
 }
 
 void Engine::worker(Slot &sl) {
-    if (slots_.size() > 1) log_slot_tag() = sl.index;  // this thread's log lines carry the slot
+    log_context().slot = sl.index;  // this thread's log lines carry the slot (and req=<id> while a request runs)
     for (;;) {
         std::unique_ptr<Job> job;
         {
@@ -493,6 +495,7 @@ void Engine::worker(Slot &sl) {
             if (sl.job == nullptr) return;  // stopping: an assigned job still runs
             job = std::move(sl.job);
         }
+        const LogScope log_scope(job->req.id, sl.index);  // every line until the next job: req=<id> slot=<n>
         bool released = false;  // the slot's busy bookkeeping ran (normal path, fatal path, or the guard)
         // The per-job bookkeeping under mu_ (the slot goes idle, stats move, the queue gets its chance).
         const auto release_slot = [&](int64_t snap, int64_t user_snap, bool reset_heat) {
@@ -524,9 +527,9 @@ void Engine::worker(Slot &sl) {
         // so escaping here needs a genuinely unexpected error - and still must not take the process down:
         // fail the request exactly once, mark the slot for reset, keep serving the rest.
         const auto escape = [&](const std::string &what) {
-            slog_row(LogLevel::Error, "error", "the worker caught an error outside the request path: %s - the "
-                                                "request is failed, the slot resets before its next job",
-                     what.c_str());
+            slog_event(LogLevel::Error, "error", "the worker caught an error outside the request path: %s - the "
+                                                  "request is failed, the slot resets before its next job",
+                       what.c_str());
             if (job && !job->result_sent) {
                 GenerationResult r;
                 r.total_ms = (now_s() - job->enqueued) * 1e3;
@@ -669,10 +672,10 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
             bytes += small.size();
         });
         if (done && !over.empty()) {
-            slog_row(LogLevel::Info, "resume", "%s of %s tokens from a resume point (a message boundary) over %s",
-                     fmt_n(kp).c_str(), fmt_n(P).c_str(), over.c_str());
-            slog_row(LogLevel::Info, "", "%s MB loaded in %s ms", fmt_rate(bytes / 1e6, 0).c_str(),
-                     fmt_rate((now_s() - t0) * 1e3, 0).c_str());
+            if (log_enabled(LogLevel::Debug))
+                slog_event(LogLevel::Debug, "resume", "%s of %s tokens from a resume point (a message boundary) over %s; "
+                           "%s MB loaded in %s ms", fmt_n(kp).c_str(), fmt_n(P).c_str(), over.c_str(),
+                           fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
             sl.seq.assign(prompt.begin(), prompt.begin() + kp);
             src = ram ? kResumeRam : kResumeDisk;
             return kp;
@@ -680,9 +683,9 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
         // Not used: nothing holds the point's K/V any more, or the point left RAM since the lookup. Either way the
         // slot is unchanged (a donor loads only inside with_point, after the point is pinned, and a failed lookup
         // loads nothing), so the usual resume below still holds.
-        if (done)
-            slog_row(LogLevel::Debug, "resume", "a resume point at %s tokens: no live state or entry holds its K/V",
-                     fmt_n(kp).c_str());
+        if (done && log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "resume", "a resume point at %s tokens: no live state or entry holds its K/V",
+                       fmt_n(kp).c_str());
     }
     // In the prompt cache (RAM, else disk), if it covers more.
     if (cache_) {
@@ -713,14 +716,15 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
                 if (from > 0) delta_from = from;
             }, &ram);
             if (loaded) {
-                slog_row(LogLevel::Info, "resume", "%s of %s tokens from the prompt cache's %s", fmt_n(dn).c_str(),
-                         fmt_n(P).c_str(), ram ? "RAM" : "disk");
-                const std::string what =
-                    paged                 ? "a parked conversation (its K/V pages mapped back)"
-                      : delta_from > 0    ? "the entry of " + fmt_n(delta_from) + " tokens + a delta"
-                                          : std::string("a whole entry");
-                slog_row(LogLevel::Info, "", "%s, %s MB loaded in %s ms", what.c_str(), fmt_rate(bytes / 1e6, 0).c_str(),
-                         fmt_rate((now_s() - t0) * 1e3, 0).c_str());
+                if (log_enabled(LogLevel::Debug)) {
+                    const std::string what =
+                        paged                 ? "a parked conversation (its K/V pages mapped back)"
+                          : delta_from > 0    ? "the entry of " + fmt_n(delta_from) + " tokens + a delta"
+                                              : std::string("a whole entry");
+                    slog_event(LogLevel::Debug, "resume", "%s of %s tokens from the prompt cache's %s: %s, %s MB loaded "
+                               "in %s ms", fmt_n(dn).c_str(), fmt_n(P).c_str(), ram ? "RAM" : "disk", what.c_str(),
+                               fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
+                }
                 sl.seq.assign(prompt.begin(), prompt.begin() + dn);
                 src = ram ? kResumeRam : kResumeDisk;
                 return dn;
@@ -729,12 +733,14 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
     }
     (void)id;
     const auto none = [&] {
-        slog_row(LogLevel::Info, "resume", "none: no saved state is a prefix of this prompt - all %s tokens prefilled",
-                 fmt_n(P).c_str());
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "resume", "none: no saved state is a prefix of this prompt - all %s tokens "
+                       "prefilled", fmt_n(P).c_str());
     };
     if (how == -1 && best > 0) {
-        slog_row(LogLevel::Info, "resume", "%s of %s tokens from the live session (where the last request ended)",
-                 fmt_n(best).c_str(), fmt_n(P).c_str());
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "resume", "%s of %s tokens from the live session (where the last request ended)",
+                       fmt_n(best).c_str(), fmt_n(P).c_str());
         src = kResumeLive;
         return best;
     }
@@ -745,11 +751,12 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
     if (how >= 0) {
         sl.be->restore_snapshot((int)how);
         sl.seq.resize((size_t)best);
-        slog_row(LogLevel::Info, "resume", "%s of %s tokens from the GPU snapshot at %s", fmt_n(best).c_str(),
-                 fmt_n(P).c_str(),
-                 how == LmBackend::kTurnSlot     ? "the previous prompt's end"
-                 : how == LmBackend::kSystemSlot ? "the system prompt's end"
-                                                 : "the start of the previous prompt's last user message");
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "resume", "%s of %s tokens from the GPU snapshot at %s", fmt_n(best).c_str(),
+                       fmt_n(P).c_str(),
+                       how == LmBackend::kTurnSlot     ? "the previous prompt's end"
+                       : how == LmBackend::kSystemSlot ? "the system prompt's end"
+                                                       : "the start of the previous prompt's last user message");
         src = how == LmBackend::kTurnSlot ? kResumeVramTurn : how == LmBackend::kSystemSlot ? kResumeVramSys
                                                                                              : kResumeVramUser;
         return best;
@@ -776,7 +783,7 @@ void Engine::capture(Slot &sl, const GenerationRequest &req, const std::vector<C
                                std::chrono::system_clock::now().time_since_epoch()).count();
         write_capture(options_.capture_dir, rec, ms);
     } catch (const std::exception &e) {
-        slog_row(LogLevel::Error, "capture", "ERROR: failed: %s", e.what());
+        slog_event(LogLevel::Error, "capture", "failed: %s", e.what());
     }
 }
 
@@ -799,16 +806,14 @@ void Engine::report_resume_loss(const std::vector<int32_t> &prompt, int64_t star
     if (text.empty()) return;
     const int64_t lost = std::min(common, P - 1) - start;
     const bool warn = lost >= kResumeLossWarnTokens;
-    // "resume lost N tokens: why" - the label says "resume"; the why goes on its own row.
-    std::string head = text.rfind("resume ", 0) == 0 ? text.substr(7) : text, why;
-    if (const size_t colon = head.find(": "); colon != std::string::npos) why = head.substr(colon + 2), head.resize(colon);
-    slog_row(warn ? LogLevel::Warning : LogLevel::Info, "resume", "%s%s", warn ? "WARNING: " : "", head.c_str());
-    if (!why.empty()) slog_row(warn ? LogLevel::Warning : LogLevel::Info, "", "%s", why.c_str());
+    // "resume lost N tokens: why" - the event says "resume". A big loss is a warning, a small one resume detail.
+    slog_event(warn ? LogLevel::Warning : LogLevel::Debug, "resume", "%s",
+               text.rfind("resume ", 0) == 0 ? text.c_str() + 7 : text.c_str());
     (void)id;
 }
 
 bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, PromptCache::Kind kind, const char *what,
-                        bool one_shot, int64_t req_id, int &rows, bool hold_turn, bool allow_park) {
+                        bool one_shot, int64_t req_id, bool hold_turn, bool allow_park) {
     STRIX_CHECK(cache_ != nullptr, "Engine::save_state: no prompt cache");
     STRIX_CHECK(tokens != nullptr || n <= 0, "Engine::save_state: null tokens for a ", n, "-token ", what);
     // Already cached first: a request resumed exactly at its turn entry has no snapshot there, and needs none.
@@ -819,8 +824,9 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
                                                               : "";
     if (skip == nullptr) return false;  // already cached
     if (*skip) {
-        slog_row(LogLevel::Debug, rows++ ? "" : "cache", "%s, %s tokens: not saved - %s (snapshot at %s)", what,
-                 fmt_n(n).c_str(), skip, fmt_n(sl.be->snapshot_pos(slot)).c_str());
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: not saved - %s (snapshot at %s)", what,
+                       fmt_n(n).c_str(), skip, fmt_n(sl.be->snapshot_pos(slot)).c_str());
         return false;
     }
     const double t_e = now_s();
@@ -847,17 +853,18 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
         // A continuing conversation spends no generation at all.
         sl.pending.tokens.assign(tokens, tokens + n);
         sl.pending.one_shot = one_shot, sl.pending.req_id = req_id;
-        slog_row(LogLevel::Debug, rows++ ? "" : "cache", "%s, %s tokens: held in the slot (to the prompt cache when "
-                 "another conversation needs the slot)", what, fmt_n(n).c_str());
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: held in the slot (to the prompt cache when another "
+                       "conversation needs the slot)", what, fmt_n(n).c_str());
         return false;
     }
     // At the switch: a small state is copied (Options::park_min_bytes - no parked generation spent, less RAM than
     // its pages), a deep one parked whole.
     const uint64_t copy_bytes = parkable ? sl.be->snapshot_bytes(slot, 0) : 0;
-    if (parkable && copy_bytes <= options_.park_min_bytes)
-        slog_row(LogLevel::Debug, rows++ ? "" : "cache", "%s, %s tokens: copied, not parked (%s MB whole: a copy this "
-                 "small spends no parked generation and holds less RAM than the pages)", what, fmt_n(n).c_str(),
-                 fmt_rate(copy_bytes / 1e6, 0).c_str());
+    if (parkable && copy_bytes <= options_.park_min_bytes && log_enabled(LogLevel::Debug))
+        slog_event(LogLevel::Debug, "cache", "%s, %s tokens: copied, not parked (%s MB whole: a copy this small spends "
+                   "no parked generation and holds less RAM than the pages)", what, fmt_n(n).c_str(),
+                   fmt_rate(copy_bytes / 1e6, 0).c_str());
     if (parkable && copy_bytes > options_.park_min_bytes) {
         PagedSnapshot ps;
         try {
@@ -868,8 +875,8 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
             // conversation and the copy below saves it. A park_snapshot that throws AFTER the park released its
             // record itself and left the slot cold; the copy then finds no restorable snapshot and fails the
             // request clean (no wrong state is ever saved).
-            slog_row(LogLevel::Warning, rows++ ? "" : "cache", "%s, %s tokens: not parked (%s) - saving the copy "
-                     "instead", what, fmt_n(n).c_str(), ex.what());
+            slog_event(LogLevel::Warning, "cache", "%s, %s tokens: not parked (%s) - saving the copy instead", what,
+                       fmt_n(n).c_str(), ex.what());
         }
         if (!ps.paged.empty()) {
             // The slot is cold now - its conversation lives on only in the record - so the engine's own claim
@@ -890,12 +897,12 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
             }
             const double ms = (now_s() - t_e) * 1e3;
             const LogLevel level = ms > 500 ? LogLevel::Warning : LogLevel::Debug;
-            slog_row(level, rows++ ? "" : "cache", "%s, %s tokens -> RAM (parked)%s", what, fmt_n(n).c_str(),
-                     one_shot ? " only (a one-shot request: never written to disk)" : "");
-            slog_row(level, "", "whole (parked), %s GB of K/V pages + %s MB small handed over, no copy, %s ms",
-                     fmt_rate(ps.paged.bytes() / 1e9, 1).c_str(), fmt_rate(ps.small.size() / 1e6, 0).c_str(),
-                     fmt_rate(ms, 0).c_str());
-            rows++;
+            if (log_enabled(level))
+                slog_event(level, "cache", "%s, %s tokens -> RAM (parked)%s: %s GB of K/V pages + %s MB small handed "
+                           "over, no copy, %s ms", what, fmt_n(n).c_str(),
+                           one_shot ? " only (a one-shot request: never written to disk)" : "",
+                           fmt_rate(ps.paged.bytes() / 1e9, 1).c_str(), fmt_rate(ps.small.size() / 1e6, 0).c_str(),
+                           fmt_rate(ms, 0).c_str());
             return cache_->put_paged(std::vector<int32_t>(tokens, tokens + n), kind, std::move(ps.small),
                                      std::move(ps.paged), one_shot, 0, req_id);
         }
@@ -913,12 +920,13 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
             for (const int64_t id : ids) sl.be->release_parked(id);
         });
         if (!room) {
-            slog_row(LogLevel::Warning, rows++ ? "" : "cache",
-                     "%s, %s tokens: not saved - no room in RAM (needs %s GB more; MemAvailable %s GiB, margin %s GiB)",
-                     what, fmt_n(n).c_str(), fmt_rate((want - state.capacity()) / 1e9, 1).c_str(),
-                     fmt_rate(cache_->mem_available_now() / (double)(1ull << 30), 1).c_str(),
-                     fmt_rate(cache_->options().ram_margin / (double)(1ull << 30), 0).c_str());
-            slog_row(LogLevel::Warning, "", "%s", cache_->ram_summary().c_str());
+            if (log_enabled(LogLevel::Warning))
+                slog_event(LogLevel::Warning, "cache",
+                           "%s, %s tokens: not saved - no room in RAM (needs %s GB more; MemAvailable %s GiB, margin %s "
+                           "GiB); %s", what, fmt_n(n).c_str(), fmt_rate((want - state.capacity()) / 1e9, 1).c_str(),
+                           fmt_rate(cache_->mem_available_now() / (double)(1ull << 30), 1).c_str(),
+                           fmt_rate(cache_->options().ram_margin / (double)(1ull << 30), 0).c_str(),
+                           cache_->ram_summary().c_str());
             cache_->give_back(std::move(state));
             return false;
         }
@@ -928,13 +936,14 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
     const double ms = (now_s() - t_e) * 1e3;  // > 0.5 s: the request path waited - worth seeing
     const LogLevel level = ms > 500 ? LogLevel::Warning : LogLevel::Debug;
     // To the RAM tier only: the disk gets an entry later (idle, RAM pressure, shutdown), if at all.
-    slog_row(level, rows++ ? "" : "cache", "%s, %s tokens -> RAM%s", what, fmt_n(n).c_str(),
-             one_shot ? " only (a one-shot request: never written to disk)" : "");
-    const std::string shape =
-        base_n > 0 ? "+" + fmt_n(n - base_n) + " tokens on the " + fmt_n(base_n) + "-token entry" : std::string("whole");
-    slog_row(level, "", "%s%s, %s MB, export %s ms", ms > 500 ? "WARNING: slow export - " : "", shape.c_str(),
-             fmt_rate(state.size() / 1e6, 0).c_str(), fmt_rate(ms, 0).c_str());
-    rows++;
+    if (log_enabled(level)) {
+        const std::string shape =
+            base_n > 0 ? "+" + fmt_n(n - base_n) + " tokens on the " + fmt_n(base_n) + "-token entry" : std::string("whole");
+        slog_event(level, "cache", "%s, %s tokens -> RAM%s: %s%s, %s MB, export %s ms", what, fmt_n(n).c_str(),
+                   one_shot ? " only (a one-shot request: never written to disk)" : "",
+                   ms > 500 ? "slow export - " : "", shape.c_str(), fmt_rate(state.size() / 1e6, 0).c_str(),
+                   fmt_rate(ms, 0).c_str());
+    }
     return cache_->put(std::vector<int32_t>(tokens, tokens + n), kind, std::move(state), one_shot, base_n, req_id);
 }
 
@@ -942,8 +951,7 @@ bool Engine::points_on(const Slot &sl) const {
     return cache_ != nullptr && cache_->options().max_points > 0 && cache_->options().ram_tier && sl.be->small_states();
 }
 
-bool Engine::save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, const char *what, int64_t req_id,
-                        int &rows) {
+bool Engine::save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, const char *what, int64_t req_id) {
     STRIX_CHECK(cache_ != nullptr && tokens != nullptr && n >= 1, "Engine::save_point: cache ", (const void *)cache_,
                 ", tokens ", (const void *)tokens, ", n = ", n);
     const std::vector<int32_t> key(tokens, tokens + n);
@@ -952,7 +960,8 @@ bool Engine::save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, co
                        : !sl.be->can_restore_snapshot(slot) ? "snapshot no longer valid"
                                                             : nullptr;
     if (skip) {
-        slog_row(LogLevel::Debug, rows++ ? "" : "cache", "%s, %s tokens: not saved - %s", what, fmt_n(n).c_str(), skip);
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: not saved - %s", what, fmt_n(n).c_str(), skip);
         return false;
     }
     const double t0 = now_s();
@@ -960,16 +969,18 @@ bool Engine::save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, co
     if (!cache_->make_room_for(want, [&](const std::vector<int64_t> &ids) {
             for (const int64_t id : ids) sl.be->release_parked(id);
         })) {
-        slog_row(LogLevel::Debug, rows++ ? "" : "cache", "%s, %s tokens: not saved - no room in RAM for %s MB", what,
-                 fmt_n(n).c_str(), fmt_rate(want / 1e6, 0).c_str());
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: not saved - no room in RAM for %s MB", what,
+                       fmt_n(n).c_str(), fmt_rate(want / 1e6, 0).c_str());
         return false;
     }
     HostBuffer small;
     sl.be->export_small_snapshot(slot, small);
     const size_t bytes = small.size();
     const bool put = cache_->put_point(key, std::move(small), req_id);
-    slog_row(LogLevel::Debug, rows++ ? "" : "cache", "%s, %s tokens -> RAM (%s MB small state, %s ms)", what,
-             fmt_n(n).c_str(), fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
+    if (log_enabled(LogLevel::Debug))
+        slog_event(LogLevel::Debug, "cache", "%s, %s tokens -> RAM (%s MB small state, %s ms)", what, fmt_n(n).c_str(),
+                   fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
     return put;
 }
 
@@ -979,17 +990,17 @@ void Engine::flush_pending_turn(Slot &sl, const char *why, bool allow_park) {
     sl.pending = PendingTurn();
     STRIX_CHECK(cache_ != nullptr, "Engine::flush_pending_turn: a held Turn without a prompt cache");
     const int64_t n = (int64_t)pt.tokens.size();
-    int rows = 0;
-    slog_row(LogLevel::Debug, "cache", "the held Turn of %s tokens (Request %lld) goes to the prompt cache: %s",
-             fmt_n(n).c_str(), (long long)pt.req_id, why);
+    if (log_enabled(LogLevel::Debug))
+        slog_event(LogLevel::Debug, "cache", "the held Turn of %s tokens (request %lld) goes to the prompt cache: %s",
+                   fmt_n(n).c_str(), (long long)pt.req_id, why);
     try {
         save_state(sl, pt.tokens.data(), LmBackend::kTurnSlot, n, PromptCache::Kind::Turn,
-                   "the held turn", pt.one_shot, pt.req_id, rows, /*hold_turn=*/false, allow_park);
+                   "the held turn", pt.one_shot, pt.req_id, /*hold_turn=*/false, allow_park);
     } catch (const std::exception &ex) {
         // The held conversation is lost to the cache (it re-prefills if it comes back); the slot must not carry
         // a half-saved state into the next conversation, so it starts clean. A failed reset propagates.
-        slog_row(LogLevel::Error, "", "the held Turn could not be saved (%s) - that conversation re-prefills if it "
-                 "returns; the slot resets", ex.what());
+        slog_event(LogLevel::Error, "cache", "the held Turn could not be saved (%s) - that conversation re-prefills if "
+                   "it returns; the slot resets", ex.what());
         sl.seq.clear();
         sl.be->reset();
     }
@@ -1005,65 +1016,77 @@ void Engine::drain_parked(Slot &sl) {
 }
 
 namespace {
-// A finished request's detail rows, before its cache saves: MTP and PLE (debug), a dropped tool call.
+// A finished request's detail lines, before its cache saves: MTP / suffix and PLE (debug; PLE a warning when forwards
+// waited long on it), a dropped tool call (warning).
 void log_detail(const GenerationResult &r) {
-    if (r.mtp_drafted_tokens > 0 || r.mtp_draft_calls > 0) {
+    if ((r.mtp_drafted_tokens > 0 || r.mtp_draft_calls > 0) && log_enabled(LogLevel::Debug)) {
         char per_forward[48] = "";
         if (r.decode_forwards > 0)
             std::snprintf(per_forward, sizeof per_forward, ", %.2f tokens per forward",
                           (double)(r.completion_tokens - r.fed_tokens) / (double)r.decode_forwards);
         const double avg_draft_ms = r.mtp_draft_calls > 0 ? r.mtp_draft_ms / (double)r.mtp_draft_calls : 0.0;
-        slog_row(LogLevel::Debug, "mtp", "%s/%s drafts accepted (%.1f%%)%s, avg draft: %.3f ms (calls: %lld)",
-                 fmt_n(r.mtp_accepted_tokens).c_str(),
-                 fmt_n(r.mtp_drafted_tokens).c_str(),
-                 r.mtp_drafted_tokens > 0 ? 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens : 0.0,
-                 per_forward, avg_draft_ms, (long long)r.mtp_draft_calls);
+        slog_event(LogLevel::Debug, "mtp", "%s/%s drafts accepted (%.1f%%)%s, avg draft %.3f ms (%lld calls); %s "
+                   "rollbacks, accepted before the reject 0/1/2/3+: %s/%s/%s/%s",
+                   fmt_n(r.mtp_accepted_tokens).c_str(), fmt_n(r.mtp_drafted_tokens).c_str(),
+                   r.mtp_drafted_tokens > 0 ? 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens : 0.0,
+                   per_forward, avg_draft_ms, (long long)r.mtp_draft_calls, fmt_n(r.mtp_rollbacks).c_str(),
+                   fmt_n(r.mtp_reject_at[0]).c_str(), fmt_n(r.mtp_reject_at[1]).c_str(),
+                   fmt_n(r.mtp_reject_at[2]).c_str(), fmt_n(r.mtp_reject_at[3]).c_str());
         if (r.suffix_rounds > 0)
-            slog_row(LogLevel::Debug, "suffix", "%s/%s suffix drafts accepted (%.1f%%) in %s rounds",
-                     fmt_n(r.suffix_accepted_tokens).c_str(), fmt_n(r.suffix_drafted_tokens).c_str(),
-                     r.suffix_drafted_tokens > 0
-                         ? 100.0 * (double)r.suffix_accepted_tokens / (double)r.suffix_drafted_tokens
-                         : 0.0,
-                     fmt_n(r.suffix_rounds).c_str());
-        slog_row(LogLevel::Debug, "", "%s rollbacks; drafts accepted before the reject 0/1/2/3+: %s/%s/%s/%s",
-                 fmt_n(r.mtp_rollbacks).c_str(), fmt_n(r.mtp_reject_at[0]).c_str(), fmt_n(r.mtp_reject_at[1]).c_str(),
-                 fmt_n(r.mtp_reject_at[2]).c_str(), fmt_n(r.mtp_reject_at[3]).c_str());
+            slog_event(LogLevel::Debug, "suffix", "%s/%s suffix drafts accepted (%.1f%%) in %s rounds",
+                       fmt_n(r.suffix_accepted_tokens).c_str(), fmt_n(r.suffix_drafted_tokens).c_str(),
+                       r.suffix_drafted_tokens > 0
+                           ? 100.0 * (double)r.suffix_accepted_tokens / (double)r.suffix_drafted_tokens
+                           : 0.0,
+                       fmt_n(r.suffix_rounds).c_str());
     }
     const BackendStats &b = r.backend;
-    if (b.ple_gathers > 0) {
-        // The n-gram (PLE) table's rows: from the RAM row cache, else read from the table file - on demand inside a
-        // forward, or ahead of it by a prefetch. A forward that reached the PLE layer before its rows waited.
-        const bool slow = b.ple_wait_seconds > 1.0;
-        const LogLevel level = slow ? LogLevel::Warning : LogLevel::Info;
-        slog_row(level, "ple", "%s/%s distinct cached (%.1f%%), %s read, %s prefetched, %s deduped",
-                 fmt_n(b.ngram_rows_cached).c_str(), fmt_n(b.ngram_rows_unique).c_str(),
-                 b.ngram_rows_unique > 0 ? 100.0 * (double)b.ngram_rows_cached / (double)b.ngram_rows_unique : 0.0,
-                 fmt_n(b.ngram_rows_read).c_str(), fmt_n(b.ngram_rows_prefetched).c_str(),
-                 fmt_n(b.ngram_rows_deduped).c_str());
-        slog_row(level, "", "%sforwards waited %sx, %s s (max %s s); gather %s s, prefetch %s s (%s skipped)",
-                 slow ? "WARNING: " : "", fmt_n(b.ple_waits).c_str(), fmt_rate(b.ple_wait_seconds, 3).c_str(),
-                 fmt_rate(b.ple_wait_max_seconds, 3).c_str(), fmt_rate(b.ple_gather_seconds, 3).c_str(),
-                 fmt_rate(b.ple_prefetch_seconds, 3).c_str(), fmt_n(b.ple_prefetch_skipped).c_str());
-    }
+    // The n-gram (PLE) table's rows: from the RAM row cache, else read from the table file - on demand inside a
+    // forward, or ahead of it by a prefetch. A forward that reached the PLE layer before its rows waited.
+    const LogLevel ple_level = b.ple_wait_seconds > 1.0 ? LogLevel::Warning : LogLevel::Debug;
+    if (b.ple_gathers > 0 && log_enabled(ple_level))
+        slog_event(ple_level, "ple", "%s/%s distinct cached (%.1f%%), %s read, %s prefetched, %s deduped; forwards "
+                   "waited %sx, %s s (max %s s); gather %s s, prefetch %s s (%s skipped)",
+                   fmt_n(b.ngram_rows_cached).c_str(), fmt_n(b.ngram_rows_unique).c_str(),
+                   b.ngram_rows_unique > 0 ? 100.0 * (double)b.ngram_rows_cached / (double)b.ngram_rows_unique : 0.0,
+                   fmt_n(b.ngram_rows_read).c_str(), fmt_n(b.ngram_rows_prefetched).c_str(),
+                   fmt_n(b.ngram_rows_deduped).c_str(), fmt_n(b.ple_waits).c_str(),
+                   fmt_rate(b.ple_wait_seconds, 3).c_str(), fmt_rate(b.ple_wait_max_seconds, 3).c_str(),
+                   fmt_rate(b.ple_gather_seconds, 3).c_str(), fmt_rate(b.ple_prefetch_seconds, 3).c_str(),
+                   fmt_n(b.ple_prefetch_skipped).c_str());
     if (r.dropped_partial_call)
-        slog_row(LogLevel::Warning, "tools", "WARNING: a tool call was still open when the generation ended (%s)",
-                 r.finish_reason.c_str());
+        slog_event(LogLevel::Warning, "tools", "a tool call was still open when the generation ended (%s)",
+                   r.finish_reason.c_str());
 }
 
-// The end of a request's block, after its cache saves: the "done" row - the times a client sees (the total first, in
-// a fixed column) and how it ended - and the closing rule.
-void log_footer(const GenerationResult &r) {
-    const LogLevel level = r.finish_reason == "error" ? LogLevel::Error
+// A request's last line, after its cache saves: how it ended and the times and rates a client sees -
+// "done    stop total=6.68s ttft=1.27s prefill=2669t/s gen=464tok@85.5t/s mtp=78.4%". An error is an error line
+// (err= says why), a cancel a warning.
+void log_done(const GenerationResult &r) {
+    const LogLevel level = r.finish_reason == "error"       ? LogLevel::Error
                            : r.finish_reason == "cancelled" ? LogLevel::Warning
                                                             : LogLevel::Info;
-    std::string how = r.finish_reason;
-    if (r.tool_calls > 0) how += " (" + std::to_string(r.tool_calls) + (r.tool_calls == 1 ? " call)" : " calls)");
-    if (!r.error.empty()) how = "ERROR: failed (the error row above says why)";
-    char first[48] = "";
-    if (r.first_token_ms > 0) std::snprintf(first, sizeof first, ", %s s first token", fmt_rate(r.first_token_ms / 1e3, 2).c_str());
-    slog_row(level, "done", "%9s s total%s, %s, queue %s s", fmt_rate(r.total_ms / 1e3, 2).c_str(), first, how.c_str(),
-             fmt_rate(r.queue_ms / 1e3, 2).c_str());
-    slog(LogLevel::Info, "%s", kLogRule);
+    LogEvent ev(level, "done");
+    if (!ev.on()) return;
+    ev.word("finish", r.finish_reason.empty() ? "-" : r.finish_reason).num("total", r.total_ms / 1e3, 2, "s");
+    if (r.queue_ms >= 10) ev.num("queue", r.queue_ms / 1e3, 2, "s");
+    if (r.first_token_ms > 0) ev.num("ttft", r.first_token_ms / 1e3, 2, "s");
+    // The prefill rate only for a real prefill: below ~1k new tokens the time is mostly fixed cost and the rate
+    // misleads (the same gate as /metrics' prefill_tokens_big).
+    const int64_t fresh = r.prompt_tokens - r.cached_tokens;
+    if (fresh >= 1024 && r.prompt_ms > 0) ev.num("prefill", (double)fresh / (r.prompt_ms / 1e3), 0, "t/s");
+    // The decode rate counts the tokens after the first; one token (or no decode time) has none: gen=1tok@-t/s.
+    if (r.completion_tokens > 0)
+        ev.rate("gen", r.completion_tokens,
+                r.decode_ms > 0 && r.completion_tokens > 1 ? (r.completion_tokens - 1) / (r.decode_ms / 1e3)
+                                                           : std::numeric_limits<double>::quiet_NaN(),
+                1);
+    if (r.reasoning_tokens > 0) ev.num("think", (long long)r.reasoning_tokens);
+    if (r.mtp_drafted_tokens > 0)
+        ev.num("mtp", 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens, 1, "%");
+    if (r.tool_calls > 0) ev.num("calls", (long long)r.tool_calls);
+    if (!r.error.empty()) ev.str("err", r.error);
+    ev.emit();
 }
 
 }  // namespace
@@ -1206,24 +1229,35 @@ void Engine::run(Job &job, Slot &sl) {
     res.prompt_tokens = (int64_t)req.prompt.size();
     sl.be->reset_ple_wait_max();
     const BackendStats b0 = sl.be->backend_stats();
-    // The request's log block (serve/log.hpp): the rule, the id and the HTTP layer's rows now; the footer (log_footer)
-    // after the saves - whichever way run() returns - then a blank line before the next block.
-    // The blank line is one no-break space (U+00A0): journald drops a line that is empty or only ASCII whitespace
-    // after the "<N>" prefix.
-    slog(LogLevel::Info, "%s", kLogRule);
-    slog(LogLevel::Info, "Request %lld", (long long)req.id);
-    for (const auto &[label, text] : req.log_header) slog_row(LogLevel::Info, label.c_str(), "%s", text.c_str());
-    if (!job.slot_why.empty()) slog_row(LogLevel::Info, "slot", "%s", job.slot_why.c_str());
-    if (!options_.degraded.empty())
-        slog_row(LogLevel::Warning, "degraded", "WARNING: performance degraded - %s (the startup WARNINGs say what each costs)",
-                 options_.degraded.c_str());
+    // The request's log lines (common/log.hpp; this thread's lines carry req=<id> slot=<n>): the debug detail now -
+    // the HTTP layer's "request" fields, why this slot - the info "start" line once the resume point is known
+    // (cached=), and the "done" line after the saves, whichever way run() returns (a request that failed before
+    // its resume gets its start line there, without cached=).
+    if (log_enabled(LogLevel::Debug)) {
+        LogEvent(LogLevel::Debug, "request").add(req.log.detail).emit();
+        if (!job.slot_why.empty()) slog_event(LogLevel::Debug, "slot", "%s", job.slot_why.c_str());
+        if (!options_.degraded.empty())
+            slog_event(LogLevel::Debug, "degraded", "performance degraded - %s (the startup warnings say what each "
+                       "costs)", options_.degraded.c_str());
+    }
+    bool start_logged = false;
+    const auto log_start = [&](int64_t cached) {
+        if (start_logged) return;
+        start_logged = true;
+        LogEvent ev(LogLevel::Info, "start");
+        if (!ev.on()) return;
+        ev.add(req.log.route).num("prompt", (long long)req.prompt.size());
+        if (cached >= 0) ev.num("cached", (long long)cached);
+        ev.add(req.log.start).emit();
+    };
     struct BlockEnd {
         const GenerationResult &r;
+        const decltype(log_start) &start;
         ~BlockEnd() {
-            log_footer(r);
-            slog(LogLevel::Info, "\xc2\xa0");
+            start(-1);
+            log_done(r);
         }
-    } block_end{res};
+    } block_end{res, log_start};
     bool finished = false;  // finish() ran once: the stats counted, the result delivered (or its delivery was
                             // attempted) - it is never re-counted and never re-delivered
     double cache_load_s = 0;  // the state-restore phase (measured around resume_point); finish() books it
@@ -1231,9 +1265,8 @@ void Engine::run(Job &job, Slot &sl) {
     const auto finish = [&](const std::string &reason) {
         if (finished) {  // the catch reached finish a second time: the first one's delivery happened (or threw in
                          // the sink - result_sent then says) - keep the first result, log the second trouble
-            slog_row(LogLevel::Error, "error", "ERROR after the result was already delivered (reason '%s'): the "
-                                               "failure handling itself failed - keeping the first result",
-                     reason.c_str());
+            slog_event(LogLevel::Error, "error", "after the result was already delivered (reason '%s'): the failure "
+                       "handling itself failed - keeping the first result", reason.c_str());
             return;
         }
         finished = true;
@@ -1299,12 +1332,12 @@ void Engine::run(Job &job, Slot &sl) {
     };
     // A failed forward leaves the session unusable until reset: start clean for the next request.
     const auto fail_clean = [&](const std::exception &e) {
-        slog_row(LogLevel::Error, "error", "ERROR: %s", e.what());
+        slog_event(LogLevel::Error, "error", "%s", e.what());
         sl.pending = PendingTurn();  // whatever it held is gone with the state
         try {
             sl.be->reset();
         } catch (const std::exception &e2) {
-            slog_row(LogLevel::Error, "", "ERROR: the reset after it failed too: %s", e2.what());
+            slog_event(LogLevel::Error, "error", "the reset after it failed too: %s", e2.what());
         }
         sl.seq.clear();
         res.error = e.what();
@@ -1359,13 +1392,15 @@ void Engine::run(Job &job, Slot &sl) {
                 sl.be->reset();
                 sl.seq.clear();
                 resume_src = kResumeCold;  // the booked resume source must match what actually runs: a full prefill
-                slog_row(LogLevel::Info, "resume", "lost: a saved state ends inside an image block - all %s "
-                         "tokens prefilled", fmt_n(P).c_str());
+                if (log_enabled(LogLevel::Debug))
+                    slog_event(LogLevel::Debug, "resume", "lost: a saved state ends inside an image block - all %s "
+                               "tokens prefilled", fmt_n(P).c_str());
                 start = 0;
             }
         }
         report_resume_loss(prompt, start, live_common, live_n, req.id);
         res.cached_tokens = start;
+        log_start(start);
         // Snapshot points: the prompt's last <|im_start|> (where the generation prompt begins; the next turn resumes
         // there), its second-to-last <|im_start|> (the start of the last user message - the user-turn
         // checkpoint: a client rewriting that message, e.g. dropping a reminder it appended, still matches everything
@@ -1466,9 +1501,10 @@ void Engine::run(Job &job, Slot &sl) {
                     decoded.prefill.grid_t = im->prefill.grid_t;
                     decoded.prefill.grid_h = im->prefill.grid_h, decoded.prefill.grid_w = im->prefill.grid_w;
                     decoded.row_start = im->row_start, decoded.rows = im->rows;
-                    slog_row(LogLevel::Debug, "vision", "image at row %s decoded at prefill (%lldx%lld grid, %.0f ms): "
-                             "the resume stopped before it", fmt_n(im->row_start).c_str(),
-                             (long long)im->prefill.grid_h, (long long)im->prefill.grid_w, (now_s() - t_dec) * 1e3);
+                    if (log_enabled(LogLevel::Debug))
+                        slog_event(LogLevel::Debug, "vision", "image at row %s decoded at prefill (%lldx%lld grid, "
+                                   "%.0f ms): the resume stopped before it", fmt_n(im->row_start).c_str(),
+                                   (long long)im->prefill.grid_h, (long long)im->prefill.grid_w, (now_s() - t_dec) * 1e3);
                     im = &decoded;
                 }
                 logits = sl.be->forward_image_prefill(
@@ -1517,16 +1553,16 @@ void Engine::run(Job &job, Slot &sl) {
         } decoding{*this, sl, sl.proxy.get(), t_first};
         res.prompt_ms = (t_first - t_start) * 1e3;
         res.first_token_ms = (t_first - job.enqueued) * 1e3;
-        // The rate leads the row, right-aligned in a fixed column, so the numbers a block is read for (this and
-        // "generate") stack up vertically across requests. Only for a real prefill: below ~1k tokens the time is
-        // mostly fixed cost and the rate misleads - then "-" stands in the column.
-        char rate[48];
-        if (P - start >= 1024 && res.prompt_ms > 0)
-            std::snprintf(rate, sizeof rate, "%9s t/s", fmt_rate((double)(P - start) / (res.prompt_ms / 1e3), 0).c_str());
-        else
-            std::snprintf(rate, sizeof rate, "%9s t/s", "-");
-        slog_row(LogLevel::Info, "prefill", "%s   %s new tokens in %s s", rate, fmt_n(P - start).c_str(),
-                 fmt_rate(res.prompt_ms / 1e3, 2).c_str());
+        // The prefill as it ends (debug: the done line carries the rate). The rate only for a real prefill: below ~1k
+        // tokens the time is mostly fixed cost and the rate misleads.
+        {
+            LogEvent ev(LogLevel::Debug, "prefill");
+            if (ev.on()) {
+                ev.num("new", (long long)(P - start)).num("time", res.prompt_ms / 1e3, 2, "s");
+                if (P - start >= 1024 && res.prompt_ms > 0) ev.num("rate", (double)(P - start) / (res.prompt_ms / 1e3), 0, "t/s");
+                ev.emit();
+            }
+        }
         {
             // prompt_ms spans cache_load + prefill (vision runs inside the prefill forwards): the contract
             // (EngineStats) splits it into cache_load + vision + prefill, all measured, summing to ttft - queue.
@@ -1737,10 +1773,12 @@ void Engine::run(Job &job, Slot &sl) {
                     const std::vector<int32_t> &nt = nudge_[d - 1];
                     const int64_t n = (int64_t)nt.size();
                     if (res.completion_tokens + n < req.max_tokens) {
-                        slog_row(LogLevel::Info, "nudge", "#%d fed at %s thinking tokens: going in circles", d,
-                                 fmt_n(watch.thinking_tokens()).c_str());
-                        slog_row(LogLevel::Debug, "", "%.0f%% of the last %s thinking tokens repeat earlier ones",
-                                 100.0 * watch.window_rate(), fmt_n((long long)options_.think_nudge_policy.window).c_str());
+                        LogEvent(LogLevel::Info, "nudge")
+                            .num("n", (long long)d)
+                            .num("at", (long long)watch.thinking_tokens())
+                            .num("repeat", 100.0 * watch.window_rate(), 0, "%")
+                            .num("window", (long long)options_.think_nudge_policy.window)
+                            .emit();
                         for (int32_t t : nt) {
                             parser.feed(t, events);
                             if (so) so->feed(t);
@@ -2264,20 +2302,13 @@ void Engine::run(Job &job, Slot &sl) {
         res.tool_calls = parser.tool_calls();
         // A streamed call that went out malformed is still a call the client received.
         if (reason == "stop" && parser.tool_calls() + parser.malformed_calls() > 0) reason = "tool_calls";
-        char gen_rate[48];  // the rate leads the row, in the same column as the prefill one (serve/log.hpp)
-        std::snprintf(gen_rate, sizeof gen_rate, "%9s t/s",
-                      fmt_rate(res.decode_ms > 0 && res.completion_tokens > 1 ? (res.completion_tokens - 1) / (res.decode_ms / 1e3) : 0.0,
-                               1)
-                          .c_str());
-        slog_row(LogLevel::Info, "generate", "%s   %s tokens (think %s) in %s s", gen_rate,
-                 fmt_n(res.completion_tokens).c_str(), fmt_n(res.reasoning_tokens).c_str(),
-                 fmt_rate(res.decode_ms / 1e3, 2).c_str());
-        if (res.think_closed_for_call > 0)
-            slog_row(LogLevel::Debug, "guard", "think block closed ahead of a tool call begun inside it %s time%s (</think> fed)",
-                     fmt_n(res.think_closed_for_call).c_str(), res.think_closed_for_call == 1 ? "" : "s");
-        if (res.think_end_blocked > 0)
-            slog_row(LogLevel::Debug, "guard", "end of turn blocked inside the think block or a tool call %s time%s (it was the top token)",
-                     fmt_n(res.think_end_blocked).c_str(), res.think_end_blocked == 1 ? "" : "s");
+        // The generation's count and rate are on the done line; the guards' interventions are detail.
+        if (res.think_closed_for_call > 0 && log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "guard", "think block closed ahead of a tool call begun inside it %s time%s "
+                       "(</think> fed)", fmt_n(res.think_closed_for_call).c_str(), res.think_closed_for_call == 1 ? "" : "s");
+        if (res.think_end_blocked > 0 && log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "guard", "end of turn blocked inside the think block or a tool call %s time%s "
+                       "(it was the top token)", fmt_n(res.think_end_blocked).c_str(), res.think_end_blocked == 1 ? "" : "s");
         // The dispatcher's user-turn routing, set before the response goes out: a client rewriting the last user
         // message sends its next turn while the export below still runs, and waits for this slot (exporting) or
         // resumes on it after (user_pos). Only a fresh kUserSlot snapshot at this turn's ust counts: can_restore
@@ -2298,15 +2329,14 @@ void Engine::run(Job &job, Slot &sl) {
         // After the response: the new prefixes go to the prompt cache's RAM tier (the disk only later, if at all).
         if (cache_ && reason != "cancelled") {
             const double t0 = now_s();
-            int rows = 0;  // the first cache row gets the label
             const auto save = [&](int slot, int64_t n, PromptCache::Kind kind, const char *what) {
-                save_state(sl, prompt.data(), slot, n, kind, what, req.one_shot, req.id, rows, /*hold_turn=*/true);
+                save_state(sl, prompt.data(), slot, n, kind, what, req.one_shot, req.id, /*hold_turn=*/true);
             };
             // Resume points first: the saves below may take the snapshots' K/V out of the slot (a park). Past the
             // system prompt only (a point there would be the System entry again), never for a one-shot request.
             if (!req.one_shot && points_on(sl)) {
-                if (ust > sys) save_point(sl, prompt.data(), LmBackend::kUserSlot, ust, "resume point: the last user message's start", req.id, rows);
-                if (cut > sys && cut < P) save_point(sl, prompt.data(), LmBackend::kTurnSlot, cut, "resume point: the reply's start", req.id, rows);
+                if (ust > sys) save_point(sl, prompt.data(), LmBackend::kUserSlot, ust, "resume point: the last user message's start", req.id);
+                if (cut > sys && cut < P) save_point(sl, prompt.data(), LmBackend::kTurnSlot, cut, "resume point: the reply's start", req.id);
             }
             if (save_sys) save(LmBackend::kSystemSlot, sys, PromptCache::Kind::System, "the system prompt's end");
             // The checkpoint is the start of the user message, not its end: clients rewrite the latest user message
@@ -2324,9 +2354,9 @@ void Engine::run(Job &job, Slot &sl) {
     } catch (const GpuFatalError &e) {
         // The GPU context is gone (upstream issue #6: an aperture violation, then hipErrorIllegalAddress on every
         // request until a restart): no reset - it would fail too. The worker fails the queue and calls on_fatal.
-        slog_row(LogLevel::Error, "error", "FATAL: %s", e.what());
-        slog_row(LogLevel::Error, "", "FATAL: no request can run on this GPU context: failing the queued ones, refusing "
-                 "new ones%s", options_.on_fatal ? ", the server exits for its supervisor to restart it" : "");
+        slog_event(LogLevel::Error, "error", "FATAL: %s - no request can run on this GPU context: failing the queued "
+                   "ones, refusing new ones%s", e.what(),
+                   options_.on_fatal ? ", the server exits for its supervisor to restart it" : "");
         sl.fatal_pending = e.what();
         sl.seq.clear();
         sl.pending = PendingTurn();
@@ -2341,7 +2371,7 @@ void Engine::run(Job &job, Slot &sl) {
         if (sl.be->failed()) {  // can't happen (the refusals touch nothing) - but a broken session is never served on
             fail_clean(e);
         } else {
-            slog_row(LogLevel::Error, "error", "REFUSED: %s", e.what());
+            slog_event(LogLevel::Error, "error", "REFUSED: %s", e.what());
             res.error = e.what();
             res.error_type = kErrorKvBudget;
             finish("error");

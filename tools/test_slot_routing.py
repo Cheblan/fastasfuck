@@ -4,7 +4,9 @@
 Run on aislop under the wrapper (it stops prod, starts the binary on :5300, captures the log, restores prod):
     ssh aislop '~/bin/faf-run-exp <bin> <conf> "python3 tools/test_slot_routing.py" 600'
 
-Four cases, each asserting on the server log (/tmp/faf_exp.log):
+Four cases, each asserting on the server log (/tmp/faf_exp.log). The conf must set log-level = debug: the
+assertions read the debug "slot" / "resume" lines (why a slot was picked, where the resume came from). Either
+log-format works - text or json lines are normalized to "req=<id> slot=<n> <event> k=v ... <msg>" first.
   1. Two tail mutations of the last user message in a row: both turns stay on the slot whose kUserSlot
      snapshot sits at the user-turn start (VRAM resume, no cache load); turn 4 exercises ust == start.
   2. A rewrite sent while the slot still exports its states: "waits for slot ... rewrote ... last user
@@ -25,7 +27,12 @@ import urllib.request
 
 BASE = os.environ.get("FAF_URL", "http://127.0.0.1:5300")
 LOG = os.environ.get("FAF_LOG", "/tmp/faf_exp.log")
-RULE = "-" * 40
+# A text line's request prefix (after the journal's <N> or a timestamp + level tag): "req=12 slot=1 ...".
+TEXT_REQ = re.compile(r"(?:^|[ >])(req=(\d+) slot=(\S+) .*)$")
+DONE = re.compile(r"^req=\d+ slot=\S+ done\b")
+START = re.compile(r"^req=\d+ slot=\S+ start\b", re.M)
+REQUEST = re.compile(r"^req=\d+ slot=\S+ request\b", re.M)
+WAIT = re.compile(r"^req=\d+ slot=\S+ wait\s+for_slot=\d+", re.M)
 
 WORDS = ("alpha brisk cedar delta ember flint grain harbor ivory jagged kettle lunar mango nimbus onyx "
          "prism quartz ripple solar tundra umber velvet walnut xenon yonder zephyr").split()
@@ -53,6 +60,26 @@ def read_log(pos):
         f.seek(pos)
         b = f.read()
     return b.decode("utf-8", "replace"), pos + len(b)
+
+
+def normalize(line):
+    """(request id or None, the line as "req=<id> slot=<n> <event> k=v ... <msg>"), for both log formats."""
+    s = re.sub(r"^<\d>", "", line.rstrip("\r"))
+    if s.startswith("{"):
+        try:
+            d = json.loads(s)
+        except ValueError:
+            return None, s
+        req, slot = d.pop("req", None), d.pop("slot", None)
+        d.pop("ts", None), d.pop("level", None)
+        event, message = d.pop("event", ""), d.pop("msg", "")
+        parts = ["req=%s slot=%s" % (req, "-" if slot is None else slot)] if req is not None else []
+        parts += [event] if event else []
+        parts += ["%s=%s" % (k, v) for k, v in d.items()]
+        parts += [message] if message else []
+        return req, " ".join(parts)
+    m = TEXT_REQ.search(s)
+    return (int(m.group(2)), m.group(1)) if m else (None, s)
 
 
 def chat(messages, max_tokens=40, on_first=None):
@@ -89,21 +116,32 @@ def chat(messages, max_tokens=40, on_first=None):
 class LogWatcher:
     def __init__(self):
         _, self.pos = read_log(0)
+        self.partial = ""  # a line still being written
+        self.by_req = {}   # request id -> its normalized lines so far
+
+    def lines(self):
+        """The whole lines written since the last call, normalized: [(request id or None, text)]."""
+        text, self.pos = read_log(self.pos)
+        *whole, self.partial = (self.partial + text).split("\n")
+        out = [normalize(l) for l in whole if l.strip()]
+        for req, t in out:
+            if req is not None:
+                self.by_req.setdefault(req, []).append(t)
+        return out
 
     def delta(self):
-        text, self.pos = read_log(self.pos)
-        return text
+        return "\n".join(t for _, t in self.lines())
 
-    def block_for(self, must_contain, timeout=30.0):
-        """The last finished request block (its done row written) whose text contains must_contain.
-        Lines carry a "[slot N] " prefix on the worker, none on the HTTP thread."""
+    def block_for(self, must_contain="", timeout=30.0):
+        """The lines of the last request finished (its done line written) since this call began whose lines
+        contain must_contain. Lines interleave across slots; each carries req=<id>."""
         deadline = time.time() + timeout
-        seen = ""
+        finished = []
         while time.time() < deadline:
-            seen += self.delta()
-            for b in reversed(seen.split(RULE)):
-                if re.search(r"(?:\[slot \d+\] )?Request \d+\s*$", b, re.M) and must_contain in b \
-                        and re.search(r"\] done\b", b):
+            finished += [req for req, t in self.lines() if req is not None and DONE.match(t)]
+            for req in reversed(finished):
+                b = "\n".join(self.by_req[req])
+                if must_contain in b:
                     return b
             time.sleep(0.05)
         return None
@@ -114,14 +152,14 @@ def msg(role, content):
 
 
 def wait_line(text, pattern, timeout=30.0, watcher=None):
-    """Poll the log (or a given text) for a one-off line (a waits-for-slot line lives outside blocks)."""
+    """Poll the log (or a given text, normalized) for a one-off line (a wait line comes from the HTTP thread)."""
     deadline = time.time() + timeout
     seen = text
     while time.time() < deadline:
         if re.search(pattern, seen, re.M):
             return re.search(pattern, seen, re.M).group(0)
         if watcher:
-            seen += watcher.delta()
+            seen += "\n" + watcher.delta()  # whole normalized lines: keep them apart for ^
         else:
             time.sleep(0.05)
     return None
@@ -144,13 +182,13 @@ def case_1(w):
         return "Now the real task, one sentence: what is a page-table walk? " + tail
     tails = [filler(120, 3), filler(120, 4), filler(120, 5)]
     a1, _, _, _ = chat([msg("system", sysm), msg("user", u1)])
-    w.block_for("Request")  # drain turn 1's block
+    w.block_for()  # drain turn 1's lines
     a2, _, _, _ = chat([msg("system", sysm), msg("user", u1), msg("assistant", a1), msg("user", user2(tails[0]))])
-    b2 = w.block_for("Request")
+    b2 = w.block_for()
     check("1.2 first user2 turn extends the session", b2 and "continues its live conversation" in b2, (b2 or "")[:300])
     for turn, tail in ((3, tails[1]), (4, tails[2])):  # a rewrite drops the reply to the rewritten message
         a, _, _, _ = chat([msg("system", sysm), msg("user", u1), msg("assistant", a1), msg("user", user2(tail))])
-        b = w.block_for("Request")
+        b = w.block_for()
         tag = "1.%d tail mutation resumes from the user-turn GPU snapshot" % turn
         check(tag, b and "continues its live conversation" in b
               and "GPU snapshot at the start of the previous prompt's last user message" in b, (b or "<no block>")[:400])
@@ -168,10 +206,10 @@ def case_2(w):
     msgs2 = [msg("system", sysm), msg("user", big), msg("assistant", "OK"), msg("user", user2(filler(120, 6)))]
     t = threading.Thread(target=lambda: chat(msgs2, max_tokens=30))
     t.start()
-    line = wait_line(w.delta(), r"waits for slot \d+: it rewrote Request \d+'s last user message", 15.0, w)
+    line = wait_line(w.delta(), r"^req=\d+ slot=\S+ wait\s+for_slot=\d+ behind=\d+ why=rewrite-user\b", 15.0, w)
     check("2 waits-for-slot line during the whole export", line is not None, "no waits line before turn 2 ran")
     t.join()
-    b = w.block_for("Request")
+    b = w.block_for()
     check("2 rewrite resumes from the user-turn GPU snapshot",
           b and "GPU snapshot at the start of the previous prompt's last user message" in b, (b or "<no block>")[:400])
 
@@ -189,9 +227,9 @@ def case_3(w):
     for t in th:
         t.join()
     d = w.delta()
-    check("3 neither subagent waits", "waits for slot" not in d, [l for l in d.splitlines() if "waits" in l][:3])
-    n = len(re.findall(r"(?:\[slot \d+\] )?Request \d+\s*$", d, re.M))
-    check("3 both subagents ran", n >= 2, "blocks seen: %d" % n)
+    check("3 neither subagent waits", not WAIT.search(d), [l for l in d.splitlines() if WAIT.match(l)][:3])
+    n = len(START.findall(d))
+    check("3 both subagents ran", n >= 2, "start lines seen: %d" % n)
 
 
 def case_4(w):
@@ -210,16 +248,21 @@ def case_4(w):
         t_fork["b"] = chat(fork, max_tokens=20)[3]
     _, _, _, t_a = chat(msgs, max_tokens=600, on_first=on_first)
     d = w.delta()
-    check("4 fork does not wait for the decoding slot", "waits for slot" not in d,
-          [l for l in d.splitlines() if "waits" in l][:3])
+    check("4 fork does not wait for the decoding slot", not WAIT.search(d),
+          [l for l in d.splitlines() if WAIT.match(l)][:3])
     check("4 fork finished before the decode", "b" in t_fork and t_fork["b"] < t_a,
           "fork end %s vs decode end %s" % (t_fork.get("b"), t_a))
 
 
 def main():
+    w = LogWatcher()
     # warmup ping (AGENTS.md 4.4.2): JIT/allocator steady state before timing-sensitive cases
     chat([msg("user", "ping")], max_tokens=5)
-    w = LogWatcher()
+    # The cases read debug lines (slot / resume); without them every check fails for the wrong reason.
+    b = w.block_for(timeout=10.0)
+    if b is None or not REQUEST.search(b):
+        sys.exit("%s: no debug \"request\" line for the warmup in %s - the conf needs log-level = debug "
+                 "(and FAF_LOG must name the server's log)" % ("no done line" if b is None else "info only", LOG))
     case_1(w)
     case_2(w)
     case_3(w)

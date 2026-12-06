@@ -52,8 +52,6 @@ std::string ago(double seconds) {
     return b;
 }
 
-// Continuation lines of a "prompt cache: " line start under its text.
-constexpr const char *kCont = "              ";
 constexpr size_t kReleaseChunkBytes = 64ull << 20;  // write_all_releasing: give back a whole chunk of pages at a time
 uint64_t align4k(uint64_t x) { return (x + 4095) & ~uint64_t{4095}; }
 uint64_t file_total(uint64_t n_tokens, uint64_t state_bytes) { return align4k(kHeaderBytes + n_tokens * 4) + state_bytes; }
@@ -539,15 +537,17 @@ bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
         RoomGrant room;
         if (p.file_bytes > p.loaded.capacity()) room = make_room_for(p.file_bytes - p.loaded.capacity());
         if (p.file_bytes > p.loaded.capacity() && !room) {
-            slog(LogLevel::Warning, "prompt cache: not loading the %s-token entry from disk: no room in RAM (needs %s GB "
-                 "more; MemAvailable %s GiB, margin %s GiB)", fmt_n((long long)p.e->tokens.size()).c_str(),
-                 fmt_rate((p.file_bytes - p.loaded.capacity()) / 1e9, 1).c_str(),
-                 fmt_rate(mem_available() / (double)(1ull << 30), 1).c_str(),
-                 fmt_rate(gov_.floor() / (double)(1ull << 30), 0).c_str());
-            if (parts.size() == 2 && &p == &parts[0])
-                slog(LogLevel::Warning, "%sit is the base of the %s-token entry the prompt resumes from", kCont,
-                     fmt_n((long long)parts[1].e->tokens.size()).c_str());
-            slog(LogLevel::Warning, "%s%s", kCont, ram_summary().c_str());
+            if (log_enabled(LogLevel::Warning)) {
+                const std::string base = parts.size() == 2 && &p == &parts[0]
+                                             ? "; it is the base of the " + fmt_n((long long)parts[1].e->tokens.size()) +
+                                                   "-token entry the prompt resumes from"
+                                             : std::string();
+                slog(LogLevel::Warning, "prompt cache: not loading the %s-token entry from disk: no room in RAM (needs %s "
+                     "GB more; MemAvailable %s GiB, margin %s GiB)%s; %s", fmt_n((long long)p.e->tokens.size()).c_str(),
+                     fmt_rate((p.file_bytes - p.loaded.capacity()) / 1e9, 1).c_str(),
+                     fmt_rate(mem_available() / (double)(1ull << 30), 1).c_str(),
+                     fmt_rate(gov_.floor() / (double)(1ull << 30), 0).c_str(), base.c_str(), ram_summary().c_str());
+            }
             return false;
         }
         try {
@@ -1154,27 +1154,29 @@ void PromptCache::make_room_locked(uint64_t extra, uint64_t avail_in) {
         // over (an info line); recent: one that may come back to a full prefill (a warning).
         const double idle = now_s() - lru->touched_s;
         const LogLevel level = idle >= opt_.idle_seconds ? LogLevel::Info : LogLevel::Warning;
-        const std::string by = lru->saved_by > 0 ? "saved by Request " + std::to_string(lru->saved_by) + ", " : "";
-        const std::string deltas = lru->dependents > 0 ? " and its " + fmt_n((long long)lru->dependents) + " deltas" : "";
-        slog(level, "prompt cache: dropped a %s entry of %s tokens%s, %s GB (%slast used %s ago)", kind_name(lru->kind),
-             fmt_n((long long)lru->tokens.size()).c_str(), deltas.c_str(), fmt_rate(lru->state_size() / 1e9, 1).c_str(),
-             by.c_str(), ago(idle).c_str());
-        if (opt_.ram_tier)
-            slog(level, "%sit had to leave RAM (MemAvailable %s GiB, below the %s GiB margin) and can't go to disk:", kCont,
-                 fmt_rate(avail / (double)(1ull << 30), 1).c_str(), fmt_rate(gov_.floor() / (double)(1ull << 30), 0).c_str());
-        else
-            slog(level, "%sit had to leave RAM (the RAM tier is off: low-memory adapt) and can't go to disk:", kCont);
-        if (no[0] == 'q')
-            slog(level, "%sthe write queue is full (%s of %s GB queued)", kCont, fmt_rate(pending_bytes_ / 1e9, 1).c_str(),
-                 fmt_rate(queue_cap / 1e9, 1).c_str());
-        else if (no[0] == 's')
-            slog(level, "%sno disk room (needs %s GB, the cap leaves %s GB)", kCont, fmt_rate(total / 1e9, 1).c_str(),
-                 fmt_rate(std::min(max_bytes_, fs_cap) / 1e9, 1).c_str());
-        else {
-            const double rate = opt_.write_gib_per_hour * (double)(1ull << 30) / 3600.0;  // bytes per second
-            slog(level, "%sthe write budget is spent (%s of %s GiB left this hour, needs %s GB: enough in %s)", kCont,
-                 fmt_rate(budget_bytes_ / (double)(1ull << 30), 1).c_str(), fmt_rate(opt_.write_gib_per_hour, 0).c_str(),
-                 fmt_rate(total / 1e9, 1).c_str(), ago(((double)total - budget_bytes_) / rate).c_str());
+        if (log_enabled(level)) {
+            const std::string by = lru->saved_by > 0 ? "saved by request " + std::to_string(lru->saved_by) + ", " : "";
+            const std::string deltas = lru->dependents > 0 ? " and its " + fmt_n((long long)lru->dependents) + " deltas" : "";
+            const std::string left =
+                opt_.ram_tier ? "it had to leave RAM (MemAvailable " + fmt_rate(avail / (double)(1ull << 30), 1) +
+                                    " GiB, below the " + fmt_rate(gov_.floor() / (double)(1ull << 30), 0) + " GiB margin)"
+                              : std::string("it had to leave RAM (the RAM tier is off: low-memory adapt)");
+            std::string disk;
+            if (no[0] == 'q')
+                disk = "the write queue is full (" + fmt_rate(pending_bytes_ / 1e9, 1) + " of " + fmt_rate(queue_cap / 1e9, 1) +
+                       " GB queued)";
+            else if (no[0] == 's')
+                disk = "no disk room (needs " + fmt_rate(total / 1e9, 1) + " GB, the cap leaves " +
+                       fmt_rate(std::min(max_bytes_, fs_cap) / 1e9, 1) + " GB)";
+            else {
+                const double rate = opt_.write_gib_per_hour * (double)(1ull << 30) / 3600.0;  // bytes per second
+                disk = "the write budget is spent (" + fmt_rate(budget_bytes_ / (double)(1ull << 30), 1) + " of " +
+                       fmt_rate(opt_.write_gib_per_hour, 0) + " GiB left this hour, needs " + fmt_rate(total / 1e9, 1) +
+                       " GB: enough in " + ago(((double)total - budget_bytes_) / rate) + ")";
+            }
+            slog(level, "prompt cache: dropped a %s entry of %s tokens%s, %s GB (%slast used %s ago): %s and can't go to "
+                 "disk: %s", kind_name(lru->kind), fmt_n((long long)lru->tokens.size()).c_str(), deltas.c_str(),
+                 fmt_rate(lru->state_size() / 1e9, 1).c_str(), by.c_str(), ago(idle).c_str(), left.c_str(), disk.c_str());
         }
         remove_locked((size_t)find_locked(lru), false);
     }
@@ -1190,27 +1192,25 @@ void PromptCache::summary_locked(double now) {
     const uint64_t sig = clock_ + (uint64_t)stats_.writes + (uint64_t)stats_.ram_evicted;
     if (now - summary_at_ < kSummarySeconds || sig == summary_sig_) return;
     summary_at_ = now, summary_sig_ = sig;
+    if (!log_enabled(LogLevel::Debug)) return;
     int64_t ram_n = 0, disk_n = 0;
     for (const EntryPtr &e : entries_) ram_n += e->in_ram(), disk_n += !e->path.empty();
     const double gib = (double)(1ull << 30);
-    slog(LogLevel::Debug, "prompt cache: RAM %s entries, %s GB (+ %s GB spare buffers); MemAvailable %s GiB (margin %s)%s%s",
-         fmt_n(ram_n).c_str(), fmt_rate(ram_bytes_ / 1e9, 1).c_str(), fmt_rate(spare_bytes_ / 1e9, 1).c_str(),
-         fmt_rate(gov_.available() / gib, 1).c_str(), fmt_rate(gov_.floor() / gib, 0).c_str(),
-         opt_.status_note.empty() ? "" : "; ", opt_.status_note.c_str());
-    if (!opt_.disk) {
-        slog(LogLevel::Debug, "%sdisk off (RAM-only mode)", kCont);
-        return;
+    std::string disk = "disk off (RAM-only mode)";
+    if (opt_.disk) {
+        char budget[64] = "no write budget";
+        if (opt_.write_gib_per_hour > 0)
+            std::snprintf(budget, sizeof budget, "write budget %s of %s GiB left this hour",
+                          fmt_rate(budget_now_locked() / gib, 1).c_str(), fmt_rate(opt_.write_gib_per_hour, 0).c_str());
+        disk = "disk " + fmt_n(disk_n) + " entries, " + fmt_rate(disk_bytes_ / gib, 1) + " of " +
+               fmt_rate(max_bytes_ / gib, 0) + " GiB; " + budget + "; since the start: " + fmt_n(stats_.writes) +
+               " written, " + fmt_n(stats_.rejected_queue + stats_.rejected_space + stats_.rejected_budget) +
+               " dropped leaving RAM, " + fmt_n(stats_.write_failures) + " write failures";
     }
-    char budget[64] = "no write budget";
-    if (opt_.write_gib_per_hour > 0)
-        std::snprintf(budget, sizeof budget, "write budget %s of %s GiB left this hour",
-                      fmt_rate(budget_now_locked() / gib, 1).c_str(), fmt_rate(opt_.write_gib_per_hour, 0).c_str());
-    slog(LogLevel::Debug, "%sdisk %s entries, %s of %s GiB; %s", kCont, fmt_n(disk_n).c_str(), fmt_rate(disk_bytes_ / gib, 1).c_str(),
-         fmt_rate(max_bytes_ / gib, 0).c_str(), budget);
-    slog(LogLevel::Debug, "%ssince the start: %s written, %s dropped leaving RAM, %s write failures", kCont,
-         fmt_n(stats_.writes).c_str(),
-         fmt_n(stats_.rejected_queue + stats_.rejected_space + stats_.rejected_budget).c_str(),
-         fmt_n(stats_.write_failures).c_str());
+    slog(LogLevel::Debug, "prompt cache: RAM %s entries, %s GB (+ %s GB spare buffers); MemAvailable %s GiB (margin %s)%s%s; "
+         "%s", fmt_n(ram_n).c_str(), fmt_rate(ram_bytes_ / 1e9, 1).c_str(), fmt_rate(spare_bytes_ / 1e9, 1).c_str(),
+         fmt_rate(gov_.available() / gib, 1).c_str(), fmt_rate(gov_.floor() / gib, 0).c_str(),
+         opt_.status_note.empty() ? "" : "; ", opt_.status_note.c_str(), disk.c_str());
 }
 
 void PromptCache::write_idle_locked(double now) {
@@ -1694,24 +1694,25 @@ void PromptCache::write_entry(Job &job) {
         }
         e.path = path, e.file_bytes = total;
         disk_bytes_ += total;
-        const std::string by = e.saved_by > 0 ? " (saved by Request " + std::to_string(e.saved_by) + ")" : "";
-        const std::string freeing =
-            releasing && released > 0
-                ? ", " + fmt_rate(released / 1e9, 1) + " GB gave back RAM as it wrote"
-                : parked_bytes > 0
-                      ? ", " + fmt_rate(parked_bytes / 1e9, 1) + " GB of parked pages given back (that parked "
-                        "generation's addresses are spent)"
-                      : "";
-        slog(LogLevel::Debug, "prompt cache: wrote a %s entry of %s tokens%s to disk, %s MB in %s s%s", kind_name(e.kind),
-             fmt_n((long long)n).c_str(), by.c_str(), fmt_rate(total / 1e6, 0).c_str(), fmt_rate(now_s() - t0, 2).c_str(),
-             freeing.c_str());
-        const std::string delta = base_n > 0 ? "; a delta on the " + fmt_n((long long)base_n) + "-token entry" : "";
-        slog(LogLevel::Debug, "%swhy: %s%s", kCont,
-             job.why == Why::Idle    ? ("unused for " + ago(now_s() - e.touched_s)).c_str()
-             : job.why == Why::Evict ? "leaving RAM (MemAvailable below the margin)"
-             : job.why == Why::Renew ? "the K/V budget renews (the parked pages go with the old session)"
-                                     : "server shutdown",
-             delta.c_str());
+        if (log_enabled(LogLevel::Debug)) {
+            const std::string by = e.saved_by > 0 ? " (saved by request " + std::to_string(e.saved_by) + ")" : "";
+            const std::string freeing =
+                releasing && released > 0
+                    ? ", " + fmt_rate(released / 1e9, 1) + " GB gave back RAM as it wrote"
+                    : parked_bytes > 0
+                          ? ", " + fmt_rate(parked_bytes / 1e9, 1) + " GB of parked pages given back (that parked "
+                            "generation's addresses are spent)"
+                          : "";
+            const std::string delta = base_n > 0 ? "; a delta on the " + fmt_n((long long)base_n) + "-token entry" : "";
+            slog(LogLevel::Debug, "prompt cache: wrote a %s entry of %s tokens%s to disk, %s MB in %s s%s; why: %s%s",
+                 kind_name(e.kind), fmt_n((long long)n).c_str(), by.c_str(), fmt_rate(total / 1e6, 0).c_str(),
+                 fmt_rate(now_s() - t0, 2).c_str(), freeing.c_str(),
+                 job.why == Why::Idle    ? ("unused for " + ago(now_s() - e.touched_s)).c_str()
+                 : job.why == Why::Evict ? "leaving RAM (MemAvailable below the margin)"
+                 : job.why == Why::Renew ? "the K/V budget renews (the parked pages go with the old session)"
+                                         : "server shutdown",
+                 delta.c_str());
+        }
         if (e.drop_ram && e.readers > 1)
             slog(LogLevel::Info, "prompt cache: the %s-token entry's eviction write finished while a read still holds "
                  "its RAM - the RAM leaves when the read does", fmt_n((long long)n).c_str());  // upstream #14

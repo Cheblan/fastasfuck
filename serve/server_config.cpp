@@ -392,8 +392,13 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"ngram-cache-rows", K::Int, 0, 1 << 26, std::to_string(kServedNgramCacheRows),
          "the n-gram table's LRU row cache in rows (320 B each, plus index); 0 = none"},
         {"log-level", K::Text, 0, 0, "info",
-         "the least severe log lines printed: error, warn, info (each request's block, startup) or debug (+ the "
-         "per-request MTP / PLE / cache detail rows and the prompt cache writer's lines)"},
+         "the least severe log lines printed: error, warn, info (the startup summary, a start and a done line per "
+         "request) or debug (+ every setting, the memory breakdown, each request's routing / resume / sampling / MTP / "
+         "PLE / cache detail and the prompt cache writer's lines)"},
+        {"log-format", K::Text, 0, 0, "text",
+         "log line format: text (under systemd the journal's <N> priority prefix; else a timestamp and level tag, "
+         "coloured on a terminal unless NO_COLOR) or json (one object per line: ts, level, req, slot, event, fields "
+         "or msg)"},
         {"capture-dir", K::PathOrOff, 0, 0, "off",
          "write each request's token ids and MTP steps here (serve/capture.hpp); off = no capture"},
         {"think-nudge", K::OnOff, 0, 0, "on",

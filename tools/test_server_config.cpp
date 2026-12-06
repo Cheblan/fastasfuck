@@ -1,4 +1,5 @@
 #include "common/check.hpp"
+#include "common/log.hpp"
 #include "serve/server_config.hpp"
 
 #include <unistd.h>
@@ -105,6 +106,61 @@ void test_lm_head_lora_options() {
     std::printf("  [PASS] test_lm_head_lora_options\n");
 }
 
+// log-format goes through the same table as log-level: a default, a file key, a flag, and startup's parse naming
+// the choices.
+void test_log_format_option() {
+    TempDir dir("logfmt");
+    const std::string conf = dir.path + "/log.conf";
+    write_file_str(conf, "log-level = debug\nlog-format = json\n");
+
+    ServerSettings d(fastasfuck_server_options("/tmp/models"));
+    d.load({});
+    STRIX_CHECK(d.text("log-format") == "text" && d.setting("log-format").source == "default", "log-format defaults to text");
+    STRIX_CHECK(parse_log_format(d.text("log-format")) == LogFormat::Text, "the default parses");
+
+    ServerSettings f(fastasfuck_server_options("/tmp/models"));
+    f.load({"--config", conf});
+    STRIX_CHECK(f.text("log-format") == "json" && f.setting("log-format").source == "log.conf:2", "log-format from a file");
+    STRIX_CHECK(parse_log_format(f.text("log-format")) == LogFormat::Json, "json parses");
+    STRIX_CHECK(parse_log_level(f.text("log-level")) == LogLevel::Debug, "log-level from the same file");
+
+    ServerSettings c(fastasfuck_server_options("/tmp/models"));
+    c.load({"--config", conf, "--log-format", "text"});
+    STRIX_CHECK(c.text("log-format") == "text" && c.setting("log-format").source == "flag", "the flag overrides the file");
+
+    ServerSettings bad(fastasfuck_server_options("/tmp/models"));
+    bad.load({"--log-format", "xml"});
+    bool threw = false;
+    try {
+        parse_log_format(bad.text("log-format"));
+    } catch (const std::exception &ex) {
+        threw = std::string(ex.what()).find("expected text or json") != std::string::npos;
+    }
+    STRIX_CHECK(threw, "an unknown log-format fails startup naming the choices");
+    STRIX_CHECK(c.usage("fastasfuck_server").find("--log-format TEXT  (default text)") != std::string::npos,
+                "--help lists log-format");
+    std::printf("  [PASS] test_log_format_option\n");
+}
+
+// Secrets never reach the startup config lines: the API key is masked, and any option named like a credential must
+// be too (a new one fails here until config_option_secret knows it).
+void test_secret_options() {
+    STRIX_CHECK(config_option_secret("api-key"), "api-key is a secret");
+    STRIX_CHECK(!config_option_secret("model-id"), "model-id is not");
+    STRIX_CHECK(!config_option_secret("lm-head-lora"), "lm-head-lora is a path, not a secret");
+    for (const ConfigOption &o : fastasfuck_server_options("/tmp/models")) {
+        const std::string &n = o.name;
+        const bool looks = n.find("key") != std::string::npos || n.find("token") != std::string::npos ||
+                           n.find("secret") != std::string::npos || n.find("password") != std::string::npos;
+        // Token counts ("...-tokens"), paths ("tokenizer") and switches are not credentials.
+        using K = ConfigOption::Kind;
+        const bool plain = o.kind == K::Int || o.kind == K::Number || o.kind == K::Path || o.kind == K::OnOff;
+        STRIX_CHECK(!looks || plain || config_option_secret(n), "option '", n, "' looks like a credential: ",
+                    "add it to config_option_secret");
+    }
+    std::printf("  [PASS] test_secret_options\n");
+}
+
 }  // namespace
 
 int main() {
@@ -112,6 +168,8 @@ int main() {
     test_multi_config_merge_and_precedence();
     test_per_file_duplicate_still_fails();
     test_lm_head_lora_options();
+    test_log_format_option();
+    test_secret_options();
     std::printf("All server config tests passed!\n");
     return 0;
 }
