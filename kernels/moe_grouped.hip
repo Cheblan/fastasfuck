@@ -1073,17 +1073,18 @@ __global__ void __launch_bounds__(kThreads)
     store_v<T, V>(y, i, v);
 }
 
-// Fused combine_reduce + hc_inject_inv for prefill (BF16, N=2560, H=4, 320 threads = 10 waves).
+// Fused combine_reduce + hc_inject_inv for prefill (BF16, N_DIM in {2048, 2560}, H=4, N_DIM/8 threads).
 // Partial reduction in registers, shared expert add in registers, x updated and stored,
 // and exact stride-256 warp-shfl tree reduction for 100% bit-identical inv[m, s].
-template <typename T>
-__global__ void __launch_bounds__(320)
+template <typename T, int N_DIM>
+__global__ void __launch_bounds__(N_DIM / 8)
 combine_reduce_inject_inv_kernel(const float *partial, const int32_t *ids, const float *coef,
                                  int64_t M, int64_t A, int64_t E, int64_t N, bool pbf16,
                                  const T *s, const float *gate_logit, int64_t gate_ld,
                                  uint32_t gate_index, uint32_t *err,
                                  T *x, const float *w_in, float eps, float *inv) {
     constexpr int V = 8;
+    constexpr int kStrideIters = N_DIM / 256;
     const int64_t m = blockIdx.x;
     const int tid = threadIdx.x;
     const int64_t n = (int64_t)tid * V;
@@ -1117,7 +1118,7 @@ combine_reduce_inject_inv_kernel(const float *partial, const int32_t *ids, const
 #pragma unroll
     for (int j = 0; j < V; ++j) yv[j] = as_stored<T>(as_stored<T>(v[j]) + g * sv[j]);
 
-    __shared__ __attribute__((aligned(16))) uint16_t x_lds[2560];
+    __shared__ __attribute__((aligned(16))) uint16_t x_lds[N_DIM];
     __shared__ float red[256];
 
     for (int stream_s = 0; stream_s < 4; ++stream_s) {
@@ -1146,7 +1147,7 @@ combine_reduce_inject_inv_kernel(const float *partial, const int32_t *ids, const
         if (tid < 256) {
             float ss = 0.0f;
 #pragma unroll
-            for (int k = 0; k < 10; ++k) {
+            for (int k = 0; k < kStrideIters; ++k) {
                 const float val = bf16_bits_to_f32(x_lds[tid + k * 256]);
                 ss = fmaf(val, val, ss);
             }
@@ -1453,12 +1454,19 @@ void experts_combine_grouped(const char *fn, const void *h, const Q4DeviceView &
         const int64_t gld = shared ? shared->gate_ld : 0;
         const uint32_t gi = shared ? shared->gate_index : 0;
         uint32_t *err = shared ? shared->err : nullptr;
-        const bool can_fuse_inject = shared != nullptr && shared->x != nullptr && act == Act::BF16 && N == 2560 && shared->H == 4;
+        const bool can_fuse_inject =
+            shared != nullptr && shared->x != nullptr && act == Act::BF16 && (N == 2048 || N == 2560) && shared->H == 4;
         if constexpr (std::is_same_v<T, uint16_t>) {
             if (can_fuse_inject) {
-                combine_reduce_inject_inv_kernel<uint16_t><<<(unsigned)M, 320, 0, stream>>>(
-                    partial, ids, coef, M, A, E, N, pbf16, s, gl, gld, gi, err,
-                    static_cast<uint16_t *>(shared->x), shared->w_in, shared->eps, shared->inv);
+                if (N == 2048) {
+                    combine_reduce_inject_inv_kernel<uint16_t, 2048><<<(unsigned)M, 256, 0, stream>>>(
+                        partial, ids, coef, M, A, E, N, pbf16, s, gl, gld, gi, err,
+                        static_cast<uint16_t *>(shared->x), shared->w_in, shared->eps, shared->inv);
+                } else {
+                    combine_reduce_inject_inv_kernel<uint16_t, 2560><<<(unsigned)M, 320, 0, stream>>>(
+                        partial, ids, coef, M, A, E, N, pbf16, s, gl, gld, gi, err,
+                        static_cast<uint16_t *>(shared->x), shared->w_in, shared->eps, shared->inv);
+                }
                 return;
             }
         }
