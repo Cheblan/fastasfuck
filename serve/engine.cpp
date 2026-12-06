@@ -1636,8 +1636,10 @@ void Engine::run(Job &job, Slot &sl) {
         // sl.seq only grows inside this loop).
         const bool suffix_on = options_.suffix_draft && sl.be->has_mtp();
         const int suffix_regime = is_greedy ? 0 : 1;
+        const bool has_lookup_view = suffix_on && !req.suffix_lookup_tokens.empty();
         if (suffix_on) {
             sl.suffix.sync(sl.seq);
+            if (has_lookup_view) sl.suffix_lookup.sync(req.suffix_lookup_tokens);
             sl.suffix_acc.reset();
         }
         std::vector<int32_t> sfx;  // a step's suffix continuation
@@ -1801,13 +1803,22 @@ void Engine::run(Job &job, Slot &sl) {
                 sfx.clear();
                 if (suffix_on) {
                     sl.suffix.append(sl.seq);
-                    const SuffixIndex::Match m = sl.suffix.find(id, options_.suffix_min_match);
+                    SuffixIndex::Match m = sl.suffix.find(id, options_.suffix_min_match);
+                    bool from_lookup_view = false;
+                    if (has_lookup_view) {
+                        const SuffixIndex::Match m_lv =
+                            sl.suffix_lookup.find_against(sl.seq, id, options_.suffix_min_match);
+                        if (m_lv.len > m.len) {
+                            m = m_lv;
+                            from_lookup_view = true;
+                        }
+                    }
                     int64_t cap = std::min<int64_t>(options_.suffix_draft_max, room);
                     if (arbiter_)
                         cap = std::min(cap, std::max<int64_t>(1, arbiter_->backend().max_verify_rows() /
                                                                          std::max(1, n_dec) - 1));
                     if (m.len > 0 && cap > 0) {
-                        sl.suffix.continuation(m, id, cap, sfx);
+                        (from_lookup_view ? sl.suffix_lookup : sl.suffix).continuation(m, id, cap, sfx);
                         // Cut at what a draft never carries: ids outside the vocabulary (image keys), the end of turn,
                         // a <tool_call> inside the think block (the head's chain stops at the same tokens).
                         size_t ok = 0;

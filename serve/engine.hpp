@@ -537,6 +537,8 @@ struct GenerationRequest {
     // and answer alike; null = none. Ids below the tokenizer's size (submit checks).
     std::shared_ptr<const LogitBias> logit_bias;
     bool capture_tokens = false;  // capture sl.seq into res.tokens
+    // Optional stripped-line-number tool-response tokens (separated by -1 sentinels) for SuffixIndex lookup_view.
+    std::vector<int32_t> suffix_lookup_tokens;
     int64_t id = 0;       // the HTTP layer's request id, for log lines ("Request <id>"); 0 = none given
     bool stream = false;  // for the log only (the HTTP layer streams or not)
     // The HTTP layer's rows for the top of the request's log block (label, text; an empty label goes on the row
@@ -932,6 +934,7 @@ private:
         double last_step_t = 0;       // steady clock at the last decode-step tick (the 60 s ring); under mu_
         PendingTurn pending;          // a held Turn (the slot's thread only; ~Engine after the join)
         SuffixIndex suffix;           // seq's suffix drafting index (the slot's thread only)
+        SuffixIndex suffix_lookup;    // stripped-line-number tool_response index (slot's thread only)
         SuffixAcceptance suffix_acc;  // its drafts' acceptance (the slot's thread only)
     };
     void worker(Slot &sl);

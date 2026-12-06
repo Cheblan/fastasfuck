@@ -5,6 +5,7 @@
 #include "serve/log.hpp"
 #include "serve/openai.hpp"
 #include "serve/responses_api.hpp"
+#include "serve/suffix_draft.hpp"
 
 #ifndef CPPHTTPLIB_THREAD_POOL_COUNT
 #define CPPHTTPLIB_THREAD_POOL_COUNT 64
@@ -30,6 +31,25 @@ namespace {
 
 int64_t unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::vector<int32_t> collect_suffix_lookup_tokens(const json::Value &messages, const Tokenizer &tok) {
+    std::vector<int32_t> out;
+    if (!messages.is_array()) return out;
+    for (const json::Value &msg : messages.as_array("messages")) {
+        const json::Value *role = msg.find("role"), *content = msg.find("content");
+        if (!role || !role->is_string() || !content || !content->is_string()) continue;
+        const std::string &r = role->as_string("role");
+        const std::string &c = content->as_string("content");
+        if (r != "tool" && !(r == "user" && c.rfind("<tool_response>", 0) == 0)) continue;
+        if (auto stripped = strip_line_numbers(c)) {
+            if (!out.empty()) out.push_back(-1);
+            std::vector<std::pair<size_t, size_t>> plain{{0, stripped->size()}};
+            std::vector<int32_t> toks = tok.encode(*stripped, plain);
+            out.insert(out.end(), toks.begin(), toks.end());
+        }
+    }
+    return out;
 }
 
 std::string random_id(const char *prefix) {
@@ -395,6 +415,7 @@ void HttpServer::routes() {
                 throw ApiError(400, e.what(), "messages");
             }
             gen.prompt = tok_.encode(prompt, plain_spans);
+            gen.suffix_lookup_tokens = collect_suffix_lookup_tokens(cr.messages, tok_);
             // A user message last (not a tool result): the disk cache keeps this turn as a checkpoint.
             if (cr.messages.is_array() && !cr.messages.as_array("messages").empty()) {
                 const json::Value &last = cr.messages.as_array("messages").back();
@@ -418,6 +439,7 @@ void HttpServer::routes() {
                     throw ApiError(400, e.what(), "messages");
                 }
                 gen.prompt = tok_.encode(prompt, plain_spans);
+            gen.suffix_lookup_tokens = collect_suffix_lookup_tokens(cr.messages, tok_);
                 gen.max_tokens = clamp_max_tokens(cr.max_tokens, (int64_t)gen.prompt.size(), engine_.capacity(), clamped);
             }
             if (vision) {
