@@ -3430,7 +3430,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         const bool fold_shared = sep && fuse_inv && T >= kGroupedMinTokens;
         if (fold_shared) shared_expert();
         const bool can_fuse_inject =
-            fold_shared && mlp_w == 0.0f && !probe && act == Act::BF16 && D.d == 2560 && D.H == 4;
+            fold_shared && mlp_w == 0.0f && !probe && act == Act::BF16 && (D.d == 2048 || D.d == 2560) && D.H == 4;
         const kernels::MoeSharedAdd shared_add{
             sh_y_.get(),
             router_logits_.get() + D.experts,
