@@ -167,6 +167,114 @@ __global__ void __launch_bounds__(kThreads)
     }
 }
 
+// Multi-token hc_mix_down for small verify batches (MT = 2..8): 1 row per wave, KS = 1, grid.y = 1.
+// Loads each W_down chunk once with 1-step software prefetch and shares it across MT tokens in the wave,
+// preserving exact FP32 accumulation & __shfl_xor reduction order of hc_down_kernel (KS = 1).
+template <typename T, int G, int BITS, int MT, bool P16 = false>
+__global__ void __launch_bounds__(kThreads)
+    hc_down_mt_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, int64_t R, int64_t K,
+                      int64_t d, int r, float eps, int64_t Tn, float *h, float *w_in, float *inv) {
+    const int lane = threadIdx.x % warpSize, wave = threadIdx.x / warpSize;
+    const int64_t n = (int64_t)blockIdx.x * (blockDim.x / warpSize) + wave;
+    if (n >= R) return;
+    const int64_t t0 = (int64_t)blockIdx.y * MT;
+    const int nt = (int)(Tn - t0 < MT ? Tn - t0 : MT);
+    const int64_t nc = K / kChunk, groups = K / G;
+    const int64_t KT = (BITS == 8) ? (K / 16) : nc;
+    const int64_t p = n / 16, rr = n & 15;
+
+    float v[MT][kH] = {};
+    float sq_acc[MT][kH] = {};
+
+    uint32_t nwords[BITS];
+    float nsc = 0.f, nmn = 0.f;
+    auto fetch_w = [&](int64_t c) {
+        if constexpr (P16) {
+            const int64_t gr = c * kChunk / G;
+            if constexpr (BITS == 4) {
+                *reinterpret_cast<uint4 *>(nwords) = reinterpret_cast<const uint4 *>(q + (p * KT + c) * 256)[rr];
+            } else {
+                *reinterpret_cast<uint4 *>(nwords) = reinterpret_cast<const uint4 *>(q + (p * KT + 2 * c) * 256)[rr];
+                *reinterpret_cast<uint4 *>(nwords + 4) =
+                    reinterpret_cast<const uint4 *>(q + (p * KT + 2 * c + 1) * 256)[rr];
+            }
+            nsc = bf16_bits_to_f32(scale[(p * groups + gr) * 16 + rr]);
+            nmn = bf16_bits_to_f32(minv[(p * groups + gr) * 16 + rr]);
+        } else {
+            load_chunk<BITS>(q + n * (K * BITS / 8) + c * (kChunk * BITS / 8), nwords);
+            nsc = bf16_bits_to_f32(scale[n * groups + c * kChunk / G]);
+            nmn = bf16_bits_to_f32(minv[n * groups + c * kChunk / G]);
+        }
+    };
+
+    if (lane < nc) fetch_w(lane);
+    for (int64_t c = lane; c < nc; c += warpSize) {
+        uint32_t words[BITS];
+#pragma unroll
+        for (int i = 0; i < BITS; ++i) words[i] = nwords[i];
+        const float sc = nsc, mn = nmn;
+        if (c + warpSize < nc) fetch_w(c + warpSize);
+
+        float w_f[kChunk];
+#pragma unroll
+        for (int i = 0; i < kChunk; ++i) w_f[i] = code<BITS>(words, i);
+
+        const int g = (int)(c * kChunk / d);
+#pragma unroll
+        for (int tt = 0; tt < MT; ++tt) {
+            if (tt >= nt) break;
+            float xv[kChunk];
+            load_x32(x + (t0 + tt) * K, c * kChunk, xv);
+            float xsum = 0.f, sq = 0.f, dot = 0.f;
+#pragma unroll
+            for (int i = 0; i < kChunk; ++i) {
+                xsum += xv[i];
+                sq = fmaf(xv[i], xv[i], sq);
+                dot = fmaf(xv[i], w_f[i], dot);
+            }
+            const float pv = fmaf(sc, dot, mn * xsum);
+#pragma unroll
+            for (int s = 0; s < kH; ++s) {
+                if (s == g) {
+                    v[tt][s] += pv;
+                    sq_acc[tt][s] += sq;
+                }
+            }
+        }
+    }
+
+#pragma unroll
+    for (int tt = 0; tt < MT; ++tt) {
+        if (tt >= nt) break;
+#pragma unroll
+        for (int s = 0; s < kH; ++s) {
+            for (int off = warpSize / 2; off > 0; off >>= 1) {
+                v[tt][s] += __shfl_xor(v[tt][s], off);
+                sq_acc[tt][s] += __shfl_xor(sq_acc[tt][s], off);
+            }
+        }
+    }
+
+    if (lane == 0) {
+        for (int tt = 0; tt < nt; ++tt) {
+            const int64_t t = t0 + tt;
+            float iv[kH];
+#pragma unroll
+            for (int s = 0; s < kH; ++s) iv[s] = 1.0f / sqrtf(sq_acc[tt][s] / (float)d + eps);
+            float a = 0.f;
+#pragma unroll
+            for (int s = 0; s < kH; ++s) a = fmaf(iv[s], v[tt][s], a);
+            const float z = a / (float)kH;
+            if (n < r) h[t * r + n] = z / (1.0f + expf(-z));
+            else w_in[t * kH + (n - r)] = 2.0f / (1.0f + expf(-z));
+            if (n == 0) {
+#pragma unroll
+                for (int s = 0; s < kH; ++s) inv[t * kH + s] = iv[s];
+            }
+        }
+    }
+}
+
 // hc_mix_up: a block covers kUpJ outputs j x the H streams for MT tokens; thread (s, jl) owns row s*d + j of W_up
 // (the threads of a wave take consecutive rows of one stream, adjacent in the chunk-major layout, so each 16-byte
 // load instruction is one contiguous run). It loads each weight chunk once and dots it with every token's h (in
@@ -352,7 +460,40 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     STRIX_CHECK(w.N == R, fn, ": weight has ", w.N, " rows, expected r", inject ? " + H" : "", " = ", R);
     STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned");
     STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
-    const int waves = kThreads / device_warp_size(kThreads), KS = ks_override > 0 ? ks_override : split_k(T);
+    const int waves = kThreads / device_warp_size(kThreads);
+    if (ks_override <= 0 && T >= 2 && T <= 8 && device_warp_size(kThreads) == 32) {
+        dim3 grid_mt((unsigned)((R + waves - 1) / waves), 1), block_mt(kThreads);
+#define STRIX_HC_DOWN_MT_CALL(TT, G, MTV, P16V)                                                                   \
+    hc_down_mt_kernel<TT, G, BITS, MTV, P16V><<<grid_mt, block_mt, 0, stream>>>(                                 \
+        static_cast<const TT *>(x), w.q, w.scale, w.minv, R, w.K, d, (int)r, eps, T, h, w_in, inv)
+#define STRIX_HC_DOWN_MT(TT, G, P16V)                                                                             \
+    switch ((int)T) {                                                                                             \
+        case 2: STRIX_HC_DOWN_MT_CALL(TT, G, 2, P16V); break;                                                     \
+        case 3: STRIX_HC_DOWN_MT_CALL(TT, G, 3, P16V); break;                                                     \
+        case 4: STRIX_HC_DOWN_MT_CALL(TT, G, 4, P16V); break;                                                     \
+        case 5: STRIX_HC_DOWN_MT_CALL(TT, G, 5, P16V); break;                                                     \
+        case 6: STRIX_HC_DOWN_MT_CALL(TT, G, 6, P16V); break;                                                     \
+        case 7: STRIX_HC_DOWN_MT_CALL(TT, G, 7, P16V); break;                                                     \
+        default: STRIX_HC_DOWN_MT_CALL(TT, G, 8, P16V); break;                                                    \
+    }
+#define STRIX_HC_DOWN_MT_G(TT, P16V)                                                                              \
+    switch (w.G) {                                                                                                \
+        case 32: STRIX_HC_DOWN_MT(TT, 32, P16V); break;                                                           \
+        case 64: STRIX_HC_DOWN_MT(TT, 64, P16V); break;                                                           \
+        default: STRIX_HC_DOWN_MT(TT, 128, P16V); break;                                                          \
+    }
+        if (w.layout == WeightLayout::Panel16) {
+            if (act == Act::F32) STRIX_HC_DOWN_MT_G(float, true) else STRIX_HC_DOWN_MT_G(uint16_t, true)
+        } else {
+            if (act == Act::F32) STRIX_HC_DOWN_MT_G(float, false) else STRIX_HC_DOWN_MT_G(uint16_t, false)
+        }
+#undef STRIX_HC_DOWN_MT_G
+#undef STRIX_HC_DOWN_MT
+#undef STRIX_HC_DOWN_MT_CALL
+        STRIX_HIP_CHECK_LAUNCH(fn, " mt Q", BITS, " ", act_name(act), " T=", T, " R=", R, " K=", w.K, " G=", w.G);
+        return;
+    }
+    const int KS = ks_override > 0 ? ks_override : split_k(T);
     STRIX_CHECK(waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
     const int RW = rows_per_wave(T);
     const int64_t rows_per_block = waves / KS * RW;
