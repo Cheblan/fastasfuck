@@ -4,6 +4,7 @@
 #include "common/hip_check.hpp"
 #include "kernels/linear.hpp"
 #include "kernels/linear_q4.hpp"
+#include "kernels/logits_lora_math.hpp"
 #include "kernels/types.hpp"
 
 #include <algorithm>
@@ -214,7 +215,9 @@ __global__ void __launch_bounds__(kGatherThreads)
     q8_gather_rows_kernel(const uint16_t *__restrict__ x, const Q8DeviceView w, const int32_t *__restrict__ row_map,
                           const int32_t *__restrict__ cand_idx, const int32_t *__restrict__ cand_cnt, int32_t cap,
                           const uint32_t *__restrict__ row_nan_in, uint32_t *__restrict__ row_nan_out,
-                          float *__restrict__ out_vals, int32_t *__restrict__ out_orig_ids) {
+                          float *__restrict__ out_vals, int32_t *__restrict__ out_orig_ids,
+                          const uint16_t *__restrict__ lora_b, const float *__restrict__ lora_z, int lora_rank,
+                          float lora_scale) {
     __shared__ float wave_sum[kGatherThreads / 32];
     const int m = blockIdx.x;
     const int t = blockIdx.y;
@@ -261,6 +264,10 @@ __global__ void __launch_bounds__(kGatherThreads)
         const int nw = blockDim.x / warpSize;
         float tot = 0.f;
         for (int wi = 0; wi < nw; ++wi) tot += wave_sum[wi];
+        // The LM-head LoRA's delta of this candidate (null: none), as logits_lora adds it to a full row.
+        if (lora_b != nullptr)
+            tot = logits_lora_math::add(tot, lora_b + (int64_t)orig_id * lora_rank, lora_z + (int64_t)t * lora_rank,
+                                        lora_rank, lora_scale);
         if (isnan(tot)) {
             atomicOr(&row_nan_out[t], 1u);
         }
@@ -508,7 +515,7 @@ size_t draft2s_workspace_bytes(int64_t max_T, int64_t max_V, int64_t max_R, int3
 void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int64_t n_valid, const float *inv_T_dev,
                      const uint32_t *router_err, const uint32_t *expert_err, const uint32_t *attn_err,
                      const EmbeddingError *emb_err, LogitCand *out_cands, uint32_t *out_cands_nan, MtpPick *out_picks,
-                     void *ws, size_t ws_bytes, hipStream_t stream) {
+                     void *ws, size_t ws_bytes, hipStream_t stream, const LogitsLora *lora) {
     const char *fn = "draft2s_forward";
     STRIX_CHECK(x_bf16 && p.E_bf16 && p.P_q4.q && p.W_q8.q && ws, fn, ": null pointer");
     STRIX_CHECK(T >= 1 && p.V >= 1 && n_valid >= 1 && n_valid <= p.V, fn, ": bad T=", T, ", n_valid=", n_valid,
@@ -521,6 +528,12 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
     if (out_picks != nullptr) {
         STRIX_CHECK(inv_T_dev && router_err && expert_err && attn_err && emb_err, fn,
                     ": inv_T_dev and error slots required for out_picks");
+    }
+    if (lora != nullptr) {
+        STRIX_CHECK(lora->b && lora->z && lora->rank >= 1 && lora->rank <= kLogitsLoraMaxRank, fn, ": LoRA B ",
+                    (const void *)lora->b, ", z ", (const void *)lora->z, ", rank ", lora->rank);
+        STRIX_CHECK(p.row_map == nullptr, fn, ": an LM-head LoRA with a row_map - its B is indexed by vocab id, the "
+                    "compact head's preview rows are not");
     }
 
     const WsLayout l = compute_ws_layout(T, p.V, p.R, p.cap);
@@ -550,6 +563,7 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
 
     // Stage 2: Q4 preview scores + exact zero-overflow 24-bit radix selection
     linear_q4(xr, p.P_q4, preview, T, Act::BF16, Act::F32, stream);
+    if (lora != nullptr) logits_lora(preview, T, p.V, n_valid, *lora, stream);  // the cutoff sees the corrected scores
 
     const unsigned zg = (unsigned)std::min<int64_t>(256, std::max<int64_t>(1, (T * kBins + kThreads - 1) / kThreads));
     preview_zero_kernel<<<zg, kThreads, 0, stream>>>(hist1, hist2, cnt_gt, cnt_eq, row_nan, T);
@@ -566,7 +580,8 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
     // Stage 3: exact Q8 dot products on gathered candidates + fused top-kLogitCands / MtpPick
     q8_gather_rows_kernel<<<dim3((unsigned)p.cap, (unsigned)T), kGatherThreads, 0, stream>>>(
         static_cast<const uint16_t *>(x_bf16), p.W_q8, p.row_map, cand_idx, cand_cnt, p.cap, row_nan, row_nan,
-        exact_vals, exact_ids);
+        exact_vals, exact_ids, lora ? lora->b : nullptr, lora ? lora->z : nullptr, lora ? (int)lora->rank : 0,
+        lora ? lora->scale : 0.0f);
 
     const size_t gather_lds = (size_t)p.cap * (sizeof(float) + sizeof(int32_t));
     gather_top20_and_pick_kernel<<<(unsigned)T, kThreads, gather_lds, stream>>>(

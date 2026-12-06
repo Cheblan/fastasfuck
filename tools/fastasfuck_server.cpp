@@ -16,6 +16,7 @@
 #include "serve/engine.hpp"
 #include "serve/http_server.hpp"
 #include "serve/json.hpp"
+#include "serve/lm_head_lora.hpp"
 #include "serve/log.hpp"
 #include "serve/memory_plan.hpp"
 #include "serve/prompt_cache.hpp"
@@ -223,6 +224,14 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const vocab_filter::FilterSpec filter_spec = vocab_filter::parse_filter(vocab_filter_spec_raw);
     const bool is_filtered = !vocab_filter::is_all(filter_spec);
 
+    // LM-head LoRA (lm-head-lora; off = none): read and checked before the weight load too - a wrong path or an
+    // adapter that isn't an lm_head LoRA fails here, its d / vocab against the model right after the load.
+    const std::string lm_head_lora_path = settings.text("lm-head-lora");  // empty: off
+    const double lm_head_lora_strength = settings.number("lm-head-lora-scale");
+    std::optional<LmHeadLora> lm_head_lora =  // the host copy: released once it is on the device
+        lm_head_lora_path.empty() ? std::nullopt
+                                  : std::optional<LmHeadLora>(load_lm_head_lora(lm_head_lora_path, lm_head_lora_strength));
+
     const WeightPlacement placement = parse_weight_placement(settings.text("placement"), "placement");
     // Vision: the tower file is a sibling of the served weights; the preprocessor values come
     // from the checkpoint's own files next to the tokenizer (the producer is JSON-free, this is where
@@ -257,6 +266,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
              (double)model.rope_scale());
     slog(LogLevel::Info, "startup: %.1f GiB of weights loaded in %.1f s",
                  (double)model.weights().data_bytes() / (1ull << 30), model.weights().load_seconds());
+    if (lm_head_lora) lm_head_lora->check_model(model.dims().d, model.dims().vocab, "the loaded model (" + weights + ")");
     // MTP drafts score a compact / Q4 copy of the draft vocabulary's LM head rows (or two-stage Act-PCA built
     // below once Qwen4ExpSession is ready for calibration if cached file is absent).
     std::vector<int32_t> compact_ids;
@@ -514,10 +524,37 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                  (long long)kPcaRank, (double)model.lm_head_2s_bytes() / 1e6, lm_s);
         }
     }
+    // The LM-head LoRA goes on here: after the Act-PCA calibration above (its forwards see the model without the
+    // adapter, so the cached basis - and with it lm-head-lora = off - is what it was before the option existed)
+    // and before the MTP calibration below (whose verify timings and acceptance fit are the adapter's own; the
+    // key below gives each adapter and strength its profile and leaves the profiles without one valid).
+    std::string lm_head_lora_key;
+    if (lm_head_lora) {
+        model.set_lm_head_lora(*lm_head_lora);
+        char fp[32];
+        std::snprintf(fp, sizeof fp, "+lmlora_%016llx", (unsigned long long)lm_head_lora->fingerprint);
+        lm_head_lora_key = fp;
+        slog(LogLevel::Info,
+             "startup: LM-head LoRA on: %s%s%s, rank %lld, A [%lld, %lld], B [%lld, %lld], scale %g (strength %g), "
+             "%.1f MB BF16 on the GPU; the delta is added to every verify / decode / prefill logits row%s, MTP "
+             "drafts are not corrected",
+             lm_head_lora->source.c_str(), lm_head_lora->base_model.empty() ? "" : " for ",
+             lm_head_lora->base_model.c_str(), (long long)lm_head_lora->rank, (long long)lm_head_lora->rank,
+             (long long)lm_head_lora->d, (long long)lm_head_lora->vocab, (long long)lm_head_lora->rank,
+             (double)lm_head_lora->scale, lm_head_lora_strength, (double)model.lm_head_lora().bytes / 1e6,
+             model.has_lm_head_2s() ? " (two-stage verify head: preview scores and exact candidates)" : "");
+        if (lm_head_lora->rounded > 0)
+            slog(LogLevel::Warning,
+                 "startup: LM-head LoRA: %lld of the adapter's values aren't BF16 values and were rounded to nearest "
+                 "(largest change %g) - the delta is kept in BF16",
+                 (long long)lm_head_lora->rounded, (double)lm_head_lora->max_rounding);
+        lm_head_lora.reset();  // both tensors are on the device now: the host copy (14.5 MB for rank 29) goes
+    }
     const std::string calib_vocab_key =
         vocab_filter::cache_key(filter_spec, compact_ids) +
         (model.has_draft_head_2s() ? "+2s_r512_m512" : "") +
         (model.has_lm_head_2s() ? "+lm2s_m1536" : "") +
+        lm_head_lora_key +
         "+solo12";  // the solo verify grid covers 1..12 rows (suffix chains): older 1..8 caches recalibrate once
 
     MtpHardwareProfile hw_prof;

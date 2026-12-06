@@ -117,6 +117,8 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 | `draft-head-q4` | `OnOff` | `on`, `off` | `on` | Quantizes draft head LM rows to Q4 at startup. Superseded when `draft-head-2stage = on`. |
 | `draft-head-2stage` | `OnOff` | `on`, `off` | `on` | Two-Stage Act-PCA MTP draft head (`R=512`, `M_cand=512`, `cap=1024`, exact Q8 gather). **100% lossless** (`KLD = 0.0000`), cuts draft step latency ~30–44%, and saves ~126 MB VRAM vs. legacy Q4 draft (`en+ru`). See Section 5. |
 | `lm-head-2stage` | `OnOff` | `on`, `off` | `on` | Two-Stage Act-PCA verify LM head (`R=512`, `M_cand=1536`, `cap=2048`, exact Q8 gather). Saves 2.2–2.7 ms per verify round (+6–12% end-to-end tok/s). Automatically falls back to Full Q8 on `top_k=0`, `top_k > 20`, grammars, `logit_bias`, and FP32. See Section 5. |
+| `lm-head-lora` | `PathOrOff` | Adapter directory, `off` | `off` | LM-head LoRA: a PEFT adapter directory (`adapter_config.json` + `adapter_model.safetensors`, `target_modules = ["lm_head"]`) whose low-rank delta `scale * B * (A * h)` is added to every logits row at run time (verify, decode, prefill; full rows and the two-stage verify head). The quantized head is not modified and MTP drafts are not corrected. `off` = no adapter: outputs and cost exactly as before the option existed. See Section 7. |
+| `lm-head-lora-scale` | `Number` | `0.01` to `8.0` | `1` | Strength multiplier on the adapter's own `lora_alpha / r` (the value llama.cpp takes as `--lora-scaled`). Ignored while `lm-head-lora = off`. |
 | `mtp-calib` | `OnOff` | `on`, `off` | `on` | Executes automated hardware latency calibration on physical GPU silicon at server startup. |
 | `mtp-calib-cache` | `OnOff` | `on`, `off` | `on` | Persists calibrated profile to `mtp_calib_cache.json` alongside model weights for instant subsequent launches. |
 | `mtp-calib-cache-file` | `PathOrOff` | Valid file path, `off` | `off` | Explicit path to calibration JSON file (`off` = automatic based on model directory). |
@@ -243,6 +245,7 @@ mtp-vocab-filter = all
 draft-head-q4 = on
 draft-head-2stage = on
 lm-head-2stage = on
+lm-head-lora = off              # Or a PEFT lm_head adapter directory (Section 7)
 
 # --- PLE n-gram Row Cache ---
 ngram-cache-rows = 16777216
@@ -330,6 +333,7 @@ mtp-vocab-filter = all
 draft-head-q4 = on
 draft-head-2stage = on
 lm-head-2stage = on
+lm-head-lora = off              # Or a PEFT lm_head adapter directory (Section 7)
 
 # --- PLE n-gram Row Cache ---
 ngram-cache-rows = 16777216
@@ -468,3 +472,56 @@ suffix-min-match = 4`. The calibration cache key gained `+solo12`, so existing `
 **Metrics:** per response, `strix.suffix_rounds`, `strix.suffix_drafted_tokens` and `strix.suffix_accepted_tokens`. Suffix tokens are also counted in `mtp_drafted_tokens` and `mtp_accepted_tokens`. The request log's debug `suffix` row reports the same counts.
 
 **A/B:** run the same suite with `suffix-draft = off` and `suffix-draft = on`. For greedy (P1–P6, `prompt-cache = off`), the SHA-256 set must stay identical. Copy-heavy agent turns (editing a file that is in the context, multi-turn tool loops) are where the gain shows; on fresh prose the suffix path rarely engages and the decode loop runs as before.
+
+## 7. LM-Head LoRA (`--lm-head-lora` & `--lm-head-lora-scale`)
+
+Both served models leak foreign scripts into non-English output (Simplified Hanzi or Cyrillic inside Korean, Thai, Greek, German, ... text). The published fix is a rank-29 LoRA on `lm_head` only:
+
+```
+logits' = W * h + scale * B * (A * h)      A = lora_A [29, d]   B = lora_B [248320, 29]   scale = lora_alpha / r * lm-head-lora-scale
+```
+
+`A` is a language probe on the LM head's input and `B` holds per-token penalties (`-4.8125 .. 0`), so tokens of the wrong script are pushed down only when the context is in a language they do not belong to. The server reads the PEFT files directly; there is no conversion step, and the default is `off`.
+
+```ini
+lm-head-lora = /models/Qwen4-35B-A3B-Multilingual-Fix-LoRA/peft
+lm-head-lora-scale = 1          # optional; e.g. 0.8 for a weaker fix
+```
+
+| Model (`arch`) | Adapter | `lora_A` | `peft/adapter_model.safetensors` SHA-256 |
+| :--- | :--- | :---: | :--- |
+| `Qwen4-35B-A3B` (`qwen4moe`) | [LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA) | `[29, 2048]` | `824ba665a3c7470a0c63883e09f7917367c74f56c43fa4c3d44d076cd72aa32e` |
+| `Qwen 3.8 Flash Next` (`qwen4exp`) | [LPFchan/Qwen3.8-Flash-Next-Multilingual-Fix-LoRA](https://huggingface.co/LPFchan/Qwen3.8-Flash-Next-Multilingual-Fix-LoRA) | `[29, 2560]` | `e66439a633dba399c5556fb728da58d96ea8a637c1833fe1ee075370ca3461a9` |
+
+Download only the `peft/` directory (14.5 MB): `hf download LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA --include "peft/*" --local-dir /models/Qwen4-35B-A3B-Multilingual-Fix-LoRA`. The `.gguf` file in the same repository is llama.cpp's format and is refused with a pointer to `peft/`.
+
+### 7.1 Where the Delta Is Applied
+- **Run time, never merged.** The head is quantized (`Q8` / `Q6` / `Q4`); a merge would requantize all 248,320 rows and change the weights file. Adding the delta to the logits keeps the head's rows as loaded and keeps the adapter a switch.
+- **Every logits row of the trunk LM head** — single-token decode, a prefill's sampled rows, MTP / suffix verify rows, batched runs — through the one place they are made (`forward_batch` in `runtime/qwen4moe.cpp` / `runtime/qwen4exp.cpp`). `z = A * h` runs through the existing `linear_bf16w`; `kernels/logits_lora.hip` adds `scale * B * z` in place, **before** `logit_bias`, structured-output masks, the GPU top-20 candidates and any full row copied to the host.
+- **Two-stage verify head (`lm-head-2stage = on`).** The delta goes onto the Stage-2 preview scores (so the candidate cutoff sees the corrected ranking) and onto the Stage-3 exact Q8 dots. The delta itself is the one the full row gets (the same `fma` chain); the Q8 dot it is added to still differs from `linear_q8`'s by the FP32 summation order of Section 5.3, so a candidate's logit matches the full row's to that rounding, not bit for bit. The head stays on. A client-side `logit_bias` over ~74k token ids, the previous workaround, forces the Full-Q8 fallback on every request (Section 5.2); with the adapter on the server that bias is no longer needed.
+- **MTP draft heads are not corrected.** A draft only proposes; the verify row decides every token (greedy: its argmax; `T > 0`: Leviathan against the draft's actual distribution), so the output distribution is the corrected one either way. The draft step keeps its launch count and stays bit-identical with the adapter on or off. The price is a rejected draft wherever the delta moves the verify's pick away from the draft's, which is what the adapter does in the leaking contexts. The acceptance cost is not measured yet (Section 7.4).
+
+### 7.2 Load-Time Checks
+The adapter is read before the weights (a bad path fails in under a second, not after the model load) and checked against the model right after: `lora_A` must be `[r, d]` with the model's hidden size and `lora_B` `[vocab, r]` with its LM head rows. The wrong model's adapter is refused by name, e.g. `lora_A is [29, 2048], but the loaded model (...) has hidden size 2560 - this adapter is for another model`. Also refused, each with the file and field: `peft_type` other than `LORA`; `target_modules` other than `["lm_head"]`; `r` outside `1..256` or different from the tensors; `lora_alpha <= 0`; `bias` other than `none`; `fan_in_fan_out`, `use_dora`, `modules_to_save`, `rank_pattern` / `alpha_pattern`; any tensor that is not `lm_head`'s `lora_A` / `lora_B`; dtypes other than `BF16` / `F16` / `F32`; non-finite values. `use_rslora` is honoured (`lora_alpha / sqrt(r)`). `F16` / `F32` adapters are rounded to `BF16` and the startup log reports how many values changed; the published adapters are `BF16` and load bit for bit.
+
+Startup logs one line when the adapter is active (`startup: LM-head LoRA on: <dir> for <base model>, rank 29, A [29, 2048], B [248320, 29], scale 1 ...`) and `backend.describe()` gains `lm_head_lora r29`.
+
+### 7.3 Cost
+- **`off`:** nothing is loaded, allocated or launched; the hot path gains one predictable host branch per forward. Outputs must stay bit-identical to the build without the option (the `q8_gather_rows_kernel` signature gained four parameters, so run the Bit-Identity suite once on the target build).
+- **`on`, memory:** `lora_B` 14.4 MB + `lora_A` 0.12–0.15 MB as `BF16` on the GPU (the adapters' own dtype, half of `FP32`), plus a `24 x rank` `FP32` scratch per session.
+- **`on`, compute per forward with logits:** two extra launches — `A * h` (`29 x d` multiply-adds per row) and the delta (`248,320 x 29 = 7.2 M` FMAs per row, one pass over the 14.4 MB `B` per launch; a multi-row verify reads `B` once). In the two-stage head the exact candidates add 29 FMAs each inside the existing gather kernel. For scale: the dense Q8 head reads roughly 0.5–0.7 GB per launch and the two-stage preview 74 MB.
+
+### 7.4 Quality: What Is Claimed and What Is Not Measured Here
+The adapters' model cards report (llama.cpp / transformers, not this engine): `Qwen4-35B-A3B` — `KL_general = 0.001436` (`+0.17%` PPL on English prose + code), `KL_korean = 0.141` (`-4.95%` PPL), MMLU `79.0% -> 78.7%` (`n = 300`, n.s.); `Qwen 3.8 Flash Next` — `KL_general = 0.001027` (`+0.44%` PPL), `KL_korean = 0.0309` (`-1.14%` PPL). The server computes the same formula on its own quantized head, so the logit delta is the adapter's; the numbers above are still the authors' and were not reproduced on fastasfuck.
+
+Not measured on Strix Halo yet, and to be filled in from the standard protocol (`AGENTS.md`): the verify / decode latency added with the adapter on (two-stage and Full-Q8), end-to-end tok/s, MTP acceptance in the affected languages with uncorrected drafts, and the leakage rate against the `logit_bias` workaround.
+
+### 7.5 Determinism and Caches
+- The delta kernel is deterministic (one thread owns a token id; a fixed `fma` chain over the rank), so greedy output with the adapter on is reproducible run to run. It is a different output from `off` by design.
+- `mtp_calib_cache.json` profiles are keyed by the adapter: the vocabulary key gains `+lmlora_<fingerprint>` (shape, scale and both tensors), so each adapter and strength calibrates once and profiles made without an adapter stay valid for `off`.
+- The Act-PCA basis (`draft2s_pca_r512.bin`) is computed before the adapter is attached and does not depend on it. The prompt cache stores K/V state, not logits, and is shared between `on` and `off`.
+
+### 7.6 Tests
+- `test_lm_head_lora` (host only): the PEFT reader's checks on synthetic adapters and the reference arithmetic. With a downloaded adapter it also checks an independent NumPy evaluation: `python3 -I tools/lm_head_lora_ref.py <peft dir> /tmp/ref.bin && test_lm_head_lora --adapter <peft dir> --d <2048|2560> --ref /tmp/ref.bin`.
+- `eval_ppl_kld --lm-head-lora <peft dir> [--lm-head-lora-scale S]` (GPU, `Qwen 3.8 Flash Next`): runs the same weights without and with the adapter over a corpus and reports the adapter's own KLD / PPL shift (the `KL_general` measurement on this engine's quantized head).
+- `test_logits_lora` (GPU): `logits_lora` bit for bit against the host reference, `A * h` through `linear_bf16w`, and the two-stage head with the adapter against the full row with it.

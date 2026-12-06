@@ -190,7 +190,7 @@ add_library(strix_kernels STATIC)
 strix_hip_sources(strix_kernels kernels/norm.hip kernels/embedding.hip kernels/linear.hip kernels/linear_q4.hip kernels/linear_q5.hip kernels/linear_q6.hip kernels/linear_q8.hip
     kernels/swiglu.hip kernels/rope.hip kernels/attention_gqa.hip kernels/gdn.hip
     kernels/residual.hip kernels/ablit.hip kernels/moe_router.hip kernels/moe_grouped.hip kernels/panel16.hip kernels/wmma.hip kernels/linear_wmma.hip kernels/hc_wmma.hip kernels/hc.hip kernels/ple.hip kernels/qsa_indexer.hip
-    kernels/mtp_pick.hip kernels/logits_topk.hip kernels/logits_bias.hip kernels/draft2s.hip kernels/vision.hip kernels/kv8.hip
+    kernels/mtp_pick.hip kernels/logits_topk.hip kernels/logits_bias.hip kernels/logits_lora.hip kernels/draft2s.hip kernels/vision.hip kernels/kv8.hip
     kernels/fwht.hip kernels/linear_ht4.hip kernels/moe_ht4.hip)
 target_include_directories(strix_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
 target_link_libraries(strix_kernels PUBLIC strix_rocm strix_formats)
@@ -255,6 +255,7 @@ add_library(strix_serve STATIC
     serve/vision_preprocess.cpp
     serve/vision_request.cpp
     serve/vocab_filter.cpp
+    serve/lm_head_lora.cpp
     serve/mtp_calib.cpp)
 target_include_directories(strix_serve PUBLIC "${CMAKE_SOURCE_DIR}")
 target_include_directories(strix_serve SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib"
@@ -293,6 +294,10 @@ add_executable(test_leviathan_sampler tools/test_leviathan_sampler.cpp)
 target_link_libraries(test_leviathan_sampler PRIVATE strix_serve)
 add_executable(test_vocab_filter tools/test_vocab_filter.cpp)
 target_link_libraries(test_vocab_filter PRIVATE strix_serve)
+# The LM-head LoRA's PEFT reader and reference arithmetic, host only. With a published adapter:
+# test_lm_head_lora --adapter <peft dir> --d <hidden size> [--ref <tools/lm_head_lora_ref.py's file>].
+add_executable(test_lm_head_lora tools/test_lm_head_lora.cpp)
+target_link_libraries(test_lm_head_lora PRIVATE strix_serve)
 add_executable(test_prompt_cache tools/test_prompt_cache.cpp)
 target_link_libraries(test_prompt_cache PRIVATE strix_serve)
 add_executable(test_slot_lru tools/test_slot_lru.cpp)
@@ -338,6 +343,10 @@ target_link_libraries(bench_threshold_gemv_vs_wmma PRIVATE strix_kernels strix_f
 add_executable(test_draft2s tools/test_draft2s.cpp)
 target_link_libraries(test_draft2s PRIVATE strix_model strix_kernels strix_formats strix_runtime)
 
+# The LM-head LoRA's kernels on the GPU (no model): full rows and the two-stage head against the host reference.
+add_executable(test_logits_lora tools/test_logits_lora.cpp)
+target_link_libraries(test_logits_lora PRIVATE strix_model strix_kernels strix_formats strix_runtime)
+
 add_executable(test_ablit tools/test_ablit.cpp)
 target_link_libraries(test_ablit PRIVATE strix_serve_model)
 
@@ -369,6 +378,8 @@ add_custom_target(tests DEPENDS
     test_linear_q6
     test_ngram_cache
     test_draft2s
+    test_lm_head_lora
+    test_logits_lora
     test_ablit
 )
 

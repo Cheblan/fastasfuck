@@ -381,6 +381,14 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"lm-head-2stage", K::OnOff, 0, 0, "on",
          "Two-stage Act-PCA verify LM head (R=512, M=1536, exact Q8 gather; auto-fallback on top_k=0/>20, grammars, "
          "logit_bias, FP32; off forces full Q8)"},
+        {"lm-head-lora", K::PathOrOff, 0, 0, "off",
+         "LM-head LoRA: a PEFT adapter directory (adapter_config.json + adapter_model.safetensors, target_modules "
+         "[\"lm_head\"]) whose low-rank delta is added to every logits row at run time - the quantized head is not "
+         "touched, verify / decode / prefill rows and the two-stage verify head all get it, the MTP drafts don't "
+         "(the verify decides every token). off = none: outputs and cost exactly as without the option"},
+        {"lm-head-lora-scale", K::Number, 0.01, 8, "1",
+         "LM-head LoRA strength: multiplies the adapter's own lora_alpha / r (llama.cpp's --lora-scaled value); "
+         "ignored while lm-head-lora = off"},
         {"ngram-cache-rows", K::Int, 0, 1 << 26, std::to_string(kServedNgramCacheRows),
          "the n-gram table's LRU row cache in rows (320 B each, plus index); 0 = none"},
         {"log-level", K::Text, 0, 0, "info",
