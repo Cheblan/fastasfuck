@@ -115,6 +115,10 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
     STRIX_CHECK(options_.mtp_draft >= 1 && options_.mtp_draft <= 15, "Engine: mtp_draft ", options_.mtp_draft,
                 ", expected 1..15");
     STRIX_CHECK(options_.mtp_margin_slope >= 0.0f, "Engine: mtp_margin_slope must be >= 0");
+    STRIX_CHECK(options_.suffix_draft_max >= 1 && options_.suffix_draft_max <= 23, "Engine: suffix_draft_max ",
+                options_.suffix_draft_max, ", expected 1..23");
+    STRIX_CHECK(options_.suffix_min_match >= SuffixIndex::kMinMatch && options_.suffix_min_match <= 16,
+                "Engine: suffix_min_match ", options_.suffix_min_match, ", expected 3..16");
     STRIX_CHECK(options_.capture_dir.empty() || std::filesystem::is_directory(options_.capture_dir),
                 "Engine: capture_dir '", options_.capture_dir, "' is not a directory");
     (void)ThinkWatch{options_.think_nudge_policy};  // a bad nudge policy fails here, at startup, not on a request
@@ -752,6 +756,7 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
     }
     sl.be->reset();
     sl.seq.clear();
+    sl.suffix_acc.reset();
     none();
     return 0;
 }
@@ -1013,6 +1018,13 @@ void log_detail(const GenerationResult &r) {
                  fmt_n(r.mtp_drafted_tokens).c_str(),
                  r.mtp_drafted_tokens > 0 ? 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens : 0.0,
                  per_forward, avg_draft_ms, (long long)r.mtp_draft_calls);
+        if (r.suffix_rounds > 0)
+            slog_row(LogLevel::Debug, "suffix", "%s/%s suffix drafts accepted (%.1f%%) in %s rounds",
+                     fmt_n(r.suffix_accepted_tokens).c_str(), fmt_n(r.suffix_drafted_tokens).c_str(),
+                     r.suffix_drafted_tokens > 0
+                         ? 100.0 * (double)r.suffix_accepted_tokens / (double)r.suffix_drafted_tokens
+                         : 0.0,
+                     fmt_n(r.suffix_rounds).c_str());
         slog_row(LogLevel::Debug, "", "%s rollbacks; drafts accepted before the reject 0/1/2/3+: %s/%s/%s/%s",
                  fmt_n(r.mtp_rollbacks).c_str(), fmt_n(r.mtp_reject_at[0]).c_str(), fmt_n(r.mtp_reject_at[1]).c_str(),
                  fmt_n(r.mtp_reject_at[2]).c_str(), fmt_n(r.mtp_reject_at[3]).c_str());
@@ -1620,9 +1632,20 @@ void Engine::run(Job &job, Slot &sl) {
         OnlineMtpLut &active_lut = leviathan ? mtp_lut_leviathan_ : mtp_lut_;
         // Draft temperature per step: tuned online from counterfactual TVD overlap sum(min(p, q_scale)) over
         // verified positions; falls back to 1.15 - 0.45*T until a (regime, step_group) bucket finishes warmup.
-        std::vector<Sampler::TruncDist> q_store((size_t)std::max<int64_t>(1, mtp_cfg.draft));
+        // Suffix drafting (serve/suffix_draft.hpp): the slot's index follows sl.seq (synced here, appended per step -
+        // sl.seq only grows inside this loop).
+        const bool suffix_on = options_.suffix_draft && sl.be->has_mtp();
+        const int suffix_regime = is_greedy ? 0 : 1;
+        if (suffix_on) {
+            sl.suffix.sync(sl.seq);
+            sl.suffix_acc.reset();
+        }
+        std::vector<int32_t> sfx;  // a step's suffix continuation
+        const int64_t spec_max =
+            std::max<int64_t>(1, std::max<int64_t>(mtp_cfg.draft, suffix_on ? options_.suffix_draft_max : 0));
+        std::vector<Sampler::TruncDist> q_store((size_t)spec_max);
         std::vector<LmBackend::MtpDraftCands> draft_cands_store;
-        if (leviathan) draft_cands_store.resize((size_t)std::max<int64_t>(1, mtp_cfg.draft));
+        if (leviathan) draft_cands_store.resize((size_t)spec_max);
         for (;;) {
             if (sink.cancelled()) {
                 reason = "cancelled";
@@ -1767,6 +1790,46 @@ void Engine::run(Job &job, Slot &sl) {
                 const float sd = use_arbiter_timing ? arbiter_->scale_draft() : 1.0f;
                 const float draft_step_ms = (mtp_cfg.hw_profile.draft_step_ms > 0.0f) ? mtp_cfg.hw_profile.draft_step_ms : (sl.be ? sl.be->mtp_draft_step_ms() : kDefaultMtpDraftStepMs);
 
+                // Suffix draft (SuffixDecoding's hybrid, arXiv 2411.04975): the continuation of the context's longest
+                // earlier repeat. Verified instead of the head's chain when the head's first draft agrees with its first
+                // token and its best length's expected tokens per ms (the verify cost curve, SuffixAcceptance) beat the
+                // head's running rate ema_E / ema_T. The head's step-0 draft is the agreement check, so a suffix round
+                // costs one draft step and one verify.
+                int64_t sfx_k = 0;  // suffix tokens to verify on agreement (0: no suffix draft this step)
+                int sfx_bucket = 0;
+                bool sfx_worth = false, suffix_round = false, sfx_cf = false;
+                sfx.clear();
+                if (suffix_on) {
+                    sl.suffix.append(sl.seq);
+                    const SuffixIndex::Match m = sl.suffix.find(id, options_.suffix_min_match);
+                    int64_t cap = std::min<int64_t>(options_.suffix_draft_max, room);
+                    if (arbiter_)
+                        cap = std::min(cap, std::max<int64_t>(1, arbiter_->backend().max_verify_rows() /
+                                                                         std::max(1, n_dec) - 1));
+                    if (m.len > 0 && cap > 0) {
+                        sl.suffix.continuation(m, id, cap, sfx);
+                        // Cut at what a draft never carries: ids outside the vocabulary (image keys), the end of turn,
+                        // a <tool_call> inside the think block (the head's chain stops at the same tokens).
+                        size_t ok = 0;
+                        while (ok < sfx.size() && sfx[ok] >= 0 && sfx[ok] < n_valid && sfx[ok] != im_end_ &&
+                               sfx[ok] != eot_ &&
+                               !(sfx[ok] == call_begin_ && options_.think_close_on_call && parser.in_reasoning()))
+                            ++ok;
+                        sfx.resize(ok);
+                    }
+                    if (!sfx.empty()) {
+                        sfx_bucket = SuffixAcceptance::bucket(m.len);
+                        double r_sfx = 0.0;
+                        sfx_k = SuffixAcceptance::best_len(
+                            sl.suffix_acc.rate(suffix_regime, sfx_bucket), (int64_t)sfx.size(),
+                            [&](int64_t rows) {
+                                return get_verify_cost(rows, &mtp_cfg.hw_profile, true) + draft_step_ms;
+                            },
+                            &r_sfx);
+                        sfx_worth = r_sfx > (double)ema_E / (double)std::max(ema_T, 1e-3f);
+                    }
+                }
+
                 float P_cum = 1.0f;
                 OnlineMtpLut::DraftObs lut_obs[kMtpMaxDraft]{};
                 size_t lut_obs_n = 0;
@@ -1785,7 +1848,8 @@ void Engine::run(Job &job, Slot &sl) {
                     // Stage 1: Pre-draft check (Cost mode only)
                     // Under Renewal-Reward Bellman option value, Auto LUT tests expected net benefit over the
                     // unbiased seen_bins distribution against draft step cost; Static keeps optimistic p=1.0 check.
-                    if (active_gate == Options::MtpGateRule::Cost) {
+                    // (A suffix candidate keeps step 0: the head's first draft is its agreement check.)
+                    if (active_gate == Options::MtpGateRule::Cost && !(step == 0 && sfx_k > 0)) {
                         if (is_auto_lut) {
                             const float draft_cost_eff = c_draft / (float)m;
                             if (active_lut.expected_option_value(mtp_regime, step, P_cum, tau_global, delta_verify) <=
@@ -1837,6 +1901,28 @@ void Engine::run(Job &job, Slot &sl) {
                                                        LmBackend::MtpDraftCands::kCands,
                                                        draft_cands.nan, t_draft_step, &q_store[(size_t)step]);
                         draft_cands_store[(size_t)step] = draft_cands;
+                    }
+                    if (step == 0 && sfx_k > 0 && d == sfx[0]) {
+                        if (sfx_worth) {  // the suffix continuation becomes the chain (d is its first token)
+                            for (int64_t i = 0; i < sfx_k; ++i) {
+                                const int32_t s = sfx[(size_t)i];
+                                if (so) {
+                                    if (!so->allows(draft_at, s)) break;
+                                    draft_at = so->after(draft_at, s);
+                                }
+                                if (leviathan && i > 0) {  // a deterministic draft: q is a point mass on it
+                                    q_store[(size_t)i] = Sampler::TruncDist{{s}, {1.0}};
+                                    draft_cands_store[(size_t)i].nan = true;  // no head distribution to tune against
+                                }
+                                ids.push_back(s);
+                            }
+                            suffix_round = ids.size() > 1;
+                            if (suffix_round) sl.be->prefetch_ple(ids, 1);
+                            break;
+                        }
+                        // Agreed but not taken: greedy scores it against the verified tokens anyway (full-information
+                        // drafter selection, HedgeSpec arXiv 2510.20064), so a bucket whose estimate is low still learns.
+                        sfx_cf = !leviathan;
                     }
                     if (d == im_end_ || d == eot_) break;
                     // A <tool_call> drafted inside the think block might need the think close fed ahead of it: no draft.
@@ -1947,11 +2033,27 @@ void Engine::run(Job &job, Slot &sl) {
                     if (is_auto_lut && lut_obs_n > 0) {
                         active_lut.update(mtp_regime, lut_obs, lut_obs_n, static_cast<int>(acc), ended || cut);
                     }
-                    const float decay = mtp_cfg.ema_decay;
-                    const float round_T = get_verify_cost(k + 1, &mtp_cfg.hw_profile, true) + (float)k * draft_step_ms;
-                    const float round_E = 1.0f + (float)acc;
-                    ema_T = (1.0f - decay) * ema_T + decay * round_T;
-                    ema_E = (1.0f - decay) * ema_E + decay * round_E;
+                    if (suffix_round) {  // the head's EMA stays the head's: it is what a suffix draft must beat
+                        sl.suffix_acc.observe(suffix_regime, sfx_bucket, k, acc, ended || cut);
+                        ++res.suffix_rounds, res.suffix_drafted_tokens += k, res.suffix_accepted_tokens += acc;
+                    } else {
+                        if (sfx_cf) {  // the declined suffix draft vs the target's tokens: ids[1..j], then v on a reject
+                            const bool rejected = j < k && !ended && !cut;
+                            const int64_t known = j + (rejected ? 1 : 0);
+                            int64_t match = 0;
+                            while (match < sfx_k && match < known &&
+                                   sfx[(size_t)match] == (match < j ? ids[(size_t)match + 1] : v))
+                                ++match;
+                            sl.suffix_acc.observe(suffix_regime, sfx_bucket, sfx_k, match,
+                                                  match == known && match < sfx_k);
+                        }
+                        const float decay = mtp_cfg.ema_decay;
+                        const float round_T =
+                            get_verify_cost(k + 1, &mtp_cfg.hw_profile, true) + (float)k * draft_step_ms;
+                        const float round_E = 1.0f + (float)acc;
+                        ema_T = (1.0f - decay) * ema_T + decay * round_T;
+                        ema_E = (1.0f - decay) * ema_E + decay * round_E;
+                    }
                     if (arbiter_) {
                         arbiter_->report_slot_acceptance(sl.index, 1 + (int)acc);
                     }

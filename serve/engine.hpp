@@ -22,6 +22,7 @@
 #include "serve/grammar.hpp"
 #include "serve/sampler.hpp"
 #include "serve/structured_output.hpp"
+#include "serve/suffix_draft.hpp"
 #include "serve/think_nudge.hpp"
 #include "serve/token_mask.hpp"
 #include "serve/tokenizer.hpp"
@@ -574,6 +575,8 @@ struct GenerationResult {
     int64_t mtp_drafted_tokens = 0, mtp_accepted_tokens = 0, mtp_rollbacks = 0;
     int64_t mtp_draft_calls = 0;
     double mtp_draft_ms = 0;
+    // Suffix drafts (serve/suffix_draft.hpp): also counted in mtp_drafted_tokens / mtp_accepted_tokens.
+    int64_t suffix_rounds = 0, suffix_drafted_tokens = 0, suffix_accepted_tokens = 0;
     int64_t mtp_reject_at[kMtpMaxDraft] = {};  // rollbacks by drafts j accepted before the rejected one (last: j >= 3)
     double queue_ms = 0, prompt_ms = 0, decode_ms = 0;
     // From the submit to the end of the prefill (the first token's logits are ready) / to the response's end.
@@ -728,6 +731,12 @@ public:
         PromptCache *cache = nullptr;
         float mtp_margin = 1.5f;  // logit margin (top1 - top2) required to draft MTP token
         int64_t mtp_draft = 1;    // most drafts per verify (the head chained), 1..15
+        // Suffix drafting (serve/suffix_draft.hpp, config suffix-draft / suffix-draft-max): when the MTP head's first
+        // draft agrees with the continuation of the context's longest earlier repeat, that continuation (up to
+        // suffix_draft_max tokens, length chosen by the verify cost curve) is verified instead of the head's chain.
+        bool suffix_draft = true;
+        int64_t suffix_draft_max = 10;
+        int suffix_min_match = 4;
         bool mtp_escalating_margin = true; // escalate MTP margin with draft depth (slope 0.08 per step)
         float mtp_margin_slope = 0.08f;    // margin increase per draft step in escalating mode
         float mtp_alpha = 0.85f;
@@ -922,6 +931,8 @@ private:
         int64_t mtp_drafted = 0, mtp_accepted = 0;                            // under mu_
         double last_step_t = 0;       // steady clock at the last decode-step tick (the 60 s ring); under mu_
         PendingTurn pending;          // a held Turn (the slot's thread only; ~Engine after the join)
+        SuffixIndex suffix;           // seq's suffix drafting index (the slot's thread only)
+        SuffixAcceptance suffix_acc;  // its drafts' acceptance (the slot's thread only)
     };
     void worker(Slot &sl);
     void run(Job &job, Slot &sl);

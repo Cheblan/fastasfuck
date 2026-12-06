@@ -105,6 +105,9 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 | :--- | :---: | :---: | :---: | :--- |
 | `mtp` | `OnOff` | `on`, `off` | `on` | Enables hardware speculative decoding via the decoupled MTP draft head. |
 | `mtp-draft` | `Int` | `1` to `16` | `7` | Maximum speculative chain length per verification pass (up to 7 candidate tokens). |
+| `suffix-draft` | `OnOff` | `on`, `off` | `on` | Model-free suffix drafting (SuffixDecoding, arXiv 2411.04975): when the MTP head's first draft agrees with the continuation of the context's longest earlier repeat (code re-emitted from a file, tool-call arguments, paths, quoted text), that continuation is verified instead of the head's chain. **Lossless** — the verify decides every token (greedy: argmax; `T > 0`: Leviathan with a point-mass `q`). See Section 6. |
+| `suffix-draft-max` | `Int` | `1` to `23` | `10` | Most suffix tokens per verify. The length itself is chosen per step from the calibrated verify cost curve and the online acceptance estimate. On `Qwen 3.8 Flash Next`, values above `10` let a solo verify reach the `12`-row WMMA dense threshold (`kWmmaMinTokens`), whose rounding differs from the GEMV path. |
+| `suffix-min-match` | `Int` | `3` to `16` | `4` | Minimum backward match length (tokens) required to trigger a suffix draft. `4` suppresses noisy 3-token false hits in free-form prose while preserving full speedup on code/diff/tool-call spans. |
 | `mtp-margin` | `Number` | `0.0` to `100.0` | `1.5` | Base logit margin between top-1 and top-2 candidates under greedy decoding (T = 0). Candidate is drafted only if logit_1 - logit_2 >= margin. |
 | `mtp-escalating-margin` | `OnOff` | `on`, `off` | `on` | Increases margin threshold with each successive step in the draft chain to suppress tail hallucinations. |
 | `mtp-margin-slope` | `Number` | `0.0` to `1.0` | `0.08` | Margin increase per draft step: margin_k = margin_0 + k * slope. |
@@ -226,6 +229,9 @@ attention-precision = fast
 # --- MTP Speculative Drafting ---
 mtp = on
 mtp-draft = 7
+suffix-draft = on
+suffix-draft-max = 10
+suffix-min-match = 4
 mtp-margin = 1.5
 mtp-escalating-margin = on
 mtp-margin-slope = 0.08
@@ -310,6 +316,9 @@ attention-precision = fast
 # --- MTP Speculative Drafting ---
 mtp = on
 mtp-draft = 7
+suffix-draft = on
+suffix-draft-max = 10
+suffix-min-match = 4
 mtp-margin = 1.5
 mtp-escalating-margin = on
 mtp-margin-slope = 0.08
@@ -439,3 +448,23 @@ Live decode audits show `TVD_mean ≈ 9.2e-8 .. 1.14e-7` and `KLD_mean ≈ 1.4e-
 ### 5.4 When to Disable (`off`)
 - **`--lm-head-2stage off`:** Disable if you run high-temperature (`T >= 1.0`) creative writing in CJK or rare scripts with `top_k` in `1..20` and want zero tail pruning, run strict full-vocab perplexity/KLD reference evals against Full Q8, or send exclusively `top_k = 0` / grammar-constrained traffic (already handled via auto-fallback) and want to reclaim `74.1 MB` VRAM.
 - **`--draft-head-2stage off`:** Rarely needed — keep `on` unless A/B-benchmarking against the legacy Q4 draft head.
+
+---
+
+## 6. Suffix Drafting (`--suffix-draft` & `--suffix-draft-max`)
+
+Agentic coding turns re-emit long spans that already sit in the context: file contents being edited, diff context lines, tool-call arguments, paths, identifiers, quoted error text. The chained MTP head saturates at ~2.1–2.4 tokens per verify on such spans because its acceptance collapses after step 0. Suffix drafting adds a second, model-free drafter that is near-free on the host (`serve/suffix_draft.hpp`):
+
+1. **Index (`SuffixIndex`):** LZ77-style hash chains over the slot's token history (prompt + output). Every position is filed under the hash of the 3-gram ending there; a lookup walks at most 48 candidates newest-first and keeps the longest true backward match (up to 64 tokens). Append is O(1); a new prompt that shares a prefix with the slot's previous state re-syncs in O(changed tokens). Memory: 8 bytes per token + a 4 MiB head table per slot.
+2. **Agreement check:** the MTP head still drafts step 0 (~0.9 ms). If its token equals the suffix continuation's first token, the continuation becomes the verify chain and the remaining head steps are skipped. If they disagree, the step continues as a normal MTP step, so suffix drafting only ever replaces a chain the head itself agreed to start.
+3. **Length (`SuffixAcceptance::best_len`):** k maximizes `E(k) / cost(k + 1)`, where `E(k) = (1 - a^(k+1)) / (1 - a)` and `cost` is the calibrated solo verify curve plus one draft step. The verify curve carries the MoE expert-union growth (SpecDec++ arXiv 2405.19715, MoESD arXiv 2505.19645), and the acceptance `a` is a per-slot, decayed Beta estimate keyed by match-length bucket and by regime (greedy or sampled). The suffix chain is taken only when that rate beats the head's running `ema_E / ema_T`.
+4. **Full-information learning (HedgeSpec, arXiv 2510.20064):** under greedy decoding, a suffix chain that agreed with the head but was declined is still scored against the verified tokens. Low-prior buckets therefore keep learning without exploration rounds.
+
+**Losslessness:** a suffix token is an ordinary draft, so the verify accepts it only when the target's own row picks it (greedy: the argmax; `T > 0`: Leviathan with `q` a point mass on the token). `tools/test_suffix_engine.cpp` runs `Engine`'s real decode loop on a deterministic fake target. It checks that greedy output is identical with suffix drafting on and off, including chains rejected mid-way. `tools/test_suffix_draft.cpp` checks the index against a brute-force search.
+
+**Calibration:** the solo verify grid now spans 1–12 rows, which covers suffix chains up to `suffix-draft-max = 10
+suffix-min-match = 4`. The calibration cache key gained `+solo12`, so existing `mtp_calib_cache.json` profiles recalibrate once.
+
+**Metrics:** per response, `strix.suffix_rounds`, `strix.suffix_drafted_tokens` and `strix.suffix_accepted_tokens`. Suffix tokens are also counted in `mtp_drafted_tokens` and `mtp_accepted_tokens`. The request log's debug `suffix` row reports the same counts.
+
+**A/B:** run the same suite with `suffix-draft = off` and `suffix-draft = on`. For greedy (P1–P6, `prompt-cache = off`), the SHA-256 set must stay identical. Copy-heavy agent turns (editing a file that is in the context, multi-turn tool loops) are where the gain shows; on fresh prose the suffix path rarely engages and the decode loop runs as before.

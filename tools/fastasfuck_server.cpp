@@ -517,7 +517,8 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const std::string calib_vocab_key =
         vocab_filter::cache_key(filter_spec, compact_ids) +
         (model.has_draft_head_2s() ? "+2s_r512_m512" : "") +
-        (model.has_lm_head_2s() ? "+lm2s_m1536" : "");
+        (model.has_lm_head_2s() ? "+lm2s_m1536" : "") +
+        "+solo12";  // the solo verify grid covers 1..12 rows (suffix chains): older 1..8 caches recalibrate once
 
     MtpHardwareProfile hw_prof;
     hw_prof.draft_step_ms = (float)settings.number("mtp-draft-ms");
@@ -637,11 +638,12 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                     backend.forward_rows(0, ptok, 1, false, 0);
                 }
 
-                // 3a. Calibrate solo verify latencies for k in [1..8] (single slot 0, 1 sequence with k tokens)
+                // 3a. Calibrate solo verify latencies for k in [1..12] (single slot 0, 1 sequence with k tokens): the
+                // MTP chain's rows and the suffix chain's (suffix-draft-max 10 -> 11 rows) are measured, not extrapolated
                 const bool cal_cands = model.has_lm_head_2s();
                 const int64_t cal_valid = std::min<int64_t>((int64_t)tok.size(), model.dims().vocab);
-                const std::vector<int> kSoloNodes = {1, 2, 3, 4, 5, 6, 7, 8};
-                std::vector<float> solo_grid(9, 0.0f);
+                const std::vector<int> kSoloNodes = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+                std::vector<float> solo_grid(13, 0.0f);
                 for (int k : kSoloNodes) {
                     std::vector<int32_t> test_ids(calib_all.begin(), calib_all.begin() + k);
                     std::vector<LmBackend::VerifyRun> runs = {{0, test_ids, nullptr}};
@@ -771,6 +773,9 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.mtp_bias = eff_bias;
     eng_opts.mtp_margin = mtp_margin;
     eng_opts.mtp_draft = mtp_draft;
+    eng_opts.suffix_draft = settings.on("suffix-draft");
+    eng_opts.suffix_draft_max = settings.integer("suffix-draft-max");
+    eng_opts.suffix_min_match = (int)settings.integer("suffix-min-match");
     eng_opts.mtp_escalating_margin = settings.on("mtp-escalating-margin");
     eng_opts.mtp_margin_slope = (float)settings.number("mtp-margin-slope");
     eng_opts.set_mtp_gate_rule(mtp_gate_rule);

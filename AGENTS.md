@@ -214,3 +214,32 @@ Design an end-to-end scheduling and memory management solution:
   - **Heavy standalone GPU tools** (loading full weights, e.g. `eval_ppl_kld`, `eval_href_faf`) MUST also run through the wrapper with the GPU-free stub so they don't OOM alongside `faf-prod`:
     `ssh aislop '~/bin/faf-run-exp ~/bin/faf-stub-server /dev/null "<tool_command>" [timeout_s]'`
   - **Lightweight microbenches** (`bench_*`, `verify_*`, `< 4 GiB` VRAM) may run directly on `aislop` without stopping prod, provided `/health` reports `"busy": false`.
+
+---
+
+## 7. Agentic Tool-Call Benchmark Suite (`tools/bench_agentic_tools.py`)
+
+Alongside the 6 standardized prose/coding prompts (`P1..P6`), all speculative decoding, drafting, and tool-calling scheduler changes MUST be evaluated with `tools/bench_agentic_tools.py` under realistic agentic `read_file -> tool_call` workloads (matching `opencode`, `pi`, `zcode`, Codex `apply_patch`, and `mini-swe-agent`).
+
+### Standardized Agentic Scenarios (`E1..E11`)
+
+| Case | Workflow / Tool Schema | Context & Task | What It Measures |
+| :--- | :--- | :--- | :--- |
+| **`E1`** | `edit` (`opencode`/`zcode`) | `kernels/hc.hip` (~120 lines): targeted guard + comment | Single surgical search-and-replace edit |
+| **`E2`** | `edit` (`opencode`/`zcode`) | `serve/suffix_draft.hpp` + `serve/server_config.cpp`: cross-file edit | Multi-file refactor overhead & short edits |
+| **`E3`** | `edit` (`opencode`/`zcode`) | `serve/suffix_draft.hpp` + `clang++` `-Wshorten-64-to-32` error | Error analysis -> exact code patch |
+| **`E4`** | `edit` (`opencode`/`zcode`) | `tools/test_suffix_draft.cpp`: add 2 unit tests in existing style | Boilerplate / copy-modify pattern |
+| **`E5`** | Full-file output (no tool) | `serve/suffix_draft.hpp`: add `[[nodiscard]]` & doxygen comments | Upper-bound copy-heavy rewrite ceiling |
+| **`E6`** | `edit_batch` (`pi`) | `serve/suffix_draft.hpp`: 3 `{oldText, newText}` replacements in one call | Batched JSON array tool-call throughput |
+| **`E7`** | `apply_patch` (Codex) | `serve/server_config.cpp`: emit unified diff (`---/+++/@@`) | Unified diff context-line speculation |
+| **`E8`** | Parallel `grep_search` + `read_file` + `bash` | Investigate `kGroupedMinTokens` + `git log -n 3` | Multi-tool parallel invocation latency |
+| **`E9`** | `bash` (`mini-swe-agent`) | `CMakePresets.json`: compound build + test + `git diff --stat` command | Short shell command generation |
+| **`E10`** | `edit` on `CMakePresets.json` | Add `strix-asan` configure & build presets | Structured JSON config editing |
+| **`E11`** | Abstention (Negative control) | `serve/suffix_draft.hpp` with `edit`/`read_file` attached; Q&A only | Ensures tools are NOT called when prose is requested |
+
+### Sterile Execution & Reporting Rules
+- **Quick sanity check (non-disruptive):** `python3 tools/bench_agentic_tools.py --url http://192.168.1.8:5300 --sanity --out /tmp/agentic_sanity.json`
+- **Full A/B evaluation (`aislop`, `--prompt-cache off`, `T=0.0, top_p=1.0, top_k=1`, warmup ping):**
+  - Solo gate + agentic suite (`n=5` trials): `python3 tools/bench_agentic_tools.py --url http://127.0.0.1:5301 --suite AB --trials 5 --out <res_ab.json>`
+  - 4-slot concurrency (`E1 + E2 + E6 + P1`, `n=3` trials): `python3 tools/bench_agentic_tools.py --url http://127.0.0.1:5301 --suite C --out <res_c.json>`
+- Report per-case `mean ± std tok/s`, `tool_chunks/s`, cross-pass SHA-256 determinism (`deterministic == true` on all `n` trials), `suffix_accepted / completion_tokens`, and 4-slot `ITL p50 / p95 / p99`.
