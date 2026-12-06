@@ -1264,9 +1264,11 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
         group_partial_ = DeviceBuffer<float>((size_t)(M * A * D.d), "experts combine partials");
     }
     router_err_ = DeviceBuffer<uint32_t>(err_words, "router error");
+    router_done_ = DeviceBuffer<uint32_t>(1, "router done counter");
     emb_err_ = DeviceBuffer<kernels::EmbeddingError>(1, "embedding error");
     STRIX_HIP_CHECK(hipMemset(expert_err_.get(), 0, err_bytes), "zero expert error");
     STRIX_HIP_CHECK(hipMemset(router_err_.get(), 0, err_bytes), "zero router error");
+    STRIX_HIP_CHECK(hipMemset(router_done_.get(), 0, sizeof(uint32_t)), "zero router done");
     mtp_vocab_ = D.vocab;
     if (mtp_) {
         mtp_emb_ = act_buf(D.d, "MTP embedding");
@@ -3426,18 +3428,26 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         show(L + "mlp_w_in", w_in_.get(), D.H, ProbeType::F32);
         // Router: logits FP32, 512 routed + the shared gate in one [T, 513] output; prefill-sized
         // forwards on the matrix units (exact BF16 products, FP32 sums - only the summation order differs).
-        if (wmma && T >= kWmmaMinTokens)
-            kernels::linear_bf16w_wmma(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32,
-                                       stream_);
-        else
-            kernels::linear_bf16w(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32,
-                                  stream_);
-        show(L + "router_logits", router_logits_.get(), D.experts + 1, ProbeType::F32);
         uint32_t *const l_router_err = router_err_.get() + (size_t)i * 3;
         uint32_t *const l_expert_err = expert_err_.get() + (size_t)i * 3;
-        kernels::moe_router(router_logits_.get(), D.experts + 1, T, D.experts, D.top_k,
-                            sep ? nullptr : router_logits_.get() + D.experts, D.experts + 1, (int32_t)D.experts,
-                            route_ids_.get(), route_coef_.get(), Act::F32, l_router_err, stream_);
+        if ((!wmma || T < kWmmaMinTokens) && !probe && act == Act::BF16 && T <= 8 && D.d % 8 == 0 &&
+            D.experts <= 512) {
+            kernels::linear_bf16w_moe_router(
+                reinterpret_cast<const uint16_t *>(u_.get()), l.router, router_logits_.get(), T, D.experts, D.d,
+                D.top_k, !sep, (int32_t)D.experts, route_ids_.get(), route_coef_.get(), l_router_err,
+                router_done_.get(), stream_);
+        } else {
+            if (wmma && T >= kWmmaMinTokens)
+                kernels::linear_bf16w_wmma(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act,
+                                           Act::F32, stream_);
+            else
+                kernels::linear_bf16w(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32,
+                                      stream_);
+            show(L + "router_logits", router_logits_.get(), D.experts + 1, ProbeType::F32);
+            kernels::moe_router(router_logits_.get(), D.experts + 1, T, D.experts, D.top_k,
+                                sep ? nullptr : router_logits_.get() + D.experts, D.experts + 1, (int32_t)D.experts,
+                                route_ids_.get(), route_coef_.get(), Act::F32, l_router_err, stream_);
+        }
         show(L + "router_ids", route_ids_.get(), A, ProbeType::I32);
         show(L + "router_coef", route_coef_.get(), A, ProbeType::F32);
         const int64_t Estack = D.experts + (sep ? 0 : 1);
