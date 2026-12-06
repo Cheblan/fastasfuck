@@ -299,6 +299,11 @@ add_executable(test_slot_lru tools/test_slot_lru.cpp)
 target_link_libraries(test_slot_lru PRIVATE strix_serve)
 add_executable(test_server_config tools/test_server_config.cpp)
 target_link_libraries(test_server_config PRIVATE strix_serve)
+add_executable(test_suffix_draft tools/test_suffix_draft.cpp)
+target_link_libraries(test_suffix_draft PRIVATE strix_serve)
+# Suffix drafting through Engine's decode loop on a fake copying model, host only: test_suffix_engine <tokenizer.json>.
+add_executable(test_suffix_engine tools/test_suffix_engine.cpp)
+target_link_libraries(test_suffix_engine PRIVATE strix_serve)
 
 add_executable(fastasfuck_server tools/fastasfuck_server.cpp)
 target_link_libraries(fastasfuck_server PRIVATE strix_serve_model)

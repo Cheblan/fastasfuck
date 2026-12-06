@@ -496,6 +496,9 @@ json::Value strix_ext(const GenerationResult &r, bool clamped, const std::string
         s.set("mtp_accepted_tokens", json::Value::integer(r.mtp_accepted_tokens));
         s.set("mtp_acceptance_rate", json::Value::number(r.mtp_drafted_tokens > 0 ? 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens : 0.0));
         s.set("mtp_draft_calls", json::Value::integer(r.mtp_draft_calls));
+        s.set("suffix_rounds", json::Value::integer(r.suffix_rounds));
+        s.set("suffix_drafted_tokens", json::Value::integer(r.suffix_drafted_tokens));
+        s.set("suffix_accepted_tokens", json::Value::integer(r.suffix_accepted_tokens));
         s.set("mtp_draft_ms", json::Value::number(r.mtp_draft_ms));
         s.set("mtp_avg_draft_ms", json::Value::number(r.mtp_draft_calls > 0 ? r.mtp_draft_ms / (double)r.mtp_draft_calls : 0.0));
     }

@@ -338,6 +338,11 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         // MTP defaults: chained drafts at margin 1.5 with a 65536-id draft vocabulary, 7 drafts (reasons in
         // deploy/strix-server.conf).
         {"mtp-draft", K::Int, 1, 15, "7", "MTP: most drafts per verify (the head chained)"},
+        {"suffix-draft", K::OnOff, 0, 0, "on",
+         "suffix drafting: verify the continuation of the context's longest earlier repeat when the MTP head's first "
+         "draft agrees with it (lossless: the verify decides every token)"},
+        {"suffix-draft-max", K::Int, 1, 23, "10",
+         "suffix drafting: most suffix tokens per verify (the length itself follows the verify cost curve)"},
         {"mtp-escalating-margin", K::OnOff, 0, 0, "on", "escalate MTP margin with draft depth (slope 0.08 per step)"},
         {"mtp-margin-slope", K::Number, 0, 10, "0.08", "margin increase per draft step in escalating mode"},
         {"mtp-margin", K::Number, 0, 100, "1.5", "MTP: draft only while the top-1 logit margin is at least this"},
