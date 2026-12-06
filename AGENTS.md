@@ -204,10 +204,13 @@ Design an end-to-end scheduling and memory management solution:
 4. Provide concrete pseudo-code for the central GpuArbiter event loop that guarantees Deficit Round Robin fairness between prefill and decode passes.
 ```
 
-## 6. Server Testing Rules (aislop)
-- NEVER stop/start `fastasfuck_server`, touch `tmux`, run `kill`/`pkill`, or overwrite `~/fastasfuck_server.prod` directly — your own LLM backend runs on port 5300.
-- To test any rebuilt server binary, ALWAYS use the single atomic wrapper:
-  `ssh aislop '~/bin/faf-run-exp <binary> <conf> "<test_command>" [timeout_s]'`
-- The wrapper handles stopping prod, health checks, log capture (`/tmp/faf_exp.log`), and restoring prod before returning.
-- Prod runs as the user-scope systemd unit `faf-prod.service` (`systemctl --user`, not system-scope); it is the only thing allowed to own port 5300.
-- Standalone microbenches (`bench_*`, `verify_*`) run directly without stopping prod.
+## 6. Host Split & Server Testing Rules (`mitsukiyuki` vs `aislop`)
+- **Local (`mitsukiyuki`, RX 7900 XTX `gfx1100`):** All builds (including `gfx1151` cross-builds), CPU unit tests, and offline quantization run locally. Keep GPU allocations `<= 18 GiB` VRAM (leave `>= 6 GiB` free for desktop).
+- **Remote (`aislop`, Strix Halo `gfx1151`):**
+  - NEVER stop/start `fastasfuck_server`, touch `tmux`, run `kill`/`pkill`, or overwrite `~/fastasfuck_server.prod` directly — your own LLM backend runs on port 5300 (`systemctl --user`, unit `faf-prod.service`).
+  - To test any rebuilt server binary, ALWAYS use the atomic wrapper:
+    `ssh aislop '~/bin/faf-run-exp <binary> <conf> "<test_command>" [timeout_s]'`
+    Keep `timeout_s` at least 130s below your tool timeout so `faf-prod` has time to reload (~50s) before the command returns.
+  - **Heavy standalone GPU tools** (loading full weights, e.g. `eval_ppl_kld`, `eval_href_faf`) MUST also run through the wrapper with the GPU-free stub so they don't OOM alongside `faf-prod`:
+    `ssh aislop '~/bin/faf-run-exp ~/bin/faf-stub-server /dev/null "<tool_command>" [timeout_s]'`
+  - **Lightweight microbenches** (`bench_*`, `verify_*`, `< 4 GiB` VRAM) may run directly on `aislop` without stopping prod, provided `/health` reports `"busy": false`.

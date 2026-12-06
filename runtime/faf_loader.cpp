@@ -247,6 +247,12 @@ Q5DeviceView FafDevice::q5(const std::string &name, const std::vector<int64_t> &
             static_cast<const uint16_t *>(ptr(t, FafRole::Min)), shape[0], shape[1], t.group_size};
 }
 
+kernels::Ht4DeviceView FafDevice::ht4(const std::string &name, const std::vector<int64_t> &shape) const {
+    const FafTensor &t = tensor(name, FafEncoding::HT4, shape);
+    return {static_cast<const uint8_t *>(ptr(t, FafRole::Q)), static_cast<const float *>(ptr(t, FafRole::Su)),
+            static_cast<const float *>(ptr(t, FafRole::Sv)), shape[0], shape[1]};
+}
+
 QWeightView FafDevice::qw(const std::string &name, const std::vector<int64_t> &shape) const {
     const FafTensor &t = file_->get(name);
     switch (t.encoding) {
@@ -254,9 +260,11 @@ QWeightView FafDevice::qw(const std::string &name, const std::vector<int64_t> &s
         case FafEncoding::Q8RowMajor: return qweight(q8(name, shape));
         case FafEncoding::Q6RowMajor: return qweight(q6(name, shape));
         case FafEncoding::Q5RowMajor: return qweight(q5(name, shape));
+        case FafEncoding::HT4: return qweight(ht4(name, shape));
         default:
             STRIX_FAIL("FafDevice: '", name, "' in '", file_->path(), "' is ", faf_encoding_name(t.encoding), " ",
-                       shape_str(t.shape), ", expected a dense projection: q4, q5, q6 or q8 row-major ", shape_str(shape));
+                       shape_str(t.shape),
+                       ", expected a dense projection: q4, q5, q6, q8 row-major or ht4 ", shape_str(shape));
     }
 }
 

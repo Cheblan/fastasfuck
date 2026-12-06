@@ -234,7 +234,7 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
             if (qw.bits != 0 && (qw.N() / Estack) % 16 == 0) p16_list.push_back(&qw);
         };
         auto add_dense = [&](QWeightView &qw) {
-            if (p16_mode == 1 && qw.bits != 0) p16_list.push_back(&qw);
+            if (p16_mode == 1 && qw.bits != 0 && qw.bits != 10) p16_list.push_back(&qw);
         };
         for (Layer &l : layers_) {
             add_moe(l.gate_up);
@@ -2876,7 +2876,8 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     const bool wmma = prefill_math_ == PrefillMath::WmmaBf16;
     // Dense Q4 / Q8 projection: on the matrix units for large enough forwards when switched on.
     auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act) {
-        if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, out_act, stream_);
+        if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, out_act, stream_);
+        else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, out_act, stream_);
         else kernels::linear_qw(x, w, y, M, act, out_act, stream_);
     };
     const kernels::MoeMath moe_math = wmma ? kernels::MoeMath::WmmaBf16 : kernels::MoeMath::F32;
@@ -4010,7 +4011,8 @@ void Qwen4MoeSession::mtp_input(int64_t row_base, int64_t T, const void *prev0) 
     const Qwen4MoeModel::MtpHead &mtp = m_.mtp();
     const bool wmma = prefill_math_ == PrefillMath::WmmaBf16;
     auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M) {
-        if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, act, stream_);
+        if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, act, stream_);
+        else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, act, stream_);
         else kernels::linear_qw(x, w, y, M, act, act, stream_);
     };
     // e = rmsnorm_zc(embed(token)) [T, d]; h = the previous streams, each stream normed [T, H, d].
@@ -4252,7 +4254,7 @@ void Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &runs) {
 
     // 6. Attention Hyper-Connection & batched QKV projection
     hc_mix(l.hc_attn, true, mtp_x_.get(), u_.get());
-    kernels::linear_qw(u_.get(), l.qkv, proj_.get(), T, act, act, stream_);
+    kernels::linear_qw(u_.get(), l.qkv, proj_.get(), ht4_sc_, T, act, act, stream_);
 
     // 7. Per-slot Attention loop
     for (size_t r = 0; r < (size_t)T; ++r) {
@@ -4319,7 +4321,7 @@ void Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &runs) {
     }
 
     // 8. Batched O projection & injection
-    kernels::linear_qw(core_.get(), l.o_proj, y_.get(), T, act, act, stream_);
+    kernels::linear_qw(core_.get(), l.o_proj, y_.get(), ht4_sc_, T, act, act, stream_);
     kernels::hc_inject(mtp_x_.get(), w_in_.get(), y_.get(), T, D.H, D.d, act, stream_);
 
     // 9. MLP Hyper-Connection & MoE
@@ -4336,9 +4338,9 @@ void Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &runs) {
     kernels::linear_qw_experts_combine(hh_.get(), l.down, Estack, route_ids_.get(), route_coef_.get(), T, A, y_.get(),
                                        act, expert_err_.get(), stream_);
     if (sep) {
-        kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), T, act, act, stream_);
+        kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), ht4_sc_, T, act, act, stream_);
         kernels::swiglu(gu_.get(), hh_.get(), T, D.inter, act, stream_);
-        kernels::linear_qw(hh_.get(), l.shared_down, sh_y_.get(), T, act, act, stream_);
+        kernels::linear_qw(hh_.get(), l.shared_down, sh_y_.get(), ht4_sc_, T, act, act, stream_);
         kernels::moe_shared_add_inject(y_.get(), sh_y_.get(), router_logits_.get() + D.experts, D.experts + 1, T, D.d,
                                        (uint32_t)D.experts, mtp_x_.get(), w_in_.get(), D.H, act, router_err_.get(),
                                        stream_);
@@ -4713,7 +4715,7 @@ void Qwen4MoeSession::run_mtp(int seq, int32_t token_id, int64_t step) {
     // forward's catch-up writes again from the same inputs; a chain step's, until the position runs, its guess.
     hc_mix(l.hc_attn, true);
     uint8_t *kc = sq.k_cache_mtp.get(), *vc = sq.v_cache_mtp.get();
-    kernels::linear_qw(ws.u.get(), l.qkv, ws.proj.get(), T, act, act, stream);
+    kernels::linear_qw(ws.u.get(), l.qkv, ws.proj.get(), ht4_sc_, T, act, act, stream);
     // q, k, v and (past the dense limit) the indexer queries in one launch, as in the trunk's layers.
     const bool qsa_layer = p + T > D.dense_key_limit();
     const kernels::NormRopeJob nr[4] = {
@@ -4758,7 +4760,7 @@ void Qwen4MoeSession::run_mtp(int seq, int32_t token_id, int64_t step) {
                                         ws.qsa_nsel.get(), qsa_k, scale, ws.core.get(), ws.attn_ws.get(), ws.attn_ws_bytes,
                                         ws.attn_err.get(), act, stream);
     }
-    kernels::linear_qw(ws.core.get(), l.o_proj, ws.y.get(), T, act, act, stream);
+    kernels::linear_qw(ws.core.get(), l.o_proj, ws.y.get(), ht4_sc_, T, act, act, stream);
     kernels::hc_inject(ws.mtp_x.get(), ws.w_in.get(), ws.y.get(), T, D.H, D.d, act, stream);
 
     hc_mix(l.hc_mlp, true);
@@ -4772,9 +4774,9 @@ void Qwen4MoeSession::run_mtp(int seq, int32_t token_id, int64_t step) {
     kernels::linear_qw_experts_combine(ws.hh.get(), l.down, Estack, ws.route_ids.get(), ws.route_coef.get(), T, A, ws.y.get(),
                                        act, ws.expert_err.get(), stream);
     if (sep) {
-        kernels::linear_qw(ws.u.get(), l.shared_gate_up, ws.gu.get(), T, act, act, stream);
+        kernels::linear_qw(ws.u.get(), l.shared_gate_up, ws.gu.get(), ht4_sc_, T, act, act, stream);
         kernels::swiglu(ws.gu.get(), ws.hh.get(), T, D.inter, act, stream);
-        kernels::linear_qw(ws.hh.get(), l.shared_down, ws.sh_y.get(), T, act, act, stream);
+        kernels::linear_qw(ws.hh.get(), l.shared_down, ws.sh_y.get(), ht4_sc_, T, act, act, stream);
         kernels::moe_shared_add_inject(ws.y.get(), ws.sh_y.get(), ws.router_logits.get() + D.experts, D.experts + 1, T, D.d,
                                        (uint32_t)D.experts, ws.mtp_x.get(), ws.w_in.get(), D.H, act, ws.router_err.get(),
                                        stream);

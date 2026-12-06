@@ -84,7 +84,7 @@ def hc_mix_down_up_batched(X, w_down_f, w_inj_f, w_up, hc_norm, inject=True, eps
     return u, w_in
 
 
-def gdn_forward_batched(x_u, w_in, w_out, conv_w, A_log, dt_bias, gdn_norm):
+def gdn_forward_batched(x_u, w_in, w_out, conv_w, A_log, dt_bias, gdn_norm, return_o_gated=False):
     """Exact batched GDN mixer on x_u [B, T, 2048] for Qwen4-35B-A3B."""
     B, T, _ = x_u.shape
     proj = F.linear(x_u, w_in)  # [B, T, 12352]
@@ -114,10 +114,11 @@ def gdn_forward_batched(x_u, w_in, w_out, conv_w, A_log, dt_bias, gdn_norm):
     o = torch.stack(o_list, dim=0)  # [B, T, 32, 128]
     o_norm = sq.rmsnorm_raw(o.to(x_u.dtype), gdn_norm, 1e-6)
     o_gated = (o_norm.float() * torch.sigmoid(z.float())).to(x_u.dtype).reshape(B, T, 4096)
-    return F.linear(o_gated, w_out)
+    y = F.linear(o_gated, w_out)
+    return (y, o_gated) if return_o_gated else y
 
 
-def full_attn_forward_batched(x_u, w_qkv, w_o, q_norm, k_norm, cos, sin):
+def full_attn_forward_batched(x_u, w_qkv, w_o, q_norm, k_norm, cos, sin, return_out=False):
     """Exact batched GQA full attention on x_u [B, T, 2048] for Qwen4-35B-A3B."""
     B, T, _ = x_u.shape
     qkv = F.linear(x_u, w_qkv)  # [B, T, 9216]
@@ -138,7 +139,8 @@ def full_attn_forward_batched(x_u, w_qkv, w_o, q_norm, k_norm, cos, sin):
     attn = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=256.0 ** -0.5)
     attn = attn.transpose(1, 2)  # [B, T, 16, 256]
     out = (attn.float() * torch.sigmoid(gate.float())).to(x_u.dtype).reshape(B, T, 4096)
-    return F.linear(out, w_o)
+    y = F.linear(out, w_o)
+    return (y, out) if return_out else y
 
 
 # ---------------------------------------------------------------------------

@@ -1043,6 +1043,9 @@ private:
     DeviceBuffer<uint8_t> x_, u_, y_, sh_y_, proj_, qkv_, core_, gnorm_, gu_, hh_, ple_e_, ple_kv_, ple_hist_buf_;
     DeviceBuffer<float> h_, w_in_, inv_, beta_, g_, router_logits_, route_coef_, ple_sigma_, attn_ws_, logits_;
     DeviceBuffer<uint32_t> expert_err_, router_err_;
+    // HT4 dense weights (if any): linear_ht4's grow-only staging (rotated x plane, decode FP32 accumulator),
+    // shared by this session's forwards (a session runs one forward at a time).
+    kernels::Ht4Scratch ht4_sc_;
     // MTP (with mtp_ on) workspaces [max_tokens, ...]: the embedding and its norm [d], the normed streams [H*d],
     // fc_embedding's output [d], the combined streams [H*d]; mtp_ones_ [max_tokens, H] = 1 (the per-stream
     // broadcast add). The head's own K/V cache, keys, tails, streams and chain buffers live in the state (a chain

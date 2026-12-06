@@ -313,6 +313,8 @@ class SafetensorsReader:
             return t.to(device=device, dtype=dtype)
         if dt == "I64":
             return torch.frombuffer(raw, dtype=torch.int64).reshape(sh).clone()
+        if dt == "U8":
+            return torch.frombuffer(raw, dtype=torch.uint8).reshape(sh).to(device=device)
         raise RuntimeError(f"Unsupported dtype {dt} for {name}")
 
     def read_slice_dim0(self, name, start_idx, count, device, dtype=torch.bfloat16):
@@ -320,7 +322,12 @@ class SafetensorsReader:
         meta, shard = self.info(name)
         sh = meta["shape"]
         dt = meta["dtype"]
-        elem_bytes = 2 if dt == "BF16" else 4
+        if dt == "U8":
+            elem_bytes, tdt = 1, torch.uint8
+        elif dt == "BF16":
+            elem_bytes, tdt = 2, torch.bfloat16
+        else:
+            elem_bytes, tdt = 4, torch.float32
         row_elems = 1
         for d in sh[1:]:
             row_elems *= d
@@ -329,7 +336,6 @@ class SafetensorsReader:
         fd = self.fds[shard]
         raw = bytearray(os.pread(fd, byte_len, byte_off))
         os.posix_fadvise(fd, byte_off, byte_len, os.POSIX_FADV_DONTNEED)
-        tdt = torch.bfloat16 if dt == "BF16" else torch.float32
         t = torch.frombuffer(raw, dtype=tdt).reshape([count] + sh[1:])
         return t.to(device=device, dtype=dtype)
 

@@ -313,6 +313,9 @@ class SafetensorsReader:
             return t.to(device=device, dtype=dtype)
         if dt == "I64":
             return torch.frombuffer(raw, dtype=torch.int64).reshape(sh).clone()
+        if dt == "U8":
+            t = torch.frombuffer(raw, dtype=torch.uint8).reshape(sh)
+            return t.to(device=device, dtype=dtype)
         raise RuntimeError(f"Unsupported dtype {dt} for {name}")
 
     def read_slice_dim0(self, name, start_idx, count, device, dtype=torch.bfloat16):

@@ -912,6 +912,7 @@ private:
     std::vector<uint8_t> slot_busy_;
     std::function<void(int seq)> on_slot_evicted_;
     hipStream_t stream_ = nullptr;
+    kernels::Ht4Scratch ht4_sc_;
     // KvFormat::Q8 (the states' k_cache / v_cache empty then): kv_new_ [max_tokens][2W] the forward's new
     // K | V rows before kv8_commit; kv8_err_ the fp16-overflow flag; per attention layer the 8-bit storage
     // (kernels/kv8.hpp, for kv8_cap_ rows: the capacity rounded up to whole groups) lives in the state.

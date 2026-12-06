@@ -305,8 +305,8 @@ public:
                 STRIX_CHECK(dot != std::string::npos, "convert --prebuilt: tensor '", ti.name,
                             "' missing .{q,scale,minv} suffix");
                 const std::string base = ti.name.substr(0, dot), role = ti.name.substr(dot + 1);
-                STRIX_CHECK(role == "q" || role == "scale" || role == "minv", "convert --prebuilt: unexpected role '",
-                            role, "' in '", ti.name, "'");
+                STRIX_CHECK(role == "q" || role == "scale" || role == "minv" || role == "su" || role == "sv",
+                            "convert --prebuilt: unexpected role '", role, "' in '", ti.name, "'");
                 bases_.insert(base);
             }
             uint64_t hlen = 0;
@@ -319,8 +319,10 @@ public:
         }
         fingerprint_ = hex64(strix_hash64(fp.data(), fp.size()));
         for (const std::string &b : bases_) {
-            STRIX_CHECK(where_.count(b + ".q") && where_.count(b + ".scale") && where_.count(b + ".minv"),
-                        "convert --prebuilt: incomplete component set for '", b, "' (need .q, .scale, .minv)");
+            const bool qg = where_.count(b + ".q") && where_.count(b + ".scale") && where_.count(b + ".minv");
+            const bool h4 = where_.count(b + ".q") && where_.count(b + ".su") && where_.count(b + ".sv");
+            STRIX_CHECK(qg || h4, "convert --prebuilt: incomplete component set for '", b,
+                        "' (need .q/.scale/.minv, or .q/.su/.sv for HT4)");
         }
         const std::string meta_path = dir + "/calib_meta.json";
         if (fs::exists(meta_path)) {
@@ -345,6 +347,14 @@ public:
         load_comp(base + ".q", Dtype::U8, out.q.data(), out.q.size());
         load_comp(base + ".scale", Dtype::BF16, out.scale.data(), out.scale.size() * 2);
         load_comp(base + ".minv", Dtype::BF16, out.minv.data(), out.minv.size() * 2);
+    }
+    // HT4: q (u8 codes) + su, sv (FP32 Rademacher signs).
+    void load_ht4(const std::string &base, void *q, size_t q_bytes, void *su, size_t su_bytes, void *sv,
+                  size_t sv_bytes) const {
+        used_.insert(base);
+        load_comp(base + ".q", Dtype::U8, q, q_bytes);
+        load_comp(base + ".su", Dtype::F32, su, su_bytes);
+        load_comp(base + ".sv", Dtype::F32, sv, sv_bytes);
     }
 
     std::vector<std::string> unconsumed() const {
@@ -393,8 +403,10 @@ private:
 struct QFmt {
     int bits = 4;
     int64_t G = 64;
-    bool operator==(const QFmt &o) const { return bits == o.bits && G == o.G; }
+    bool ht4 = false;  // 4-bit Hadamard-trellis (imported from prebuilt .q/.su/.sv, not quantized here)
+    bool operator==(const QFmt &o) const { return bits == o.bits && G == o.G && ht4 == o.ht4; }
     std::string str() const {
+        if (ht4) return "ht4";
         if (bits == 16) return "bf16";
         return "q" + std::to_string(bits) + "g" + std::to_string(G);
     }
@@ -420,6 +432,8 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec) {
         if (cls == "embed" && fmt == "bf16") {
             q.bits = 16;
             q.G = 0;
+        } else if (fmt == "ht4") {
+            q.bits = 4, q.G = 0, q.ht4 = true;
         } else {
             const bool ok = fmt.size() >= 4 && fmt[0] == 'q' &&
                             (fmt[1] == '4' || fmt[1] == '5' || fmt[1] == '6' || fmt[1] == '8') && fmt[2] == 'g';
@@ -437,6 +451,11 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec) {
                                  [&](const char *c) { return cls == c; }) != std::end(kLayoutClasses),
                     "convert --layout: unknown class '", cls, "' (router stays BF16; classes: exp_gu exp_down sh_gu ",
                     "sh_down gdn_in gdn_out attn_qkv attn_o hc_down hc_up ple_kv lm_head mtp_fc embed)");
+        if (q.ht4)
+            STRIX_CHECK(cls == "exp_gu" || cls == "exp_down" || cls == "sh_gu" || cls == "sh_down" ||
+                            cls == "gdn_in" || cls == "gdn_out" || cls == "attn_qkv" || cls == "attn_o",
+                        "convert --layout: ", cls, "=ht4 unsupported - HT4 kernels cover the dense projections (gdn_in ",
+                        "gdn_out attn_qkv attn_o sh_gu sh_down) and the routed experts (exp_gu exp_down)");
         STRIX_CHECK(by.emplace(cls, q).second, "convert --layout: class '", cls, "' given twice");
     }
     STRIX_CHECK(def.has_value(), "convert --layout '", spec, "' has no default=");
@@ -489,11 +508,22 @@ public:
 
     void set_q(ConvertStep &s, const std::string &cls) {
         const QFmt &f = layout_.at(cls);
-        s.out.encoding = f.bits == 8 ? FafEncoding::Q8RowMajor
-                         : f.bits == 6 ? FafEncoding::Q6RowMajor
-                         : f.bits == 5 ? FafEncoding::Q5RowMajor
-                                       : FafEncoding::Q4RowMajor;
+        s.out.encoding = f.ht4 ? FafEncoding::HT4
+                     : f.bits == 8 ? FafEncoding::Q8RowMajor
+                     : f.bits == 6 ? FafEncoding::Q6RowMajor
+                     : f.bits == 5 ? FafEncoding::Q5RowMajor
+                                   : FafEncoding::Q4RowMajor;
         s.out.group_size = f.G;
+    }
+    // HT4 tensors are imported from the prebuilt dir (.q/.su/.sv), never quantized by the converter. The
+    // output rotation is a block-diagonal H_128 over N, so N is padded up to a multiple of 128 (only gdn_in
+    // needs it: qkv+z=16384 aligned, but +b+a=16480 is not; 32 zero rows at the tail are unrotated garbage
+    // the GDN mixer never reads). The quantizer pads the weight to the same N with zero rows.
+    static void set_ht4_op(ConvertStep &s) {
+        if (s.out.encoding != FafEncoding::HT4) return;
+        s.op = ConvertOp::HT4Import;
+        s.out.shape[0] = (s.out.shape[0] + 127) / 128 * 128;
+        s.out.parts.clear();  // imported whole from prebuilt; source parts were already accounted by need()
     }
     void quant_single(const std::string &name, const std::string &cls, int64_t unit) {
         const TensorInfo &ti = need(name, Dtype::BF16);
@@ -502,6 +532,7 @@ public:
         s.out.name = name, s.out.shape = ti.shape;
         set_q(s, cls);
         s.op = ConvertOp::Q4Merge, s.sources = {name};
+        set_ht4_op(s);
         add(std::move(s), unit);
     }
     // The routed experts alone, stacked [E*n, K] (the shared expert goes separately).
@@ -513,6 +544,7 @@ public:
         s.out.parts.push_back({part, 0, ti.shape[0] * ti.shape[1]});
         set_q(s, cls);
         s.op = ConvertOp::Q4Merge, s.sources = {part};
+        set_ht4_op(s);
         add(std::move(s), unit);
     }
     void merge(const MergeGroup &g, bool bf16, int64_t unit, const std::string &cls = "") {
@@ -530,6 +562,7 @@ public:
             s.out.parts.push_back({g.parts[i], m.offset[i], m.part_rows[i]});
         }
         s.op = bf16 ? ConvertOp::BF16Rows : ConvertOp::Q4Merge;
+        set_ht4_op(s);
         s.sources = g.parts;
         add(std::move(s), unit);
     }
@@ -872,6 +905,9 @@ const char *explain(ConvertOp op, bool merged, int64_t experts, int bits) {
         return "f32: small vectors (norm weights, conv taps, decay parameters) widened exactly from BF16 - the "
                "kernels read FP32.";
     case ConvertOp::I64Copy: return "i64: the PLE n-gram hashing constants, copied as they are.";
+    case ConvertOp::HT4Import:
+        return "ht4: 4-bit Hadamard-trellis (QTIP) weights imported pre-quantized from --prebuilt (.q codes + "
+               ".su/.sv FP32 Rademacher signs); the kernel rotates, dequantizes and unrotates around the GEMM.";
     }
     return "";
 }
@@ -1072,6 +1108,7 @@ const char *convert_op_name(ConvertOp op) {
     case ConvertOp::BF16Rows: return "bf16";
     case ConvertOp::F32Widen: return "f32";
     case ConvertOp::I64Copy: return "i64";
+    case ConvertOp::HT4Import: return "ht4-import";
     }
     return "?";
 }
@@ -1251,7 +1288,17 @@ ConvertResult convert_qwen4exp(const ConvertOptions &opt) {
         double err = -1;
         const FafTensor &planned = writer.tensors()[si];
 
-        if (s.op == ConvertOp::Q4Merge || s.op == ConvertOp::Q4ChunkMajor || s.op == ConvertOp::Q4FoldHC) {
+        if (s.op == ConvertOp::HT4Import) {
+            STRIX_CHECK(prebuilt && prebuilt->has(s.out.name), "convert: HT4 tensor '", s.out.name,
+                        "' has no prebuilt .q/.su/.sv in --prebuilt dir");
+            const int64_t N = s.out.shape[0], K = s.out.shape[1], E = std::max<int64_t>(s.out.experts, 1);
+            std::vector<uint8_t> q((size_t)(N * K / 2));
+            std::vector<float> su((size_t)(E * K)), sv((size_t)N);
+            prebuilt->load_ht4(s.out.name, q.data(), q.size(), su.data(), su.size() * 4, sv.data(), sv.size() * 4);
+            writer.write(si, FafRole::Q, q.data(), q.size());
+            writer.write(si, FafRole::Su, su.data(), su.size() * 4);
+            writer.write(si, FafRole::Sv, sv.data(), sv.size() * 4);
+        } else if (s.op == ConvertOp::Q4Merge || s.op == ConvertOp::Q4ChunkMajor || s.op == ConvertOp::Q4FoldHC) {
           // Generic over the weight type: Q4, Q5, Q6 or Q8, every op (merged rows, the HC fold, chunk-major).
           auto quantize_step = [&](auto proto) {
             using W = decltype(proto);
