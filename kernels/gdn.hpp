@@ -111,4 +111,11 @@ void delta_rule(const void *qkv, const float *beta, const float *g, const DeltaR
                 float *state_out, bool reset_state, void *out, Act act, hipStream_t stream,
                 DeltaRulePath path = DeltaRulePath::Auto, DrPrecision precision = DrPrecision::Exact);
 
+// Fused decode/verify GDN (BF16, D = 128, GateAct::Sigmoid, T <= 8, conv_state_in != conv_state_out or reset_state):
+// combines gdn_front + delta_rule (PerToken) + rmsnorm_gated into one kernel launch.
+void gdn_decode_fused(const void *in_proj, const GdnFrontShape &s, int64_t z_col, const float *conv_w,
+                      const void *conv_state_in, void *conv_state_out, bool reset_conv, const float *A_log,
+                      const float *dt_bias, const float *rec_state_in, float *rec_state_out, bool reset_rec,
+                      const float *gdn_norm, float eps, void *gnorm_out, Act act, hipStream_t stream);
+
 }  // namespace strix::kernels
