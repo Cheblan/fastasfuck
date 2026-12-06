@@ -9,15 +9,34 @@
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <unordered_map>
 #include <vector>
 
 namespace strix {
 
 struct SamplingParams {
-    double temperature = 1.0;  // >= 0
-    int64_t top_k = 20;        // 0 = off
-    double top_p = 0.95;       // (0, 1]
+    double temperature = 1.0;         // >= 0
+    int64_t top_k = 20;               // 0 = off
+    double top_p = 0.95;              // (0, 1]
     uint64_t seed = 0;
+    double presence_penalty = 0.0;    // [-2, 2]
+    double frequency_penalty = 0.0;   // [-2, 2]
+    double repetition_penalty = 1.0;  // (0, 2], 1.0 = off
+    double min_p = 0.0;               // [0, 1], 0.0 = off
+    bool has_penalties() const {
+        return presence_penalty != 0.0 || frequency_penalty != 0.0 || repetition_penalty != 1.0;
+    }
+};
+
+struct TokenLogprobEntry {
+    int32_t id = -1;
+    float logprob = 0.0f;
+};
+
+struct TokenLogprob {
+    int32_t id = -1;
+    float logprob = 0.0f;
+    std::vector<TokenLogprobEntry> top;  // sorted descending by logprob, size <= top_logprobs
 };
 
 // The largest logit (lowest id on a tie) and the runner-up's value (-inf if n == 1; equal to the best on a tie) over
@@ -90,6 +109,8 @@ public:
     static constexpr int64_t kCandidates = 20;  // what sample_candidates needs a row (kernels::kLogitCands)
 
     Sampler(const SamplingParams &p, int64_t n_valid);  // throws on out-of-range params
+    void observe(int32_t token_id);
+    void reset_history();
     int32_t sample(const std::vector<float> &logits, float *out_margin = nullptr);
     int32_t sample(const float *logits, size_t size, float *out_margin = nullptr);
     // Row r of either kind.
@@ -130,19 +151,27 @@ public:
     double overlap_with_draft_at_temp(const TruncDist &p, const float *draft_v, const int32_t *draft_id,
                                       int64_t draft_m, double draft_temp) const;
 
+    // Exact log-softmax logprob for `chosen_id` and top `top_k` tokens from full logits row `r` (respecting active
+    // penalties at the current gen_counts_ state). Requires l.cands == 0.
+    TokenLogprob compute_logprob(const LogitRows &l, int64_t r, int32_t chosen_id, int top_k) const;
+
 private:
     SamplingParams p_;
     int64_t n_valid_;
     std::mt19937_64 rng_;
     std::vector<std::pair<float, int32_t>> cand_;
     std::vector<double> probs_;
+    std::vector<float> pen_buf_;
+    std::unordered_map<int32_t, int32_t> gen_counts_;
+    float penalize(int32_t id, float logit) const;
     static constexpr int64_t kSmallK = 64;  // top-k up to this: the one-pass sorted list
     int32_t sample_all(const float *logits, float *out_margin);  // top_k off
     int32_t sample_large_k(const float *logits, int64_t k, float *out_margin);
     int32_t draw_from_candidates(int64_t k);
     // The top-k/top-p truncated distribution over a candidate row at `temp` (no draw): softmax over the row's
     // candidates, then the top-p prefix, renormalized. Padding candidates (-inf, INT32_MAX) carry no probability.
-    TruncDist trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp) const;
+    TruncDist trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp,
+                                    bool apply_pen = true) const;
 };
 
 }  // namespace strix

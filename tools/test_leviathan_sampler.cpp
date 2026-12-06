@@ -4,6 +4,8 @@
 // output distribution must match the independently built truncated target distribution p (TVD + chi-square).
 
 #include "common/check.hpp"
+#include "serve/openai.hpp"
+#include "serve/responses_api.hpp"
 #include "serve/sampler.hpp"
 #include "serve/seq_backend.hpp"
 
@@ -390,6 +392,223 @@ int main() {
         STRIX_CHECK(std::abs(ov_same - 1.0) < 1e-9, "exact fork self-overlap expected 1.0, got ", ov_same);
         STRIX_CHECK(ov_smear < ov_same - 0.3, "smeared overlap expected noticeably lower than exact fork");
         std::printf("%-28s ok (fork=%.2f vs smear=%.2f)\n", "entropy conf + cf overlap", u_fork, u_smear);
+    }
+    // 15. Presence, frequency, and repetition penalties on full logits, candidate rows, and verify_leviathan.
+    {
+        SamplingParams sp{0.0, 20, 1.0, 42, /*presence=*/1.5, /*frequency=*/0.5, /*repetition=*/1.2};
+        Sampler spen(sp, 32);
+        std::vector<float> full(32, 0.0f);
+        full[5] = 4.0f;
+        full[6] = 3.5f;
+        STRIX_CHECK(spen.sample(full) == 5, "first draw picks highest logit 5");
+        spen.observe(5);  // 5 -> 4.0/1.2 - 1.5 - 0.5 = 1.333 < 3.5 (token 6)
+        STRIX_CHECK(spen.sample(full) == 6, "full-row penalties demote repeated token 5 below 6");
+
+        std::vector<float> cv(kCands, -10.0f);
+        cv[0] = 4.0f;
+        cv[1] = 3.5f;
+        STRIX_CHECK(!spen.takes_candidates(), "penalties require full logits (takes_candidates() == false)");
+        // Tiny repetition_penalty (1e-40) must clamp cleanly instead of overflowing float to +inf / NaN.
+        SamplingParams sp_tiny{0.8, 20, 1.0, 7, 0.0, 0.0, 1e-40};
+        Sampler s_tiny(sp_tiny, 32);
+        s_tiny.observe(5);
+        const int32_t tok_tiny = s_tiny.sample(full);
+        STRIX_CHECK(tok_tiny >= 0 && tok_tiny < 32, "tiny repetition_penalty must not crash or produce NaN");
+        std::printf("%-28s ok\n", "penalties (full + clamp)");
+    }
+    // 16. min_p filtering on top_k > 0, top_k == 0 (sample_all), and verify_leviathan.
+    {
+        // Logits: id 1 = 10.0, id 2 = 0.0 -> exp(0 - 10) = 4.54e-5 < min_p 0.1 -> only id 1 survives.
+        SamplingParams sp_k;
+        sp_k.temperature = 1.0;
+        sp_k.top_k = 20;
+        sp_k.top_p = 1.0;
+        sp_k.min_p = 0.1;
+        sp_k.seed = 123;
+        Sampler sk(sp_k, 32);
+        std::vector<float> full(32, 0.0f);
+        full[1] = 10.0f;
+        for (int i = 0; i < 64; ++i) STRIX_CHECK(sk.sample(full) == 1, "min_p top_k=20 must filter tail");
+
+        SamplingParams sp_all = sp_k;
+        sp_all.top_k = 0;
+        Sampler sall(sp_all, 32);
+        for (int i = 0; i < 64; ++i) STRIX_CHECK(sall.sample(full) == 1, "min_p top_k=0 must filter tail");
+
+        std::vector<float> cv(kCands, 0.0f);
+        cv[0] = 10.0f;
+        std::vector<int32_t> cid = ids_from(kCands, 0);
+        cid[0] = 1;
+        cid[1] = 0;
+        const LogitRows crow = cand_row(cv, cid);
+        Sampler::TruncDist q, p_out;
+        const int32_t d = sk.sample_draft_cands(cv.data(), cid.data(), kCands, false, 1.0, &q);
+        STRIX_CHECK(d == 1 && q.id.size() == 1, "min_p draft trunc_dist must keep only id 1");
+        (void)sk.verify_leviathan(crow, 0, d, q, &p_out);
+        STRIX_CHECK(p_out.id.size() == 1 && p_out.id[0] == 1, "min_p verify_leviathan must keep only id 1");
+        std::printf("%-28s ok\n", "min_p (top_k/all/lev)");
+    }
+    // 17. Sampler::compute_logprob exactness + penalties interaction.
+    {
+        SamplingParams sp;
+        sp.temperature = 1.0;
+        sp.top_k = 20;
+        sp.top_p = 1.0;
+        sp.presence_penalty = 1.0;
+        Sampler s(sp, 8);
+        std::vector<float> row_vals{1.0f, 3.0f, 2.0f, 0.0f, -1.0f, -2.0f, -3.0f, -4.0f};
+        LogitRows lr = LogitRows::from_full(row_vals, 8);
+        const strix::TokenLogprob lp0 = s.compute_logprob(lr, 0, 1, 3);
+        double sum_exp = 0.0;
+        for (float v : row_vals) sum_exp += std::exp((double)v - 3.0);
+        const double lse = 3.0 + std::log(sum_exp);
+        const double expected_lp1 = 3.0 - lse;
+        STRIX_CHECK(std::abs((double)lp0.logprob - expected_lp1) < 1e-5, "logprob mismatch");
+        STRIX_CHECK(lp0.top.size() == 3 && lp0.top[0].id == 1 && lp0.top[1].id == 2 && lp0.top[2].id == 0,
+                    "top_logprobs descending order");
+        s.observe(1);  // presence_penalty 1.0 reduces id 1 logit from 3.0 to 2.0 (tied with id 2; tie breaks lower id 1)
+        const strix::TokenLogprob lp1 = s.compute_logprob(lr, 0, 2, 2);
+        STRIX_CHECK(lp1.top.size() == 2 && std::abs(lp1.top[0].logprob - lp1.top[1].logprob) < 1e-6,
+                    "presence_penalty reflected in compute_logprob");
+        // Masked row: only 2 of 8 tokens finite, top_k=5 -> must return only 2 finite entries (no -inf).
+        const float ninf = -std::numeric_limits<float>::infinity();
+        std::vector<float> masked_vals{ninf, 2.0f, ninf, 1.0f, ninf, ninf, ninf, ninf};
+        LogitRows mlr = LogitRows::from_full(masked_vals, 8);
+        const strix::TokenLogprob lpm = s.compute_logprob(mlr, 0, 1, 5);
+        STRIX_CHECK(lpm.top.size() == 2 && std::isfinite(lpm.top[0].logprob) && std::isfinite(lpm.top[1].logprob),
+                    "masked compute_logprob must skip -inf entries");
+        const double psum = std::exp((double)lpm.top[0].logprob) + std::exp((double)lpm.top[1].logprob);
+        STRIX_CHECK(std::abs(psum - 1.0) < 1e-5, "masked compute_logprob probabilities must sum to 1.0");
+        std::printf("%-28s ok (lp1=%.4f)\n", "compute_logprob", lp0.logprob);
+    }
+    // 18. OpenAI & Responses API parsing for logprobs, top_logprobs, min_p, n, echo, stream_options.
+    {
+        SamplingParams def;
+        const auto chat_body = strix::json::Value::parse(
+            R"({"messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":5,"min_p":0.08,"n":3,"stream_options":{"include_usage":false}})");
+        const strix::ChatRequest cr = strix::parse_chat_request(chat_body, def);
+        STRIX_CHECK(cr.logprobs && cr.top_logprobs == 5 && std::abs(cr.sampling.min_p - 0.08) < 1e-9 &&
+                        cr.n == 3 && !cr.stream_include_usage,
+                    "parse_chat_request new OpenAI fields");
+
+        const auto cmpl_body = strix::json::Value::parse(
+            R"({"prompt":"hello","logprobs":4,"echo":true,"min_p":0.05,"n":2})");
+        const strix::CompletionRequest lr = strix::parse_completion_request(cmpl_body, def);
+        STRIX_CHECK(lr.logprobs.has_value() && *lr.logprobs == 4 && lr.echo && lr.n == 2 &&
+                        std::abs(lr.sampling.min_p - 0.05) < 1e-9,
+                    "parse_completion_request new OpenAI fields");
+        const auto cmpl_lp0 = strix::parse_completion_request(
+            strix::json::Value::parse(R"({"prompt":"hi","logprobs":0})"), def);
+        STRIX_CHECK(cmpl_lp0.logprobs.has_value() && *cmpl_lp0.logprobs == 0,
+                    "completions logprobs=0 must stay enabled");
+
+        const auto resp_body = strix::json::Value::parse(
+            R"({"input":"hi","min_p":0.1,"presence_penalty":0.5,"frequency_penalty":0.25,"repetition_penalty":1.1})");
+        const strix::ResponsesRequest rr = strix::parse_responses_request(resp_body, def);
+        STRIX_CHECK(std::abs(rr.sampling.min_p - 0.1) < 1e-9 &&
+                        std::abs(rr.sampling.presence_penalty - 0.5) < 1e-9 &&
+                        std::abs(rr.sampling.frequency_penalty - 0.25) < 1e-9 &&
+                        std::abs(rr.sampling.repetition_penalty - 1.1) < 1e-9,
+                    "parse_responses_request sampling parity");
+
+        const auto expect_400 = [&](const char *js) {
+            bool threw = false;
+            try {
+                (void)strix::parse_chat_request(strix::json::Value::parse(js), def);
+            } catch (const strix::ApiError &e) {
+                threw = (e.status == 400);
+            }
+            STRIX_CHECK(threw, "expected 400 for: ", js);
+        };
+        expect_400(R"({"messages":[{"role":"user","content":"hi"}],"top_logprobs":5})");
+        expect_400(R"({"messages":[{"role":"user","content":"hi"}],"n":17})");
+        expect_400(R"({"messages":[{"role":"user","content":"hi"}],"min_p":1.5})");
+        expect_400(R"({"messages":[{"role":"user","content":"hi"}],"tool_choice":"required"})");
+
+        // tool_choice required / named / parallel_tool_calls + "none" tool name sentinel collision
+        const auto tc_req = strix::parse_chat_request(
+            strix::json::Value::parse(
+                R"({"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f1"}}],"tool_choice":"required","parallel_tool_calls":false})"),
+            def);
+        STRIX_CHECK(tc_req.tool_choice_required && tc_req.tool_choice_name == "f1" && !tc_req.parallel_tool_calls,
+                    "tool_choice required + parallel_tool_calls=false");
+        const auto tc_none_name = strix::parse_chat_request(
+            strix::json::Value::parse(
+                R"({"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"none"}}],"tool_choice":{"type":"function","function":{"name":"none"}}})"),
+            def);
+        STRIX_CHECK(tc_none_name.tool_choice_required && tc_none_name.tool_choice_name == "none" &&
+                        !tc_none_name.tools.is_null(),
+                    "named tool 'none' must not collide with string 'none'");
+        const auto tc_named = strix::parse_chat_request(
+            strix::json::Value::parse(
+                R"({"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f1"}}],"tool_choice":{"type":"function","function":{"name":"f1"}}})"),
+            def);
+        STRIX_CHECK(tc_named.tool_choice_required && tc_named.tool_choice_name == "f1", "named tool_choice");
+
+        // responses int64 overflow -> ApiError 400 (not uncaught Error 500)
+        bool threw_400 = false;
+        try {
+            (void)strix::parse_responses_request(
+                strix::json::Value::parse(R"({"input":"hi","seed":99999999999999999999})"), def);
+        } catch (const strix::ApiError &e) {
+            threw_400 = (e.status == 400);
+        }
+        STRIX_CHECK(threw_400, "responses int64 overflow must throw ApiError 400");
+
+        // completions batch, token-id prompts, best_of, suffix
+        const auto cmpl_batch = strix::parse_completion_request(
+            strix::json::Value::parse(R"({"prompt":["a","b"],"suffix":"c","best_of":2,"n":1})"), def);
+        STRIX_CHECK(cmpl_batch.prompts.size() == 2 && cmpl_batch.suffix == "c" && cmpl_batch.best_of == 2,
+                    "completions batch + suffix + best_of");
+        const auto cmpl_ids =
+            strix::parse_completion_request(strix::json::Value::parse(R"({"prompt":[[1,2],[3,4,5]]})"), def);
+        STRIX_CHECK(cmpl_ids.prompts.size() == 2 && cmpl_ids.prompts[0].is_tokens &&
+                        cmpl_ids.prompts[1].tokens.size() == 3,
+                    "completions token-id batch");
+
+        // responses text.format + stop + logit_bias
+        const auto resp_ext = strix::parse_responses_request(
+            strix::json::Value::parse(
+                R"({"input":"hi","stop":["END"],"logit_bias":{"42":-5.0},"text":{"format":{"type":"json_schema","name":"out","schema":{"type":"object"}}}})"),
+            def);
+        STRIX_CHECK(resp_ext.stop.size() == 1 && resp_ext.stop[0] == "END" && resp_ext.logit_bias &&
+                        resp_ext.logit_bias->id[0] == 42 &&
+                        resp_ext.text_format == strix::ResponsesRequest::TextFormat::JsonSchema &&
+                        resp_ext.text_schema_name == "out",
+                    "responses text.format + stop + logit_bias");
+        std::printf("%-28s ok\n", "OpenAI/Responses parsing");
+    }
+    // 19. ResponseStore response_json + erase.
+    {
+        strix::ResponseStore rs(8, 1 << 20);
+        strix::StoredResponse sr;
+        sr.id = "resp_1";
+        sr.tokens = {1, 2, 3};
+        sr.prompt_tokens = {1, 2, 3};
+        sr.response_json = R"({"id":"resp_1"})";
+        rs.put(sr);
+        STRIX_CHECK(rs.size() == 1 && rs.get("resp_1")->response_json == R"({"id":"resp_1"})", "ResponseStore get");
+        STRIX_CHECK(rs.erase("resp_1") && !rs.erase("resp_1") && !rs.get("resp_1").has_value() && rs.size() == 0,
+                    "ResponseStore erase");
+        // Oversized entry must not wipe existing entries
+        strix::ResponseStore rs_small(8, 512);
+        rs_small.put(sr);
+        strix::StoredResponse big;
+        big.id = "resp_big";
+        big.response_json = std::string(1024, 'x');
+        rs_small.put(big);
+        STRIX_CHECK(rs_small.size() == 1 && rs_small.get("resp_1").has_value(),
+                    "oversized ResponseStore::put must not wipe existing entries");
+        std::printf("%-28s ok\n", "ResponseStore erase");
+    }
+    // 20. Strict UTF-8 sanitization in utf8_safe_token.
+    {
+        const std::string rep = "\xEF\xBF\xBD";
+        STRIX_CHECK(strix::utf8_safe_token("Привет🚀") == "Привет🚀", "valid UTF-8 preserved");
+        STRIX_CHECK(strix::utf8_safe_token("\xC0\x80") == rep + rep, "overlong rejected");
+        STRIX_CHECK(strix::utf8_safe_token("\xED\xA0\x80") == rep + rep + rep, "surrogate rejected");
+        STRIX_CHECK(strix::utf8_safe_token("\xF5\x80\x80\x80") == rep + rep + rep + rep, ">U+10FFFF rejected");
+        std::printf("%-28s ok\n", "utf8_safe_token strict");
     }
     std::printf("test_leviathan_sampler: all pass\n");
     return 0;

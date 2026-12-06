@@ -537,6 +537,10 @@ struct GenerationRequest {
     // and answer alike; null = none. Ids below the tokenizer's size (submit checks).
     std::shared_ptr<const LogitBias> logit_bias;
     bool capture_tokens = false;  // capture sl.seq into res.tokens
+    bool logprobs = false;        // compute exact logprobs on full logits rows for content tokens
+    int top_logprobs = 0;         // 0..20 top alternatives per token when logprobs is true
+    std::vector<int32_t> force_tool_prefix;  // forced <tool_call>\n<function=... prefix for tool_choice="required"/named
+    bool parallel_tool_calls = true;         // false: ban <tool_call> after first completed call
     // Optional stripped-line-number tool-response tokens (separated by -1 sentinels) for SuffixIndex lookup_view.
     std::vector<int32_t> suffix_lookup_tokens;
     int64_t id = 0;       // the HTTP layer's request id, for log lines ("Request <id>"); 0 = none given

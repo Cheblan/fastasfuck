@@ -32,7 +32,11 @@ int64_t get_integer(const json::Value &v, const char *name) {
         if (d == std::floor(d) && std::fabs(d) < 9e15) return (int64_t)d;
     }
     if (!v.is_int()) bad_req(name, std::string("'") + name + "' must be an integer");
-    return v.as_int(name);
+    try {
+        return v.as_int(name);
+    } catch (const Error &) {
+        bad_req(name, std::string("'") + name + "' is out of range");
+    }
 }
 
 double get_flt(const json::Value &v, const char *name) {
@@ -165,6 +169,29 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
         if (r.sampling.top_k < 0) bad_req("top_k", "'top_k' must be >= 0");
     }
     if (const json::Value *v = find_field(body, "seed")) r.sampling.seed = (uint64_t)get_integer(*v, "seed");
+    if (const json::Value *v = find_field(body, "min_p")) {
+        r.sampling.min_p = get_flt(*v, "min_p");
+        if (!(std::isfinite(r.sampling.min_p) && r.sampling.min_p >= 0.0 && r.sampling.min_p <= 1.0))
+            bad_req("min_p", "'min_p' must be in [0, 1]");
+    }
+    if (const json::Value *v = find_field(body, "presence_penalty")) {
+        r.sampling.presence_penalty = get_flt(*v, "presence_penalty");
+        if (!(std::isfinite(r.sampling.presence_penalty) && r.sampling.presence_penalty >= -2.0 &&
+              r.sampling.presence_penalty <= 2.0))
+            bad_req("presence_penalty", "'presence_penalty' must be in [-2, 2]");
+    }
+    if (const json::Value *v = find_field(body, "frequency_penalty")) {
+        r.sampling.frequency_penalty = get_flt(*v, "frequency_penalty");
+        if (!(std::isfinite(r.sampling.frequency_penalty) && r.sampling.frequency_penalty >= -2.0 &&
+              r.sampling.frequency_penalty <= 2.0))
+            bad_req("frequency_penalty", "'frequency_penalty' must be in [-2, 2]");
+    }
+    if (const json::Value *v = find_field(body, "repetition_penalty")) {
+        r.sampling.repetition_penalty = get_flt(*v, "repetition_penalty");
+        if (!(std::isfinite(r.sampling.repetition_penalty) && r.sampling.repetition_penalty > 0.0 &&
+              r.sampling.repetition_penalty <= 2.0))
+            bad_req("repetition_penalty", "'repetition_penalty' must be in (0, 2]");
+    }
 
     // Reasoning effort mapping: reasoning: {"effort": "none" | "low" | "medium" | "high"}
     if (const json::Value *re = find_field(body, "reasoning")) {
@@ -190,23 +217,125 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
     }
 
     // Tools (flat or nested)
+    if (const json::Value *pt = find_field(body, "parallel_tool_calls"))
+        r.parallel_tool_calls = get_boolean(*pt, "parallel_tool_calls");
+    enum class TcMode { Auto, None, Required, Named };
+    TcMode tc_mode = TcMode::Auto;
+    std::string tc_name;
     if (const json::Value *tc = find_field(body, "tool_choice")) {
         if (tc->is_string()) {
-            r.tool_choice = tc->as_string("tool_choice");
+            const std::string s = tc->as_string("tool_choice");
+            if (s == "auto") tc_mode = TcMode::Auto;
+            else if (s == "none") tc_mode = TcMode::None;
+            else if (s == "required") tc_mode = TcMode::Required;
+            else bad_req("tool_choice", "'tool_choice' string must be \"auto\", \"none\", or \"required\"");
+            r.tool_choice = s;
         } else if (tc->is_object()) {
             if (const json::Value *name = tc->find("name"); name && name->is_string()) {
-                r.tool_choice = name->as_string("tool_choice.name");
+                tc_mode = TcMode::Named;
+                tc_name = name->as_string("tool_choice.name");
             } else if (const json::Value *fn = tc->find("function"); fn && fn->is_object()) {
                 if (const json::Value *name = fn->find("name"); name && name->is_string()) {
-                    r.tool_choice = name->as_string("tool_choice.function.name");
+                    tc_mode = TcMode::Named;
+                    tc_name = name->as_string("tool_choice.function.name");
                 }
             }
+            if (tc_name.empty()) bad_req("tool_choice", "named 'tool_choice' needs a non-empty 'name'");
+            r.tool_choice = tc_name;
+        } else {
+            bad_req("tool_choice", "'tool_choice' must be a string or object");
         }
     }
     if (const json::Value *t = find_field(body, "tools")) {
         if (!t->is_array()) bad_req("tools", "'tools' must be an array");
-        r.tools = normalize_tools_for_render(*t);
+        if (tc_mode != TcMode::None) {
+            r.tools = normalize_tools_for_render(*t);
+        }
     }
+    const bool has_tools_now = r.tools.is_array() && !r.tools.as_array("tools").empty();
+    if (tc_mode == TcMode::Required) {
+        if (!has_tools_now && r.previous_response_id.empty())
+            bad_req("tool_choice", "'tool_choice' \"required\" needs a non-empty 'tools' array");
+        r.tool_choice_required = true;
+        if (has_tools_now && r.tools.as_array("tools").size() == 1) {
+            const json::Value *fn = r.tools.as_array("tools")[0].find("function");
+            if (fn && fn->find("name") && fn->find("name")->is_string())
+                r.tool_choice_name = fn->find("name")->as_string("");
+        }
+    } else if (tc_mode == TcMode::Named) {
+        if (has_tools_now) {
+            bool found = false;
+            for (const json::Value &el : r.tools.as_array("tools")) {
+                const json::Value *fn = el.find("function");
+                if (fn && fn->find("name") && fn->find("name")->is_string() && fn->find("name")->as_string("") == tc_name)
+                    found = true;
+            }
+            if (!found) bad_req("tool_choice", "named tool '" + tc_name + "' was not found in 'tools'");
+        } else if (r.previous_response_id.empty()) {
+            bad_req("tool_choice", "named 'tool_choice' needs a non-empty 'tools' array");
+        }
+        r.tool_choice_required = true;
+        r.tool_choice_name = tc_name;
+    }
+
+    if (const json::Value *v = find_field(body, "stop")) {
+        if (v->is_string()) r.stop.push_back(v->as_string("stop"));
+        else if (v->is_array())
+            for (const json::Value &s : v->as_array("stop")) r.stop.push_back(get_str(s, "stop"));
+        else bad_req("stop", "'stop' must be a string or an array of strings");
+        if (r.stop.size() > 16) bad_req("stop", "at most 16 stop strings");
+        for (const std::string &s : r.stop)
+            if (s.empty()) bad_req("stop", "stop strings must be non-empty");
+    }
+
+    if (const json::Value *v = find_field(body, "logit_bias")) {
+        if (!v->is_object()) bad_req("logit_bias", "'logit_bias' must be an object mapping token ids to biases");
+        std::vector<std::pair<int32_t, float>> entries;
+        for (const auto &[key, value] : v->as_object("logit_bias")) {
+            const bool digits = !key.empty() && key.size() <= 9 &&
+                                std::all_of(key.begin(), key.end(), [](char c) { return c >= '0' && c <= '9'; }) &&
+                                (key.size() == 1 || key[0] != '0');
+            if (!digits)
+                bad_req("logit_bias", "'logit_bias' keys must be token ids in decimal (\"1234\")");
+            const double b = get_flt(value, "logit_bias");
+            if (!(std::isfinite(b) && b >= -LogitBias::kMax && b <= LogitBias::kMax))
+                bad_req("logit_bias", "'logit_bias' of token " + key + " must be in [-100, 100]");
+            if (b != 0) entries.push_back({(int32_t)std::stol(key), (float)b});
+        }
+        std::sort(entries.begin(), entries.end());
+        auto bias = std::make_shared<LogitBias>();
+        for (const auto &[id, b] : entries) bias->id.push_back(id), bias->v.push_back(b);
+        if (!bias->empty()) r.logit_bias = std::move(bias);
+    }
+
+    if (const json::Value *tx = find_field(body, "text")) {
+        if (!tx->is_object()) bad_req("text", "'text' must be an object");
+        if (const json::Value *fmt = find_field(*tx, "format")) {
+            if (!fmt->is_object()) bad_req("text.format", "'text.format' must be an object");
+            const json::Value *tp = fmt->find("type");
+            const std::string kind = tp && tp->is_string() ? tp->as_string("type") : std::string("(none)");
+            if (kind == "text") {
+                r.text_format = ResponsesRequest::TextFormat::Text;
+            } else if (kind == "json_object") {
+                r.text_format = ResponsesRequest::TextFormat::JsonObject;
+            } else if (kind == "json_schema") {
+                const json::Value *schema = fmt->find("schema");
+                if (!schema || !(schema->is_object() || schema->is_bool()))
+                    bad_req("text.format.schema", "text.format type 'json_schema' needs a 'schema' (an object)");
+                if (const json::Value *strict = fmt->find("strict"); strict && !strict->is_null())
+                    get_boolean(*strict, "text.format.strict");
+                if (const json::Value *name = fmt->find("name"); name && !name->is_null())
+                    r.text_schema_name = get_str(*name, "text.format.name");
+                r.text_format = ResponsesRequest::TextFormat::JsonSchema;
+                r.text_schema = *schema;
+            } else {
+                bad_req("text.format", "text.format type '" + kind + "' is not supported (text, json_object, json_schema)");
+            }
+        }
+    }
+    const bool has_tools = r.tools.is_array() && !r.tools.as_array("tools").empty();
+    if (r.text_format != ResponsesRequest::TextFormat::Text && has_tools)
+        bad_req("text.format", "text.format json_object / json_schema together with tools is not supported");
 
     // Input parsing: string or array of items
     const json::Value *inp = find_field(body, "input");

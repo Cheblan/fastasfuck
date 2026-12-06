@@ -26,9 +26,11 @@
 // could still become a stop string is held back until it can't.
 
 #include "serve/json.hpp"
+#include "serve/sampler.hpp"
 #include "serve/tokenizer.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <string>
 #include <unordered_set>
@@ -45,6 +47,7 @@ struct OutputEvent {
     enum class Kind { Reasoning, Content, ToolCall, ToolCallStart, ToolCallArgs } kind;
     std::string text;  // Reasoning / Content / ToolCallArgs (a piece of the arguments' JSON text)
     ToolCallOut call;  // ToolCall; ToolCallStart (id and name; arguments null)
+    std::vector<TokenLogprob> logprobs;  // populated on Content events when req.logprobs is true
     bool is_text() const { return kind == Kind::Reasoning || kind == Kind::Content; }
 };
 
@@ -59,6 +62,7 @@ public:
     struct Config {
         bool thinking = true;           // the prompt left generation inside the think block
         const json::Value *tools = nullptr;
+        std::shared_ptr<const json::Value> tools_owner;  // keeps `tools` alive inside Engine workers
         std::vector<std::string> stop;  // non-empty strings
         uint64_t id_seed = 0;           // tool call ids
         // Trim each channel's leading / trailing white space (chat, like the template's re-render). Off for raw

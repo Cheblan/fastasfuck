@@ -33,9 +33,13 @@ struct ChatRequest {
     // today's 400.
     std::vector<vision::ParsedImage> images;
     bool stream = false;
+    bool stream_include_usage = true;
     bool return_progress = false;  // streamed: prefill progress as data chunks (prompt_progress_chunk_body)
     std::string model;  // as asked (any name is served: logged, not refused)
     std::optional<int64_t> max_tokens;
+    int n = 1;
+    bool logprobs = false;
+    int top_logprobs = 0;
     SamplingParams sampling;
     bool seeded = false;
     std::vector<std::string> sampling_asked;  // the sampling fields the request set, in order (logged; the rest are defaults)
@@ -51,18 +55,30 @@ struct ChatRequest {
     ResponseFormat response_format = ResponseFormat::Text;
     json::Value response_schema;
     std::string response_schema_name;
+    bool tool_choice_required = false;
+    std::string tool_choice_name;
+    bool parallel_tool_calls = true;
 };
 
-// A legacy /v1/completions request (for the Local LLM Benchmarks speed runner, which drives this endpoint): a raw
-// prompt, tokenized as is (special-token text included), no chat template, no thinking or tool parsing. The shared
-// fields (stream, max_tokens, sampling, stop, refusals) parse as for chat; also refused: echo, best_of != 1, suffix,
-// logprobs > 0, token-id / batched prompts.
+struct CompletionPrompt {
+    std::string text;
+    std::vector<int32_t> tokens;
+    bool is_tokens = false;
+};
+
+// A legacy /v1/completions request: raw text or token-id prompt(s), batching, optional FIM suffix, best_of, logprobs, echo.
 struct CompletionRequest {
-    std::string prompt;
+    std::vector<CompletionPrompt> prompts;
+    std::string suffix;
+    int best_of = 1;
     bool stream = false;
+    bool stream_include_usage = true;
     bool return_progress = false;
     std::string model;
     std::optional<int64_t> max_tokens;
+    int n = 1;
+    std::optional<int> logprobs;  // nullopt = off, 0..20 top logprobs per token (0 = chosen token only)
+    bool echo = false;
     SamplingParams sampling;
     bool seeded = false;
     std::vector<std::string> sampling_asked;  // the sampling fields the request set, in order (logged; the rest are defaults)
@@ -101,16 +117,30 @@ int64_t clamp_max_tokens(const std::optional<int64_t> &asked, int64_t prompt_tok
 struct ResponseMeta {
     std::string id, model;
     int64_t created = 0;
-    std::string thinking;  // strix.thinking: "on" | "off" | "skipped" (thinking_left_out); empty = not reported
+    std::string thinking;            // strix.thinking: "on" | "off" | "skipped" (thinking_left_out); empty = not reported
+    std::string system_fingerprint;  // optional fp_... fingerprint
 };
 // A streamed call (OutputParser::Config::stream_calls) as OpenAI streams one: the first delta with id, type, name
 // and empty arguments, then deltas with only the index and the next piece of the arguments.
 json::Value tool_call_start_delta(const ToolCallOut &c, int index);
 json::Value tool_call_args_delta(const std::string &piece, int index);
-std::string chunk_body(const ResponseMeta &m, const json::Value &delta, const char *finish_reason);
+std::string utf8_safe_token(const std::string &s);
+json::Value chat_logprobs_json(const std::vector<TokenLogprob> &lps, const Tokenizer &tok);
+json::Value text_logprobs_json(const std::vector<TokenLogprob> &lps, const Tokenizer &tok, int64_t &text_offset);
+std::string chunk_body(const ResponseMeta &m, const json::Value &delta, const char *finish_reason, int index = 0,
+                       const json::Value *logprobs = nullptr);
 std::string usage_chunk_body(const ResponseMeta &m, const GenerationResult &r, bool clamped);
+struct ChatChoiceResult {
+    std::string reasoning, content;
+    std::vector<ToolCallOut> calls;
+    std::vector<TokenLogprob> logprobs;
+    std::string finish_reason;
+};
 std::string completion_body(const ResponseMeta &m, const std::string &reasoning, const std::string &content,
                             const std::vector<ToolCallOut> &calls, const GenerationResult &r, bool clamped);
+std::string completion_body_multi(const ResponseMeta &m, const std::vector<ChatChoiceResult> &choices,
+                                  const GenerationResult &r, bool clamped, bool has_logprobs,
+                                  const Tokenizer *tok = nullptr);
 json::Value tool_call_delta(const ToolCallOut &c, int index);
 // A streamed chunk that carries only where the prefill stands, for a request that set return_progress: a choice with
 // an empty delta (chat) or empty text (legacy completions), and a top-level "prompt_progress" {total, cache,
@@ -118,8 +148,18 @@ json::Value tool_call_delta(const ToolCallOut &c, int index);
 std::string prompt_progress_chunk_body(const ResponseMeta &m, bool legacy_completions, const PrefillProgress &p);
 // Legacy completions ("text_completion"): the whole response, a streamed text chunk (finish_reason null until the
 // last), and the final usage chunk (empty choices, as chat's).
+struct TextChoiceResult {
+    std::string text;
+    std::vector<TokenLogprob> logprobs;
+    int64_t initial_offset = 0;
+    std::string finish_reason;
+};
 std::string text_completion_body(const ResponseMeta &m, const std::string &text, const GenerationResult &r, bool clamped);
-std::string text_chunk_body(const ResponseMeta &m, const std::string &text, const char *finish_reason);
+std::string text_completion_body_multi(const ResponseMeta &m, const std::vector<TextChoiceResult> &choices,
+                                       const GenerationResult &r, bool clamped, bool has_logprobs,
+                                       const Tokenizer *tok = nullptr);
+std::string text_chunk_body(const ResponseMeta &m, const std::string &text, const char *finish_reason, int index = 0,
+                            const json::Value *logprobs = nullptr);
 std::string text_usage_chunk_body(const ResponseMeta &m, const GenerationResult &r, bool clamped);
 json::Value usage_json(const GenerationResult &r);
 json::Value timings_json(const GenerationResult &r);
