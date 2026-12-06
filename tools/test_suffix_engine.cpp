@@ -1,7 +1,8 @@
 // End-to-end check of suffix drafting through Engine's real decode loop, host only (no GPU): a deterministic fake
 // target that copies earlier spans of its context (and leaves them at deterministic points), with a fake MTP head
 // that is right most of the time. Greedy output must be the same token for token with suffix drafting on and off,
-// and suffix rounds must replace forwards.
+// and suffix rounds must replace forwards. A second target writes a scripted unified diff of a file in the prompt:
+// every line starts with a mark of its own, so the chains there are source lines under a line prefix.
 //
 // Usage: test_suffix_engine <tokenizer.json>   (any Qwen tokenizer.json: <think>, </think>, <tool_call>, <|im_end|>)
 
@@ -14,6 +15,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -46,7 +48,8 @@ int32_t target_next(const std::vector<int32_t> &ctx) {
 
 class FakeBackend : public LmBackend {
 public:
-    explicit FakeBackend(int64_t vocab) : vocab_(vocab) {}
+    // script: the whole session (prompt + answer) the target writes out, token for token; empty: the copying target.
+    explicit FakeBackend(int64_t vocab, std::vector<int32_t> script = {}) : vocab_(vocab), script_(std::move(script)) {}
     int64_t capacity() const override { return 1 << 16; }
     int64_t max_chunk() const override { return 512; }
     int64_t logits_row() const override { return vocab_; }
@@ -62,7 +65,7 @@ public:
             STRIX_CHECK(ids[i] >= 0 && ids[i] < vocab_, "FakeBackend: id ", ids[i], " outside the vocabulary");
             ctx_.push_back(ids[i]);
             const int64_t row = (int64_t)i - ((int64_t)ids.size() - n_logits);
-            if (row >= 0) put(out.data() + row * vocab_, target_next(ctx_));
+            if (row >= 0) put(out.data() + row * vocab_, next(ctx_));
         }
         return out;
     }
@@ -71,8 +74,8 @@ public:
     std::vector<float> forward_mtp(int32_t token_id, int64_t step) override {
         if (step == 0) chain_ = ctx_;
         chain_.push_back(token_id);
-        int32_t t = target_next(chain_);
-        if (mix((uint64_t)chain_.size() * 31 + (uint64_t)t) % 4 == 0) t = kPool0 + (t + 7 - kPool0) % kPoolN;
+        int32_t t = next(chain_);
+        if (mix((uint64_t)chain_.size() * 31 + (uint64_t)t) % 4 == 0) t = kPool0 + (int32_t)((uint32_t)(t + 7) % kPoolN);
         std::vector<float> row((size_t)vocab_, 0.0f);
         put(row.data(), t);
         return row;
@@ -97,7 +100,14 @@ private:
         row[best] = 8.0f;
         row[kPool0 + (best + 1 - kPool0 + kPoolN) % kPoolN] = 5.0f;  // margin 3: past the MTP margin gate
     }
+    // The target's next token after ctx (scripted: the script's, while ctx is the script so far).
+    int32_t next(const std::vector<int32_t> &ctx) const {
+        if (script_.empty()) return target_next(ctx);
+        return ctx.size() < script_.size() && std::equal(ctx.begin(), ctx.end(), script_.begin()) ? script_[ctx.size()]
+                                                                                                  : kPool0;
+    }
     int64_t vocab_;
+    std::vector<int32_t> script_;
     std::vector<int32_t> ctx_, chain_;
     std::map<int, std::vector<int32_t>> snaps_;
 };
@@ -121,8 +131,9 @@ struct Run {
     int64_t forwards = 0;
 };
 
-Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prompt, int64_t max_tokens) {
-    FakeBackend be(tok.size());
+Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prompt, int64_t max_tokens,
+             const std::vector<int32_t> &script = {}) {
+    FakeBackend be(tok.size(), script);
     Engine::Options o;
     o.mtp_draft = 7;
     o.suffix_draft = suffix;
@@ -135,6 +146,7 @@ Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prom
         req.prompt = prompt;
         req.max_tokens = max_tokens;
         req.sampling.temperature = 0.0, req.sampling.top_k = 1, req.sampling.top_p = 1.0;
+        req.parser.thinking = script.empty();  // the scripted answer is plain content
         req.capture_tokens = true;
         auto sink = std::make_shared<Sink>();
         std::future<GenerationResult> f = sink->done.get_future();
@@ -185,6 +197,43 @@ int main(int argc, char **argv) {
                 (long long)on.res.suffix_accepted_tokens, (long long)on.res.suffix_drafted_tokens);
     STRIX_CHECK(on.res.decode_forwards < off.res.decode_forwards, "suffix drafting saves forwards");
     STRIX_CHECK(on.res.suffix_accepted_tokens < on.res.suffix_drafted_tokens, "rejected suffix drafts were exercised");
+
+    // A unified diff of a file in the prompt: context lines (' ' + the line), and every seventh line removed and
+    // written again with a change ('-' + the line, '+' + the changed line).
+    std::string source, diff = "--- a/demo.cpp\n+++ b/demo.cpp\n@@ -1,60 +1,60 @@\n";
+    for (int i = 0; i < 60; ++i) {
+        const std::string n = std::to_string(i * 37 % 101);
+        const std::string line = "    result_" + n + " = combine(left_" + n + ", right_" + n + ") + offset_" + n + ";\n";
+        source += line;
+        if (i % 7 == 3) diff += "-" + line + "+" + line.substr(0, line.size() - 2) + " * scale;\n";
+        else diff += " " + line;
+    }
+    const std::vector<int32_t> d_prompt =
+        tok.encode("<|im_start|>user\nPatch this file:\n" + source + "<|im_end|>\n<|im_start|>assistant\n");
+    std::vector<int32_t> script = d_prompt, d_answer = tok.encode(diff + "<|im_end|>");
+    script.insert(script.end(), d_answer.begin(), d_answer.end());
+    const int64_t d_max = (int64_t)d_answer.size() + 8;
+    const Run d_off = generate(tok, false, d_prompt, d_max, script);
+    const Run d_on = generate(tok, true, d_prompt, d_max, script);
+    STRIX_CHECK(d_off.res.finish_reason == "stop" && d_on.res.finish_reason == "stop" &&
+                    d_off.res.completion_tokens == (int64_t)d_answer.size() &&
+                    d_on.res.completion_tokens == (int64_t)d_answer.size(),
+                "diff: both runs write the whole answer (", d_off.res.completion_tokens, ", ", d_on.res.completion_tokens,
+                " of ", d_answer.size(), " tokens)");
+    const size_t d_common = std::min(d_off.tokens.size(), d_on.tokens.size());
+    STRIX_CHECK(d_common + 1 >= script.size() - 1 &&
+                    std::equal(d_off.tokens.begin(), d_off.tokens.begin() + (std::ptrdiff_t)d_common, d_on.tokens.begin()) &&
+                    std::equal(d_on.tokens.begin(), d_on.tokens.begin() + (std::ptrdiff_t)d_common, script.begin()),
+                "diff: suffix drafting changed the greedy output (tokens)");
+    STRIX_CHECK(d_off.text == d_on.text && !d_on.text.empty(), "diff: suffix drafting changed the greedy output (events)");
+    std::printf("diff: output identical (%lld tokens); decode forwards %lld -> %lld, %lld suffix rounds (%lld/%lld), "
+                "%lld under a line prefix\n",
+                (long long)d_on.res.completion_tokens, (long long)d_off.res.decode_forwards,
+                (long long)d_on.res.decode_forwards, (long long)d_on.res.suffix_rounds,
+                (long long)d_on.res.suffix_accepted_tokens, (long long)d_on.res.suffix_drafted_tokens,
+                (long long)d_on.res.suffix_line_rounds);
+    STRIX_CHECK(d_on.res.suffix_line_rounds >= 20, "diff: chains under a line prefix (", d_on.res.suffix_line_rounds, ")");
+    STRIX_CHECK(d_on.res.decode_forwards < d_off.res.decode_forwards, "diff: suffix drafting saves forwards");
     std::printf("test_suffix_engine: all tests passed\n");
     return 0;
 }

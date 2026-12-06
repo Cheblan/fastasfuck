@@ -115,6 +115,13 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
     STRIX_CHECK(options_.mtp_draft >= 1 && options_.mtp_draft <= 15, "Engine: mtp_draft ", options_.mtp_draft,
                 ", expected 1..15");
     STRIX_CHECK(options_.mtp_margin_slope >= 0.0f, "Engine: mtp_margin_slope must be >= 0");
+    if (options_.suffix_draft) {
+        ends_line_.resize((size_t)tok_.size());
+        for (int32_t t = 0; t < tok_.size(); ++t) {
+            const std::string &b = tok_.token_bytes(t);
+            ends_line_[(size_t)t] = !b.empty() && b.back() == '\n';
+        }
+    }
     STRIX_CHECK(options_.suffix_draft_max >= 1 && options_.suffix_draft_max <= 23, "Engine: suffix_draft_max ",
                 options_.suffix_draft_max, ", expected 1..23");
     STRIX_CHECK(options_.suffix_min_match >= SuffixIndex::kMinMatch && options_.suffix_min_match <= 16,
@@ -1019,12 +1026,13 @@ void log_detail(const GenerationResult &r) {
                  r.mtp_drafted_tokens > 0 ? 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens : 0.0,
                  per_forward, avg_draft_ms, (long long)r.mtp_draft_calls);
         if (r.suffix_rounds > 0)
-            slog_row(LogLevel::Debug, "suffix", "%s/%s suffix drafts accepted (%.1f%%) in %s rounds",
+            slog_row(LogLevel::Debug, "suffix",
+                     "%s/%s suffix drafts accepted (%.1f%%) in %s rounds, %s of them under a line prefix",
                      fmt_n(r.suffix_accepted_tokens).c_str(), fmt_n(r.suffix_drafted_tokens).c_str(),
                      r.suffix_drafted_tokens > 0
                          ? 100.0 * (double)r.suffix_accepted_tokens / (double)r.suffix_drafted_tokens
                          : 0.0,
-                     fmt_n(r.suffix_rounds).c_str());
+                     fmt_n(r.suffix_rounds).c_str(), fmt_n(r.suffix_line_rounds).c_str());
         slog_row(LogLevel::Debug, "", "%s rollbacks; drafts accepted before the reject 0/1/2/3+: %s/%s/%s/%s",
                  fmt_n(r.mtp_rollbacks).c_str(), fmt_n(r.mtp_reject_at[0]).c_str(), fmt_n(r.mtp_reject_at[1]).c_str(),
                  fmt_n(r.mtp_reject_at[2]).c_str(), fmt_n(r.mtp_reject_at[3]).c_str());
@@ -1684,7 +1692,40 @@ void Engine::run(Job &job, Slot &sl) {
             if (has_lookup_view) sl.suffix_lookup.sync(req.suffix_lookup_tokens);
             sl.suffix_acc.reset();
         }
-        std::vector<int32_t> sfx;  // a step's suffix continuation
+        std::vector<int32_t> sfx;  // a step's suffix chain
+        // The source line the copy is due to go on with (its first token), known once an output line ended like a
+        // source line: a line that starts with other bytes than its source (a diff's ' ' / '-', a quote's '> ', a
+        // deeper indent) shares no token with it at its start, so no repeat is found until the line is half written.
+        struct {
+            int64_t src = -1;
+            bool lookup = false;
+        } sfx_line;
+        const int64_t sfx_gen_start = (int64_t)sl.seq.size();  // source tokens below it are the prompt's
+        int64_t sfx_line_seen = sfx_gen_start;                  // output positions below it were scanned for line ends
+        const auto ends_line = [&](int32_t t) {
+            return t >= 0 && (size_t)t < ends_line_.size() && ends_line_[(size_t)t] != 0;
+        };
+        // The bytes of the source line that token q0 starts, through its newline (empty: no line starts there, or
+        // it runs past kLineTokens tokens); *q_end: the token holding the newline.
+        constexpr int64_t kLineTokens = 64;
+        const auto source_line = [&](bool lookup, int64_t q0, int64_t *q_end) {
+            const SuffixIndex &ix = lookup ? sl.suffix_lookup : sl.suffix;
+            const int64_t end = lookup ? ix.size() : std::min(ix.size(), sfx_gen_start);
+            std::string line;
+            if (q0 < 0 || q0 >= end || (ix.token(q0 - 1) >= 0 && !ends_line(ix.token(q0 - 1)))) return line;
+            for (int64_t q = q0; q < end && q < q0 + kLineTokens; ++q) {
+                const int32_t t = ix.token(q);
+                if (t < 0 || t >= n_valid || t == im_start_ || t == im_end_ || t == eot_) break;
+                const std::string &b = tok_.token_bytes(t);
+                const size_t nl = b.find('\n');
+                if (nl != std::string::npos) {
+                    line.append(b, 0, nl + 1), *q_end = q;
+                    return line;
+                }
+                line += b;
+            }
+            return std::string();
+        };
         const int64_t spec_max =
             std::max<int64_t>(1, std::max<int64_t>(mtp_cfg.draft, suffix_on ? options_.suffix_draft_max : 0));
         std::vector<Sampler::TruncDist> q_store((size_t)spec_max);
@@ -1885,46 +1926,76 @@ void Engine::run(Job &job, Slot &sl) {
                 // head's running rate ema_E / ema_T. The head's step-0 draft is the agreement check, so a suffix round
                 // costs one draft step and one verify.
                 int64_t sfx_k = 0;  // suffix tokens to verify on agreement (0: no suffix draft this step)
-                int sfx_bucket = 0;
+                int sfx_cls = 0;        // what proposed the chain (SuffixAcceptance's classes)
+                uint32_t sfx_lines = 0;  // bit i: chain position i starts a line
                 bool sfx_worth = false, suffix_round = false, sfx_cf = false;
+                // A line-prefix chain: it runs to its source line's end / the head's draft alone is that line; the
+                // source line after it.
+                bool sfx_line_whole = false, sfx_line_single = false;
+                int64_t sfx_line_next = -1;
                 sfx.clear();
+                int64_t sfx_cap = suffix_on ? std::min<int64_t>(options_.suffix_draft_max, room) : 0;
+                if (suffix_on && arbiter_)
+                    sfx_cap = std::min(sfx_cap, std::max<int64_t>(1, arbiter_->backend().max_verify_rows() /
+                                                                             std::max(1, n_dec) - 1));
+                // sfx holds a proposed chain: cut it at what a draft never carries, choose its length.
+                const auto sfx_choose = [&](int cls) {
+                    // Ids outside the vocabulary (image keys), the end of turn, a <tool_call> inside the think block
+                    // (the head's chain stops at the same tokens).
+                    size_t ok = 0;
+                    while (ok < sfx.size() && sfx[ok] >= 0 && sfx[ok] < n_valid && sfx[ok] != im_end_ &&
+                           sfx[ok] != eot_ &&
+                           !(sfx[ok] == call_begin_ && options_.think_close_on_call && parser.in_reasoning()))
+                        ++ok;
+                    sfx.resize(ok);
+                    sfx_k = 0, sfx_worth = false, sfx_cls = cls, sfx_lines = 0;
+                    if (sfx.empty()) return;
+                    for (size_t i = 0; i < sfx.size(); ++i) {
+                        if (ends_line(i == 0 ? id : sfx[i - 1])) sfx_lines |= 1u << i;
+                    }
+                    double p[SuffixAcceptance::kMaxLen], r_sfx = 0.0;
+                    sl.suffix_acc.steps(suffix_regime, cls, sfx_lines, (int64_t)sfx.size(), p);
+                    sfx_k = SuffixAcceptance::best_len(
+                        p, (int64_t)sfx.size(),
+                        [&](int64_t rows) {
+                            return get_verify_cost(rows, &mtp_cfg.hw_profile, true) + draft_step_ms;
+                        },
+                        &r_sfx);
+                    sfx_worth = r_sfx > (double)ema_E / (double)std::max(ema_T, 1e-3f);
+                };
                 if (suffix_on) {
                     sl.suffix.append(sl.seq);
+                    const int64_t n_seq = (int64_t)sl.seq.size();
                     SuffixIndex::Match m = sl.suffix.find(id, options_.suffix_min_match);
-                    bool from_lookup_view = false;
+                    bool lookup = false;
                     if (has_lookup_view) {
                         const SuffixIndex::Match m_lv =
                             sl.suffix_lookup.find_against(sl.seq, id, options_.suffix_min_match);
-                        if (m_lv.len > m.len) {
-                            m = m_lv;
-                            from_lookup_view = true;
+                        if (m_lv.len > m.len) m = m_lv, lookup = true;
+                    }
+                    // The line cursor: the newest line end among the tokens since the last step. Where it ends like
+                    // a source line - the lookup view's, else one the prompt holds (this turn's own lines are the
+                    // copies) -, the source line after that one is due.
+                    {
+                        int64_t e = n_seq;  // the position of the line's last token (n_seq: id)
+                        while (e >= sfx_line_seen && !ends_line(e == n_seq ? id : sl.seq[(size_t)e])) --e;
+                        if (e >= sfx_line_seen) {
+                            const int32_t last = e == n_seq ? id : sl.seq[(size_t)e];
+                            bool lk = has_lookup_view;
+                            SuffixIndex::Match ml;
+                            if (lk) ml = sl.suffix_lookup.find_against(sl.seq, last, options_.suffix_min_match, e);
+                            if (ml.len == 0) {
+                                ml = sl.suffix.find(last, options_.suffix_min_match, e), lk = false;
+                            }
+                            if (ml.len > 0 && ml.next < (lk ? sl.suffix_lookup.size() : sfx_gen_start))
+                                sfx_line = {ml.next, lk};
                         }
+                        sfx_line_seen = std::max(sfx_line_seen, n_seq + 1);
                     }
-                    int64_t cap = std::min<int64_t>(options_.suffix_draft_max, room);
-                    if (arbiter_)
-                        cap = std::min(cap, std::max<int64_t>(1, arbiter_->backend().max_verify_rows() /
-                                                                         std::max(1, n_dec) - 1));
-                    if (m.len > 0 && cap > 0) {
-                        (from_lookup_view ? sl.suffix_lookup : sl.suffix).continuation(m, id, cap, sfx);
-                        // Cut at what a draft never carries: ids outside the vocabulary (image keys), the end of turn,
-                        // a <tool_call> inside the think block (the head's chain stops at the same tokens).
-                        size_t ok = 0;
-                        while (ok < sfx.size() && sfx[ok] >= 0 && sfx[ok] < n_valid && sfx[ok] != im_end_ &&
-                               sfx[ok] != eot_ &&
-                               !(sfx[ok] == call_begin_ && options_.think_close_on_call && parser.in_reasoning()))
-                            ++ok;
-                        sfx.resize(ok);
-                    }
-                    if (!sfx.empty()) {
-                        sfx_bucket = SuffixAcceptance::bucket(m.len);
-                        double r_sfx = 0.0;
-                        sfx_k = SuffixAcceptance::best_len(
-                            sl.suffix_acc.rate(suffix_regime, sfx_bucket), (int64_t)sfx.size(),
-                            [&](int64_t rows) {
-                                return get_verify_cost(rows, &mtp_cfg.hw_profile, true) + draft_step_ms;
-                            },
-                            &r_sfx);
-                        sfx_worth = r_sfx > (double)ema_E / (double)std::max(ema_T, 1e-3f);
+                    if (m.len > 0 && sfx_cap > 0) {
+                        // The slot's own history runs on into id; the lookup view just ends.
+                        (lookup ? sl.suffix_lookup : sl.suffix).continuation(m, lookup ? -1 : id, sfx_cap, sfx);
+                        sfx_choose(SuffixAcceptance::match_class(m.len));
                     }
                 }
 
@@ -1999,6 +2070,79 @@ void Engine::run(Job &job, Slot &sl) {
                                                        LmBackend::MtpDraftCands::kCands,
                                                        draft_cands.nan, t_draft_step, &q_store[(size_t)step]);
                         draft_cands_store[(size_t)step] = draft_cands;
+                    }
+                    if (step == 0 && suffix_on && sfx_cap > 0 && sfx_line.src >= 0 && !(sfx_k > 0 && d == sfx[0]) &&
+                        d >= 0 && d < n_valid) {
+                        // No repeat's chain starts with the head's draft, and a source line is due. A line prefix:
+                        // the output line so far - its first tokens, then the head's draft - reads as inserted
+                        // bytes (the fewest that fit) + the first bytes of a source line: the line due, else the
+                        // one before it (a diff's '+' line rewrites the line its '-' line just copied). That line
+                        // retokenized behind the inserted bytes is the chain, the head's draft its first token -
+                        // one that confirms a byte of the source line that is not blank (an indent agrees with any
+                        // line).
+                        constexpr size_t kLineHead = 4;     // the output line's tokens before the draft, at most
+                        constexpr size_t kPrefixBytes = 8;  // inserted bytes, at most
+                        sfx.clear(), sfx_k = 0;
+                        std::vector<int32_t> head;  // the output line's tokens so far (id the last)
+                        if (!ends_line(id)) {
+                            head.push_back(id);
+                            for (size_t q = sl.seq.size();
+                                 q > 0 && head.size() <= kLineHead && !ends_line(sl.seq[q - 1]); --q)
+                                head.push_back(sl.seq[q - 1]);
+                            std::reverse(head.begin(), head.end());
+                        }
+                        bool usable = head.size() <= kLineHead;
+                        std::string b;
+                        for (size_t i = 0; usable && i < head.size(); ++i) {
+                            usable = head[i] >= 0 && head[i] < n_valid;
+                            if (usable) b += tok_.token_bytes(head[i]);
+                        }
+                        const size_t d_bytes = tok_.token_bytes(d).size();
+                        b += tok_.token_bytes(d);
+                        for (int cand = 0; cand < 2 && usable && sfx.empty() && !sfx_line_single; ++cand) {
+                            int64_t q0 = sfx_line.src, q_end = 0;
+                            if (cand == 1) {  // the source line before the due one
+                                const SuffixIndex &ix = sfx_line.lookup ? sl.suffix_lookup : sl.suffix;
+                                for (--q0; q0 > 0 && q0 > sfx_line.src - kLineTokens && ix.token(q0 - 1) >= 0 &&
+                                           !ends_line(ix.token(q0 - 1));)
+                                    --q0;
+                                if (q0 < 0) break;
+                            }
+                            const std::string line = source_line(sfx_line.lookup, q0, &q_end);
+                            // j: the bytes of b that are the line's first ones; nx: the inserted bytes before them.
+                            size_t j = line.empty() ? 0 : std::min(b.size() - 1, line.size());
+                            while (j > 0 && b.compare(b.size() - j, j, line, 0, j) != 0) --j;
+                            const size_t nx = b.size() - j;
+                            bool fits = j >= 1 && nx <= kPrefixBytes;
+                            for (size_t i = 0; fits && i < nx; ++i) fits = (unsigned char)b[i] < 0x80;
+                            if (fits && j < line.size()) {  // (a draft that ends the line confirms it whole)
+                                fits = false;
+                                for (size_t i = j - std::min(j, d_bytes); i < j; ++i)
+                                    fits = fits || (line[i] != ' ' && line[i] != '\t');
+                            }
+                            if (!fits) continue;
+                            const std::string text = b.substr(0, nx) + line;
+                            std::vector<int32_t> toks;
+                            try {
+                                toks = tok_.encode(text, {{0, text.size()}});
+                            } catch (const std::exception &) {
+                                continue;  // bytes that are no UTF-8: no draft
+                            }
+                            // The line must tokenize into what was written: the head, then the draft.
+                            if (toks.size() <= head.size() || toks[head.size()] != d ||
+                                !std::equal(head.begin(), head.end(), toks.begin()))
+                                continue;
+                            sfx_line_next = cand == 0 ? q_end + 1 : sfx_line.src;
+                            const size_t n_left = toks.size() - head.size();  // the draft and what follows it
+                            if (n_left == 1) {
+                                sfx_line_single = true;
+                                continue;
+                            }
+                            const auto from = toks.begin() + (std::ptrdiff_t)head.size();
+                            sfx.assign(from, from + (std::ptrdiff_t)std::min<size_t>((size_t)sfx_cap, n_left));
+                            sfx_choose(SuffixAcceptance::kPrefix);
+                            sfx_line_whole = sfx.size() == n_left;
+                        }
                     }
                     if (step == 0 && sfx_k > 0 && d == sfx[0]) {
                         if (sfx_worth) {  // the suffix continuation becomes the chain (d is its first token)
@@ -2136,9 +2280,19 @@ void Engine::run(Job &job, Slot &sl) {
                         active_lut.update(mtp_regime, lut_obs, lut_obs_n, static_cast<int>(acc), ended || cut);
                     }
                     if (suffix_round) {  // the head's EMA stays the head's: it is what a suffix draft must beat
-                        sl.suffix_acc.observe(suffix_regime, sfx_bucket, k, acc, ended || cut);
+                        sl.suffix_acc.observe(suffix_regime, sfx_cls, sfx_lines, k, acc, ended || cut);
                         ++res.suffix_rounds, res.suffix_drafted_tokens += k, res.suffix_accepted_tokens += acc;
+                        if (sfx_cls == SuffixAcceptance::kPrefix) ++res.suffix_line_rounds;
+                        // A line-prefix chain accepted to its line's end: the source line after it is due.
+                        if (sfx_line_whole && acc == k) {
+                            sfx_line.src = sfx_line_next;
+                            sfx_line_seen = (int64_t)sl.seq.size() + acc + 1;
+                        }
                     } else {
+                        if (sfx_line_single && acc >= 1) {
+                            sfx_line.src = sfx_line_next;
+                            sfx_line_seen = (int64_t)sl.seq.size() + 2;
+                        }
                         if (sfx_cf) {  // the declined suffix draft vs the target's tokens: ids[1..j], then v on a reject
                             const bool rejected = j < k && !ended && !cut;
                             const int64_t known = j + (rejected ? 1 : 0);
@@ -2146,7 +2300,7 @@ void Engine::run(Job &job, Slot &sl) {
                             while (match < sfx_k && match < known &&
                                    sfx[(size_t)match] == (match < j ? ids[(size_t)match + 1] : v))
                                 ++match;
-                            sl.suffix_acc.observe(suffix_regime, sfx_bucket, sfx_k, match,
+                            sl.suffix_acc.observe(suffix_regime, sfx_cls, sfx_lines, sfx_k, match,
                                                   match == known && match < sfx_k);
                         }
                         const float decay = mtp_cfg.ema_decay;
