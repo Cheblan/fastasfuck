@@ -321,9 +321,6 @@ target_link_libraries(measure_verify_curve PRIVATE strix_serve_model)
 add_executable(test_linear_q6 tools/test_linear_q6.cpp)
 target_link_libraries(test_linear_q6 PRIVATE strix_kernels strix_formats)
 
-add_executable(test_faf_ht4 tools/test_faf_ht4.cpp)
-target_link_libraries(test_faf_ht4 PRIVATE strix_formats)
-
 add_executable(breakdown_split tools/breakdown_split.cpp)
 target_link_libraries(breakdown_split PRIVATE strix_kernels strix_formats strix_runtime)
 
@@ -341,6 +338,9 @@ target_link_libraries(test_ablit PRIVATE strix_serve_model)
 
 add_executable(bench_ht4 tools/bench_ht4.cpp)
 target_link_libraries(bench_ht4 PRIVATE strix_kernels strix_formats strix_runtime)
+
+add_executable(bench_qwen4_pareto tools/bench_qwen4_pareto.cpp)
+target_link_libraries(bench_qwen4_pareto PRIVATE strix_kernels strix_formats strix_runtime)
 
 
 

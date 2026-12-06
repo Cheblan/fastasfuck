@@ -35,8 +35,10 @@ void write_safetensors(const std::string &path, const FafTensor &t, const std::v
     uint64_t at = 0;
     for (size_t i = 0; i < roles.size(); ++i) {
         const uint64_t nb = comp_bytes(t, roles[i]);
-        // q: [N, K/2] (Q4 packs two nibbles per byte); scale/minv: [N, K/G].
-        const int64_t cols = roles[i] == FafRole::Q ? t.shape[1] / 2 : t.shape[1] / t.group_size;
+        // q: [N, K/2] (Q4) or [N, 5K/8] (Q5); scale/minv: [N, K/G].
+        const int64_t cols = roles[i] == FafRole::Q
+                                 ? (t.encoding == FafEncoding::Q5RowMajor ? (t.shape[1] * 5) / 8 : t.shape[1] / 2)
+                                 : t.shape[1] / t.group_size;
         char ent[256];
         std::snprintf(ent, sizeof ent, "%s\"%s.%s\":{\"dtype\":\"%s\",\"shape\":[%lld,%lld],\"data_offsets\":[%llu,%llu]}",
                       i ? "," : "", t.name.c_str(), names[i], dtypes[i], (long long)t.shape[0],
@@ -80,8 +82,8 @@ int main(int argc, char **argv) {
         for (const std::string &s : suffixes)
             if (t.name.size() >= s.size() && t.name.compare(t.name.size() - s.size(), s.size(), s) == 0) match = true;
         if (!match) continue;
-        STRIX_CHECK(t.encoding == FafEncoding::Q4RowMajor, "extract: '", t.name, "' is ", faf_encoding_name(t.encoding),
-                    ", expected q4 row-major");
+        STRIX_CHECK(t.encoding == FafEncoding::Q4RowMajor || t.encoding == FafEncoding::Q5RowMajor,
+                    "extract: '", t.name, "' is ", faf_encoding_name(t.encoding), ", expected q4 or q5 row-major");
         write_safetensors(out_dir + "/" + t.name + ".safetensors", t, {FafRole::Q, FafRole::Scale, FafRole::Min},
                           {f.data(t, FafRole::Q), f.data(t, FafRole::Scale), f.data(t, FafRole::Min)},
                           {"q", "scale", "minv"}, {"U8", "BF16", "BF16"});
