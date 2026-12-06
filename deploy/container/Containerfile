@@ -46,8 +46,14 @@ COPY . /src
 WORKDIR /src
 
 # Compile with preset strix (targets gfx1151 / Zen 5)
-RUN cmake --preset strix -DSTRIX_DEV_TOOLS=OFF && \
-    cmake --build --preset strix
+RUN cmake --preset strix && \
+    cmake --build --preset strix --target \
+        fastasfuck_server \
+        inspect_faf \
+        convert_qwen4exp \
+        convert_qwen4moe \
+        convert_ngram_table \
+        transcode_ngram_table
 
 # Stage binaries and configs
 RUN mkdir -p /opt/fastasfuck/bin /opt/fastasfuck/share && \
