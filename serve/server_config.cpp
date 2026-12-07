@@ -317,6 +317,8 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"chunk-shared", K::Int, 0, 16384, "1024",
          "prefill chunk in tokens while another slot is decoding (several slots): a slot's chunk holds the GPU, so the "
          "other slots' decode steps run only between chunks; 0 = always the full chunk"},
+        {"prefill-yield", K::Int, 1, 16, "2",
+         "number of decode verify batches between exclusive prefill chunks while other slots are decoding"},
         {"model-id", K::Text, 0, 0, server.model_id, "the model name the API reports"},
         {"model-aliases", K::TextOrOff, 0, 0, "off", "comma-separated model aliases for /v1/models (off = none)"},
         {"api-key", K::TextOrOff, 0, 0, "off", "optional bearer API key for authorization (off = open without auth)"},

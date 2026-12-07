@@ -839,6 +839,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.literal_tags = literal_tags;
     eng_opts.think_close_on_call = think_close_on_call;
     eng_opts.shared_chunk = chunk_shared;
+    eng_opts.prefill_yield_batches = settings.integer("prefill-yield");
     eng_opts.degraded = degraded;
     slog(LogLevel::Debug, "startup: think-block / tool-call guard %s, literal tags %s, think close before a call %s",
          think_end_guard ? "on" : "off", literal_tags ? "on" : "off", think_close_on_call ? "on" : "off");

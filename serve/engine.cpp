@@ -99,6 +99,8 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
     STRIX_CHECK(backend.logits_row() >= tok.size(), "Engine: logits rows of ", backend.logits_row(),
                 " are shorter than the tokenizer's ", tok.size(), " tokens");
     STRIX_CHECK(options.shared_chunk >= 0, "Engine: shared_chunk ", options.shared_chunk, ", expected >= 0 (0 = off)");
+    STRIX_CHECK(options.prefill_yield_batches >= 1 && options.prefill_yield_batches <= 16,
+                "Engine: prefill_yield_batches ", options.prefill_yield_batches, ", expected 1..16");
     STRIX_CHECK(backend.max_chunk() >= (int64_t)thinking_stop_.size() && backend.capacity() >= 2, "Engine: backend chunk ",
                 backend.max_chunk(), " (the thinking stop is ", thinking_stop_.size(), " tokens), capacity ", backend.capacity());
     STRIX_CHECK(std::count(thinking_stop_.begin(), thinking_stop_.end(), tok.id_of("</think>")) == 1,
@@ -134,6 +136,7 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
     STRIX_CHECK(n >= 1 && n <= 8, "Engine: the backend holds ", n, " conversations, expected 1..8");
     arbiter_ = std::make_unique<GpuArbiter>(be_);
     arbiter_->set_hw_profile(&options_.mtp_hw_profile);
+    arbiter_->set_prefill_yield_batches(options_.prefill_yield_batches);
     be_.set_on_slot_evicted([this](int k) {
         std::lock_guard<std::mutex> lock(mu_);
         if (k >= 0 && (size_t)k < slots_.size()) {
