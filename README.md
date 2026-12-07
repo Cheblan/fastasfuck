@@ -38,11 +38,11 @@ fastasfuck natively supports two production hybrid GDN/QSA MoE models on AMD Str
 
 ---
 
-## Production Verification & Performance (v1.7.1)
+## Production Verification & Performance (1.7.1)
 
-All v1.7.1 benchmarks were executed on bare metal running Arch Linux (Kernel 7.3-zen) on AMD Strix Halo (`gfx1151`, 128 GB LPDDR5X-8533) with `ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepage=madvise`, `--prompt-cache off`, `--prefill-yield 2`, `--draft-head-2stage on`, `--lm-head-2stage on`, and `--suffix-draft on` (`Qwen4-35B-A3B` on `P02_SweetSpot` HT4 v5 + `1207` MTP weights with `--uncensor on`).
+All 1.7.1 benchmarks were executed on bare metal running Arch Linux (Kernel 7.3-zen) on AMD Strix Halo (`gfx1151`, 128 GB LPDDR5X-8533) with `ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepage=madvise`, `--prompt-cache off`, `--prefill-yield 2`, `--draft-head-2stage on`, `--lm-head-2stage on`, and `--suffix-draft on` (`Qwen4-35B-A3B` on `P02_SweetSpot` HT4 v5 + `1207` MTP weights with `--uncensor on`).
 
-Raw v1.7.1 JSON artifacts:
+Raw 1.7.1 JSON artifacts:
 - **Qwen4-35B-A3B:** [`docs/benchmarks/1.7.1/qwen4-35b-a3b/`](docs/benchmarks/1.7.1/qwen4-35b-a3b/)
 - **Qwen 3.8 Flash Next (125B):** [`docs/benchmarks/1.7.1/qwen3.8-flash-next/`](docs/benchmarks/1.7.1/qwen3.8-flash-next/)
 - Methodology & reproducibility scripts: [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (legacy baselines in [`docs/benchmarks/1.7.0/`](docs/benchmarks/1.7.0/), [`docs/benchmarks/1.5.0/`](docs/benchmarks/1.5.0/), and [`docs/benchmarks/1.0.0/`](docs/benchmarks/1.0.0/)).

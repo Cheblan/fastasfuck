@@ -1,4 +1,4 @@
-# Comprehensive Production Benchmarks & Verification Suite (`v1.7.1`)
+# Comprehensive Production Benchmarks & Verification Suite (`1.7.1`)
 
 ## 1. System Ground Truth & Hardware Baseline
 
@@ -17,12 +17,12 @@ All benchmark results documented herein were gathered on bare-metal hardware und
 | **Serving Configuration** | `chunk = 4096`, `chunk-shared = 1024`, `prefill-yield = 2` (DRR GpuArbiter production default), `prompt-cache = off` for sterile runs |
 
 Raw JSON artifacts:
-- **v1.7.1 (Current):** [`docs/benchmarks/1.7.1/qwen4-35b-a3b/`](benchmarks/1.7.1/qwen4-35b-a3b/) · [`docs/benchmarks/1.7.1/qwen3.8-flash-next/`](benchmarks/1.7.1/qwen3.8-flash-next/)
+- **1.7.1 (Current):** [`docs/benchmarks/1.7.1/qwen4-35b-a3b/`](benchmarks/1.7.1/qwen4-35b-a3b/) · [`docs/benchmarks/1.7.1/qwen3.8-flash-next/`](benchmarks/1.7.1/qwen3.8-flash-next/)
 - **Historical baselines:** [`docs/benchmarks/1.7.0/`](benchmarks/1.7.0/) · [`docs/benchmarks/1.5.0/`](benchmarks/1.5.0/) · [`docs/benchmarks/1.0.0/`](benchmarks/1.0.0/)
 
 ---
 
-## 2. Single-Stream (Solo) Performance & Determinism (`v1.7.1`)
+## 2. Single-Stream (Solo) Performance & Determinism (`1.7.1`)
 
 - **Execution Profile:** 1 Active Slot, Greedy Decoding (`T = 0.0`, `top_p = 1.0`, `top_k = 1`, `seed = 2281488`).
 - **Sterile Condition:** Prompt-cache snapshot substitution disabled (`prompt-cache = off`). Clean cold prefill on every run.
@@ -39,13 +39,13 @@ Raw JSON artifacts:
 | **P6** | Agentic Engine Architecture & DRR Arbiter | **93.37 ± 0.02** · 62.1 ms · `0ddc86...` (100%) | **67.91 ± 0.01** · 96.0 ms · `df573a...` (100%) |
 | **GRAND MEAN** | **All 6 Diverse Standardized Prompts** | **107.83 tok/s** · **58.9 ms** · **100.000% MATCH** | **78.27 tok/s** · **91.2 ms** · **100.000% MATCH** |
 
-### 2.1 MTP Vocabulary Filter: Universal `all` vs Localized `en+ru` (Historical v1.0.0 Ablation on 125B)
+### 2.1 MTP Vocabulary Filter: Universal `all` vs Localized `en+ru` (Historical 1.0.0 Ablation on 125B)
 
-The engine provides `--mtp-vocab-filter` to control the vocabulary coverage of the MTP draft head without affecting the full base model vocabulary (`--lm-head-2stage` / full Q8 verifier always evaluates the full 248,320-token vocabulary, preserving 100.000% Bit-Identity `H_all == H_en_ru`). On `v1.0.0` (legacy Q4 draft head on 125B), pruning from `all` (248,320 rows, 357.6 MB) to `en+ru` (160,904 rows, 231.7 MB) cut draft latency from 2.11 ms to 1.57 ms (**+4.4% to +4.6%** decode throughput). With `--draft-head-2stage on` (default since `v1.5.0`), the candidate shortlist already cuts draft latency further, while `en+ru` remains recommended for English/Russian production deployments.
+The engine provides `--mtp-vocab-filter` to control the vocabulary coverage of the MTP draft head without affecting the full base model vocabulary (`--lm-head-2stage` / full Q8 verifier always evaluates the full 248,320-token vocabulary, preserving 100.000% Bit-Identity `H_all == H_en_ru`). On `1.0.0` (legacy Q4 draft head on 125B), pruning from `all` (248,320 rows, 357.6 MB) to `en+ru` (160,904 rows, 231.7 MB) cut draft latency from 2.11 ms to 1.57 ms (**+4.4% to +4.6%** decode throughput). With `--draft-head-2stage on` (default since `1.5.0`), the candidate shortlist already cuts draft latency further, while `en+ru` remains recommended for English/Russian production deployments.
 
 ---
 
-## 3. Agentic Tool-Call Suite (`E1–E11`, `suffix-draft = off` vs `on`, `v1.7.1`)
+## 3. Agentic Tool-Call Suite (`E1–E11`, `suffix-draft = off` vs `on`, `1.7.1`)
 
 - **Execution Profile:** 1 Active Slot, `T = 0.0`, `n = 5` trials per case (`prompt-cache = off`, `suffix-draft-max = 10`, `suffix-min-match = 4`).
 - **Script:** [`tools/bench_agentic_tools.py`](../tools/bench_agentic_tools.py) (`--suite B --trials 5`), covering `edit`, `edit_batch`, `apply_patch`, parallel `grep_search`/`read_file`/`bash`, full-file refactor (`E5`), and tool abstention (`E11`).
@@ -68,7 +68,7 @@ The engine provides `--mtp-vocab-filter` to control the vocabulary coverage of t
 
 ---
 
-## 4. Prefill Context Scaling (`v1.7.1`, 1 Slot)
+## 4. Prefill Context Scaling (`1.7.1`, 1 Slot)
 
 Evaluated on non-repeating C++ source repository files (`serve/*.cpp`, `serve/*.hpp`) at `T = 0.0` (`chunk = 4096`, `prompt-cache = off`), comparing cold NVMe lookahead reads with warm RAM/PLE cache (`n = 5` for 4k–32k, `n = 3` for 64k–128k):
 
@@ -84,7 +84,7 @@ Evaluated on non-repeating C++ source repository files (`serve/*.cpp`, `serve/*.
 
 ---
 
-## 5. Multi-Slot Concurrency Scaling (`v1.7.1`, 1, 2, 4 Slots)
+## 5. Multi-Slot Concurrency Scaling (`1.7.1`, 1, 2, 4 Slots)
 
 - **Execution Profile:** Concurrent multi-agent execution across slots (`T = 0.6`, `n = 3` full measurement trials after untimed warmup).
 - **Prompts:** Parallel dispatch of diverse standardized tasks (`P1–P6`).
@@ -97,9 +97,9 @@ Evaluated on non-repeating C++ source repository files (`serve/*.cpp`, `serve/*.
 
 ---
 
-## 6. Mixed Concurrency Isolation (`v1.7.1`) & Chunk Pareto Frontier (`v1.0.0` Study)
+## 6. Mixed Concurrency Isolation (`1.7.1`) & Chunk Pareto Frontier (`1.0.0` Study)
 
-### Production Default (`v1.7.1`, `chunk = 4096, chunk-shared = 1024, prefill-yield = 2`)
+### Production Default (`1.7.1`, `chunk = 4096, chunk-shared = 1024, prefill-yield = 2`)
 Evaluated strictly inside the mutual contention window (decoders continuously looped with `max_tokens = 512` to prevent early EOS idle tails; token counts proportionally weighted by server SSE `usage.completion_tokens`, `n = 3` trials):
 
 | Profile | Qwen4-35B-A3B (Dec/Slot · Prefill Agg · Step p50/p95 · Max) | Qwen 3.8 Flash Next (Dec/Slot · Prefill Agg · Step p50/p95 · Max) |
@@ -108,8 +108,8 @@ Evaluated strictly inside the mutual contention window (decoders continuously lo
 | **2D + 2P** | **16.32 ± 2.15** · **2,292.6 ± 26.7** · 53.1 / 406.1 ms · **444.6 ms** | **9.10 ± 0.55** · **1,298.9 ± 9.8** · 79.7 / 730.4 ms · **786.0 ms** |
 | **1D + 3P** | **17.97 ± 3.06** · **2,411.8 ± 36.8** · 31.7 / 387.9 ms · **416.2 ms** | **13.93 ± 1.11** · **1,357.9 ± 35.0** · 52.7 / 699.8 ms · **732.6 ms** |
 
-### Architectural Reference: Chunk Saturation Knee & Triad (`v1.0.0` Study on 125B, `docs/benchmarks/1.0.0/`)
-Why `(chunk = 4096, chunk-shared = 1024)` is the production default (swept on `Qwen 3.8 Flash Next` 125B in `v1.0.0`, [`docs/benchmarks/1.0.0/benchmark_chunk_pareto.json`](benchmarks/1.0.0/benchmark_chunk_pareto.json)):
+### Architectural Reference: Chunk Saturation Knee & Triad (`1.0.0` Study on 125B, `docs/benchmarks/1.0.0/`)
+Why `(chunk = 4096, chunk-shared = 1024)` is the production default (swept on `Qwen 3.8 Flash Next` 125B in `1.0.0`, [`docs/benchmarks/1.0.0/benchmark_chunk_pareto.json`](benchmarks/1.0.0/benchmark_chunk_pareto.json)):
 
 1. **Solo Compute Saturation Knee (`chunk`):** `4096` captures the RDNA 3.5 compute saturation knee (`1,819.5 tok/s` monotonic on 16k vs `1,668.0` at `2048` and `1,907.2` at `8192`).
 2. **MoE Routing Mathematics (`chunk-shared`):** With 512 fine-grained experts and `top-k = 10`, `chunk-shared = 256` sends only ~5 tokens per expert (degrading prefill by `-58.5%` and bloating makespan from `20.8 s` to `56.1 s`), whereas `chunk-shared = 1024` sustains ~20 tokens per expert while bounding steady-state decode step p95 under ~750 ms on 125B (~400 ms on 35B).
