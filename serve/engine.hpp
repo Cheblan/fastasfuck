@@ -1053,6 +1053,7 @@ private:
     const TokenMasker masker_;  // structured output's token masks over the logits row (built once, ~35 ms)
     const std::vector<int32_t> thinking_stop_;  // kThinkingStop, tokenized
     const std::vector<int32_t> nudge_[2];       // kThinkNudge1 / 2, tokenized
+    const std::vector<int32_t> nudge_nl_[2];    // "\n\n" + kThinkNudge1 / 2, when boundary_wait fires off a newline
     const std::vector<int32_t> think_close_;    // kThinkCloseBeforeCall, tokenized
     const int32_t call_begin_;                  // <tool_call>
     std::unique_ptr<GpuArbiter> arbiter_;  // several slots only
