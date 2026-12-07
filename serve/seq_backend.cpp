@@ -42,6 +42,9 @@ void GpuArbiter::fail_locked() {
     for (auto &[s, d] : pending_drafts_)
         if (!d.done) d.done = true, d.error = std::make_exception_ptr(std::runtime_error(
                                          "GpuArbiter: the batched draft was abandoned - another slot's call failed"));
+    for (auto &[s, r] : pending_resolves_)
+        if (!r.done) r.done = true, r.error = std::make_exception_ptr(std::runtime_error(
+                                         "GpuArbiter: the batched resolve was abandoned - another slot's call failed"));
 }
 
 bool GpuArbiter::has_pending_verifies_locked() const {
@@ -519,6 +522,7 @@ void GpuArbiter::reset(int seq) {
         if (last_prefill_seq_ == seq) last_prefill_seq_ = -1;
         resolving_.erase(seq);
         pending_drafts_.erase(seq);
+        pending_resolves_.erase(seq);
         slot_draft_ms_[(size_t)seq] = 0.0;
         last_verify_bucket_[(size_t)seq] = 1;
     } else if (be_.failed()) {
@@ -526,6 +530,91 @@ void GpuArbiter::reset(int seq) {
     }
     lock.unlock();
     cv_.notify_all();
+    if (err) std::rethrow_exception(err);
+}
+
+void GpuArbiter::resolve_verify(int seq, int64_t rows, int32_t carry, bool drop) {
+    std::unique_lock<std::mutex> lock(mu_);
+    check_ok_locked(seq);
+    STRIX_CHECK(resolving_.count(seq), "GpuArbiter: seq ", seq, " resolves a verify it has no pending run of");
+    if (resolving_.size() <= 1 && !busy_) {
+        busy_ = true;
+        lock.unlock();
+        std::exception_ptr err;
+        try {
+            if (drop) be_.drop_verify(seq);
+            else be_.keep_verify(seq, rows, carry);
+        } catch (...) {
+            err = std::current_exception();
+        }
+        lock.lock();
+        busy_ = false;
+        if (err && be_.failed()) fail_locked();
+        else if (!err) resolving_.erase(seq);
+        lock.unlock();
+        cv_.notify_all();
+        if (err) std::rethrow_exception(err);
+        return;
+    }
+
+    pending_resolves_[seq] = PendingResolve{{seq, rows, carry, drop}, now_s(), false, nullptr};
+    cv_.notify_all();
+    for (;;) {
+        if (pending_resolves_[seq].done) break;
+        const double now = now_s();
+        double first = now;
+        int waiting = 0;
+        for (const auto &[s, r] : pending_resolves_) {
+            if (!r.done) {
+                if (!waiting++ || r.since < first) first = r.since;
+            }
+        }
+        const bool ready = !busy_ && waiting > 0 &&
+                           ((size_t)waiting >= resolving_.size() || (now - first) >= kResolveWaitMaxSeconds);
+        if (ready) {
+            std::vector<int> members;
+            std::vector<LmBackend::VerifyResolve> batch;
+            for (const auto &[s, r] : pending_resolves_) {
+                if (!r.done) {
+                    members.push_back(s);
+                    batch.push_back(r.req);
+                }
+            }
+            busy_ = true;
+            lock.unlock();
+            std::exception_ptr err;
+            try {
+                if (batch.size() == 1) {
+                    if (batch[0].drop) be_.drop_verify(batch[0].seq);
+                    else be_.keep_verify(batch[0].seq, batch[0].rows, batch[0].carry);
+                } else {
+                    be_.keep_verify_batch(batch);
+                }
+            } catch (...) {
+                err = std::current_exception();
+            }
+            lock.lock();
+            busy_ = false;
+            if (err && be_.failed()) {
+                for (int m : members) {
+                    pending_resolves_[m].done = true;
+                    pending_resolves_[m].error = err;
+                }
+                fail_locked();
+            } else {
+                for (int m : members) {
+                    pending_resolves_[m].done = true;
+                    pending_resolves_[m].error = err;
+                    if (!err) resolving_.erase(m);
+                }
+            }
+            cv_.notify_all();
+            break;
+        }
+        cv_.wait_until(lock, std::chrono::steady_clock::now() + std::chrono::microseconds(150));
+    }
+    const std::exception_ptr err = pending_resolves_[seq].error;
+    pending_resolves_.erase(seq);
     if (err) std::rethrow_exception(err);
 }
 
@@ -750,12 +839,12 @@ void SeqBackend::prefetch_ple(const std::vector<int32_t> &ids, int64_t first) {
 void SeqBackend::keep_verify() {
     STRIX_CHECK(verify_rows_ >= 1, "SeqBackend::keep_verify: slot ", seq_, " has no verify to keep");
     const int64_t rows = verify_rows_;
-    arb_.run(seq_, GpuArbiter::Kind::Resolve, [&] { arb_.backend().keep_verify(seq_, rows, -1); });
+    arb_.resolve_verify(seq_, rows, -1, false);
     verify_rows_ = 0;
 }
 
 void SeqBackend::drop_verify() {
-    arb_.run(seq_, GpuArbiter::Kind::Resolve, [&] { arb_.backend().drop_verify(seq_); });
+    arb_.resolve_verify(seq_, 0, -1, true);
     verify_rows_ = 0;
 }
 
@@ -763,7 +852,7 @@ void SeqBackend::keep_verify_prefix(const std::vector<int32_t> &ids, int64_t row
     STRIX_CHECK(verify_rows_ >= 1 && (int64_t)ids.size() == verify_rows_ && rows >= 1 && rows < verify_rows_,
                 "SeqBackend::keep_verify_prefix: keep ", rows, " of ", ids.size(), " ids, the pending verify has ",
                 verify_rows_, " rows");
-    arb_.run(seq_, GpuArbiter::Kind::Resolve, [&] { arb_.backend().keep_verify(seq_, rows, -1); });
+    arb_.resolve_verify(seq_, rows, -1, false);
     verify_rows_ = 0;
 }
 

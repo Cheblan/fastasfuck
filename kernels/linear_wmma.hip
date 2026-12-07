@@ -135,6 +135,72 @@ __global__ void __launch_bounds__(kWmmaThreads)
             }
 }
 
+template <typename TX, typename TY, int BITS, int G, int BMT, bool P16 = false>
+__global__ void __launch_bounds__(64)
+    linear_wmma_f16_small_m_kernel(const TX *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, TY *y,
+                                   int64_t M, int64_t N, int64_t K) {
+    static_assert(BITS == 4 || BITS == 5 || BITS == 6 || BITS == 8, "F16 path: Q4 / Q5 / Q6 / Q8 weights");
+    static_assert(BMT == 16 || BMT == 32, "small_m: BMT 16 or 32");
+    constexpr int kSmallBN = 32, kSmallThreads = 64, TM = BMT / 16, kOutLd = kSmallBN + 8;
+    constexpr int kTileElems = (BMT + kSmallBN) * kWmmaLd > BMT * kOutLd ? (BMT + kSmallBN) * kWmmaLd : BMT * kOutLd;
+    using WT = WmmaWCodes<BITS, G, kSmallBN, P16, kSmallThreads>;
+    __shared__ __attribute__((aligned(16))) uint16_t tiles_lds[kTileElems];
+    uint16_t *xs = tiles_lds, *ws = tiles_lds + BMT * kWmmaLd;
+    __shared__ uint16_t sw[kSmallBN * WT::kWin], mw[kSmallBN * WT::kWin];
+    const int64_t n0 = (int64_t)blockIdx.x * kSmallBN;
+    const int rows_x = (int)(M < BMT ? M : BMT), rows_w = (int)(N - n0 < kSmallBN ? N - n0 : kSmallBN);
+    const int wave = (int)threadIdx.x / 32;
+    wmma_f32x8 acc[TM][1] = {};
+    WmmaXTile<TX, BMT, G, false, kSmallThreads> xt;
+    WT wt;
+    xt.fetch_dense(x, 0, K, rows_x, 0);
+    wt.fetch(q, scale, minv, n0, rows_w, K, 0);
+    for (int64_t k0 = 0; k0 < K; k0 += kWmmaKC) {
+        if (wt.win) {
+            wt.stage_window(sw, mw);
+            lds_barrier();
+        }
+        xt.stage_f16(xs);
+        wt.stage_f16(ws, sw, mw, k0);
+        lds_barrier();
+        if (k0 + kWmmaKC < K) {
+            xt.fetch_dense(x, 0, K, rows_x, k0 + kWmmaKC);
+            wt.fetch(q, scale, minv, n0, rows_w, K, k0 + kWmmaKC);
+        }
+        wmma_step_f16<TM, 1>(xs, ws, 0, wave * 16, acc);
+        lds_barrier();
+    }
+    if constexpr (std::is_same_v<TY, uint16_t>) {
+        if (N % 8 == 0 && reinterpret_cast<uintptr_t>(y) % 16 == 0) {
+#pragma unroll
+            for (int i = 0; i < TM; ++i)
+#pragma unroll
+                for (int v = 0; v < 8; ++v) {
+                    const int r = i * 16 + wmma_c_row(v);
+                    const int c = wave * 16 + (int)threadIdx.x % 16;
+                    tiles_lds[r * kOutLd + c] = wmma_f32_to_bf16(acc[i][0][v]);
+                }
+            lds_barrier();
+            constexpr int kChunks = kSmallBN / 8;
+            uint16_t *yb = reinterpret_cast<uint16_t *>(y);
+            for (int e = (int)threadIdx.x; e < rows_x * kChunks; e += kSmallThreads) {
+                const int r = e / kChunks, c = (e % kChunks) * 8;
+                if (c >= rows_w) continue;
+                *reinterpret_cast<uint4 *>(yb + (int64_t)r * N + n0 + c) =
+                    *reinterpret_cast<const uint4 *>(tiles_lds + r * kOutLd + c);
+            }
+            return;
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < TM; ++i)
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const int64_t m = i * 16 + wmma_c_row(v), n = n0 + wave * 16 + (int)threadIdx.x % 16;
+            if (m < M && n < N) store(y, m * N + n, acc[i][0][v]);
+        }
+}
+
 template <typename TX, typename TY>
 __global__ void __launch_bounds__(kWmmaThreads)
     linear_bf16w_wmma_kernel(const TX *x, const uint16_t *w, TY *y, int64_t M, int64_t N, int64_t K) {
@@ -186,6 +252,28 @@ struct View {
 // staged once for twice the rows), but -12% on out_proj / o_proj at 512 (N = 2560: 80 blocks for 20 WGPs).
 template <typename TX, typename TY, int BITS>
 void launch(const TX *x, const View &w, TY *y, int64_t M, hipStream_t stream) {
+    if constexpr (BITS == 4 || BITS == 5 || BITS == 6 || BITS == 8) {
+        if (M <= 32) {
+            constexpr int kSmallBN = 32;
+            const dim3 grid((unsigned)((w.N + kSmallBN - 1) / kSmallBN), 1), block(64);
+            auto go_small = [&](auto bmt_c, auto p16_c) {
+                constexpr int BMT = decltype(bmt_c)::value;
+                constexpr bool P16 = decltype(p16_c)::value;
+                switch (w.G) {
+                    case 32: linear_wmma_f16_small_m_kernel<TX, TY, BITS, 32, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                    case 64: linear_wmma_f16_small_m_kernel<TX, TY, BITS, 64, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                    default: linear_wmma_f16_small_m_kernel<TX, TY, BITS, 128, BMT, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                }
+            };
+            auto go_bmt_s = [&](auto bmt_c) {
+                if (w.layout == WeightLayout::Panel16) go_small(bmt_c, std::true_type{});
+                else go_small(bmt_c, std::false_type{});
+            };
+            if (M <= 16) go_bmt_s(std::integral_constant<int, 16>{});
+            else go_bmt_s(std::integral_constant<int, 32>{});
+            return;
+        }
+    }
     const int64_t col_blocks = (w.N + BN - 1) / BN;
     auto go = [&](auto bmt, auto p16) {
         constexpr int BMT = decltype(bmt)::value;

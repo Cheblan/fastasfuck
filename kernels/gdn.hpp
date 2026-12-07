@@ -113,9 +113,29 @@ void delta_rule(const void *qkv, const float *beta, const float *g, const DeltaR
 
 // Fused decode/verify GDN (BF16, D = 128, GateAct::Sigmoid, T <= 8, conv_state_in != conv_state_out or reset_state):
 // combines gdn_front + delta_rule (PerToken) + rmsnorm_gated into one kernel launch.
+// When gnorm_out == nullptr, skips computing o and rmsnorm_gated (state-only replay for keep_verify_prefix_seq).
 void gdn_decode_fused(const void *in_proj, const GdnFrontShape &s, int64_t z_col, const float *conv_w,
                       const void *conv_state_in, void *conv_state_out, bool reset_conv, const float *A_log,
                       const float *dt_bias, const float *rec_state_in, float *rec_state_out, bool reset_rec,
                       const float *gdn_norm, float eps, void *gnorm_out, Act act, hipStream_t stream);
+
+constexpr int kMaxFusedGdnBatch = 8;
+
+struct FusedGdnRun {
+    const void *in_proj = nullptr;
+    const void *conv_state_in = nullptr;
+    void *conv_state_out = nullptr;
+    const float *rec_state_in = nullptr;
+    float *rec_state_out = nullptr;
+    void *gnorm_out = nullptr;  // nullptr: state-only replay
+    int64_t T = 0;
+    bool reset_conv = false;
+    bool reset_rec = false;
+};
+
+// Batched fused decode/verify GDN across up to kMaxFusedGdnBatch sequences in one launch (s.T unused; per-run T in 1..8).
+void gdn_decode_fused_batch(const FusedGdnRun *runs, int n_runs, const GdnFrontShape &s, int64_t z_col,
+                            const float *conv_w, const float *A_log, const float *dt_bias, const float *gdn_norm,
+                            float eps, Act act, hipStream_t stream);
 
 }  // namespace strix::kernels

@@ -351,6 +351,18 @@ public:
         drop_verify();
         verify_ids_.clear();
     }
+    struct VerifyResolve {
+        int seq = 0;
+        int64_t rows = 0;
+        int32_t carry = -1;
+        bool drop = false;
+    };
+    virtual void keep_verify_batch(const std::vector<VerifyResolve> &runs) {
+        for (const auto &r : runs) {
+            if (r.drop) drop_verify(r.seq);
+            else keep_verify(r.seq, r.rows, r.carry);
+        }
+    }
     // A conversation's own state: reset it alone (the others untouched), its own snapshot slots, its prompt-cache
     // export / import. failed(): an earlier call failed midway - every seq's state may be half-written, so only a
     // reset() of the whole backend continues.

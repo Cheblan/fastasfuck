@@ -238,12 +238,12 @@ __device__ inline void wmma_stage_codes_f16(const uint4 &q, wmma_f16x2 sc, wmma_
 // the row's end and rows past rows_valid zero): coalesced - consecutive lanes read consecutive groups - where one
 // scattered 2-byte load per row per step cost the experts ~2x.
 // BITS 4: a 16-byte load is 32 codes; 8: 16 codes (6 / 5: the specializations below).
-template <int BITS, int G, int BN, bool P16 = false>
+template <int BITS, int G, int BN, bool P16 = false, int NT = kWmmaThreads>
 struct WmmaWCodes {
     static constexpr int kCodesPerLoad = BITS == 4 ? 32 : 16, kLoadsPerRow = kWmmaKC / kCodesPerLoad;
-    static constexpr int kLoads = BN * kLoadsPerRow / kWmmaThreads;
-    static constexpr int kWin = 8, kWinLoads = BN * kWin / kWmmaThreads;
-    static_assert(BN * kLoadsPerRow % kWmmaThreads == 0 && BN * kWin % kWmmaThreads == 0, "whole loads per thread");
+    static constexpr int kLoads = BN * kLoadsPerRow / NT;
+    static constexpr int kWin = 8, kWinLoads = BN * kWin / NT;
+    static_assert(BN * kLoadsPerRow % NT == 0 && BN * kWin % NT == 0, "whole loads per thread");
     uint4 q[kLoads];
     uint16_t s[kWinLoads], m[kWinLoads];
     bool win = false;
@@ -258,7 +258,7 @@ struct WmmaWCodes {
         const int64_t KT = K / kCodesPerLoad;
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int64_t k = k_base + k0 + (l % kLoadsPerRow) * kCodesPerLoad;
             if constexpr (P16) {
                 const int64_t row = row_base + r, p = row / 16, rr = row & 15, c = k / kCodesPerLoad;
@@ -274,7 +274,7 @@ struct WmmaWCodes {
             const int64_t groups = K / G, g0 = (k_base + k0) / G;
 #pragma unroll
             for (int i = 0; i < kWinLoads; ++i) {
-                const int e = (int)threadIdx.x + i * kWmmaThreads, r = e / kWin;
+                const int e = (int)threadIdx.x + i * NT, r = e / kWin;
                 const int64_t g = g0 + e % kWin, row = row_base + r;
                 const bool ok = r < rows_valid && g < groups;
                 if constexpr (P16) {
@@ -295,7 +295,7 @@ struct WmmaWCodes {
         const int64_t KT = K / kCodesPerLoad;
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int64_t k = k0 + (l % kLoadsPerRow) * kCodesPerLoad, row = row_of(r);
             if constexpr (P16) {
                 const int64_t p = row / 16, rr = row & 15, c = k / kCodesPerLoad;
@@ -311,7 +311,7 @@ struct WmmaWCodes {
             const int64_t groups = K / G, g0 = k0 / G;
 #pragma unroll
             for (int i = 0; i < kWinLoads; ++i) {
-                const int e = (int)threadIdx.x + i * kWmmaThreads, r = e / kWin;
+                const int e = (int)threadIdx.x + i * NT, r = e / kWin;
                 const int64_t g = g0 + e % kWin, row = row_of(r);
                 const bool ok = row >= 0 && g < groups;
                 if constexpr (P16) {
@@ -326,7 +326,7 @@ struct WmmaWCodes {
     __device__ void stage(uint16_t *lds, uint16_t *sw, uint16_t *mw) const {
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int kin = (l % kLoadsPerRow) * kCodesPerLoad;
             wmma_stage_codes<BITS>(q[i], lds + r * kWmmaLd + kin);
         }
@@ -337,7 +337,7 @@ struct WmmaWCodes {
         if (win)
 #pragma unroll
             for (int i = 0; i < kWinLoads; ++i) {
-                const int e = (int)threadIdx.x + i * kWmmaThreads;
+                const int e = (int)threadIdx.x + i * NT;
                 sw[e] = s[i], mw[e] = m[i];  // [r][e % kWin] with r = e / kWin
             }
     }
@@ -347,7 +347,7 @@ struct WmmaWCodes {
         static_assert(BITS == 4 || BITS == 8, "F16 staging: Q4 / Q8 codes");
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int kin = (l % kLoadsPerRow) * kCodesPerLoad;
             // a 16-byte load's codes lie in one group (32 codes at Q4, 16 at Q8; G >= 32)
             const int slot = (int)(((k0 + kin) / G) % kWin);
@@ -359,13 +359,13 @@ struct WmmaWCodes {
 
 // Q6 / Q5 (formats/q6.hpp, q5.hpp: per row a low plane [K/2] - Q4's nibbles - then a high plane [K * HB / 8], HB = 2
 // or 1 bits a code): the same interface, one unit of 32 codes = 16 bytes of low nibbles + 4 * HB bytes of high bits.
-template <int HB, int G, int BN, bool P16 = false>
+template <int HB, int G, int BN, bool P16 = false, int NT = kWmmaThreads>
 struct WmmaWCodesSplit {
     static constexpr int kCodesPerLoad = 32, kLoadsPerRow = kWmmaKC / kCodesPerLoad;
-    static constexpr int kLoads = BN * kLoadsPerRow / kWmmaThreads;
-    static constexpr int kWin = 8, kWinLoads = BN * kWin / kWmmaThreads;
+    static constexpr int kLoads = BN * kLoadsPerRow / NT;
+    static constexpr int kWin = 8, kWinLoads = BN * kWin / NT;
     static constexpr int64_t kP16TileBytes = (HB == 1) ? 320 : 384;
-    static_assert(BN * kLoadsPerRow % kWmmaThreads == 0 && BN * kWin % kWmmaThreads == 0, "whole loads per thread");
+    static_assert(BN * kLoadsPerRow % NT == 0 && BN * kWin % NT == 0, "whole loads per thread");
     uint4 lo[kLoads];
     uint32_t hi[kLoads][HB];
     uint16_t s[kWinLoads], m[kWinLoads];
@@ -378,7 +378,7 @@ struct WmmaWCodesSplit {
         const int64_t KT = K / kCodesPerLoad;
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int64_t k = k_base + k0 + (l % kLoadsPerRow) * kCodesPerLoad;
             if constexpr (P16) {
                 const int64_t row = row_base + r, p = row / 16, rr = row & 15, c = k / kCodesPerLoad;
@@ -406,7 +406,7 @@ struct WmmaWCodesSplit {
             const int64_t groups = K / G, g0 = (k_base + k0) / G;
 #pragma unroll
             for (int i = 0; i < kWinLoads; ++i) {
-                const int e = (int)threadIdx.x + i * kWmmaThreads, r = e / kWin;
+                const int e = (int)threadIdx.x + i * NT, r = e / kWin;
                 const int64_t g = g0 + e % kWin, row = row_base + r;
                 const bool ok = r < rows_valid && g < groups;
                 if constexpr (P16) {
@@ -425,7 +425,7 @@ struct WmmaWCodesSplit {
         const int64_t row_bytes = K / 2 + K * HB / 8, KT = K / kCodesPerLoad;
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int64_t k = k0 + (l % kLoadsPerRow) * kCodesPerLoad, row = row_of(r);
             if constexpr (P16) {
                 const int64_t p = row / 16, rr = row & 15, c = k / kCodesPerLoad;
@@ -453,7 +453,7 @@ struct WmmaWCodesSplit {
             const int64_t groups = K / G, g0 = k0 / G;
 #pragma unroll
             for (int i = 0; i < kWinLoads; ++i) {
-                const int e = (int)threadIdx.x + i * kWmmaThreads, r = e / kWin;
+                const int e = (int)threadIdx.x + i * NT, r = e / kWin;
                 const int64_t g = g0 + e % kWin, row = row_of(r);
                 const bool ok = row >= 0 && g < groups;
                 if constexpr (P16) {
@@ -468,7 +468,7 @@ struct WmmaWCodesSplit {
     __device__ void stage(uint16_t *lds, uint16_t *sw, uint16_t *mw) const {
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int kin = (l % kLoadsPerRow) * kCodesPerLoad;
             const uint32_t lw[4] = {lo[i].x, lo[i].y, lo[i].z, lo[i].w};
             auto high = [&](int c) -> uint32_t {
@@ -492,7 +492,7 @@ struct WmmaWCodesSplit {
         if (win)
 #pragma unroll
             for (int i = 0; i < kWinLoads; ++i) {
-                const int e = (int)threadIdx.x + i * kWmmaThreads;
+                const int e = (int)threadIdx.x + i * NT;
                 sw[e] = s[i], mw[e] = m[i];  // [r][e % kWin] with r = e / kWin
             }
     }
@@ -500,7 +500,7 @@ struct WmmaWCodesSplit {
         static_assert(HB == 1 || HB == 2, "F16 staging: Q5 / Q6 weights");
 #pragma unroll
         for (int i = 0; i < kLoads; ++i) {
-            const int l = (int)threadIdx.x + i * kWmmaThreads, r = l / kLoadsPerRow;
+            const int l = (int)threadIdx.x + i * NT, r = l / kLoadsPerRow;
             const int kin = (l % kLoadsPerRow) * kCodesPerLoad;
             const int slot = (int)(((k0 + kin) / G) % kWin);
             const wmma_f16x2 sc = wmma_bf16_bits_to_f16x2(sw[r * kWin + slot]);
@@ -513,10 +513,10 @@ struct WmmaWCodesSplit {
     }
 };
 
-template <int G, int BN, bool P16>
-struct WmmaWCodes<6, G, BN, P16> : WmmaWCodesSplit<2, G, BN, P16> {};
-template <int G, int BN, bool P16>
-struct WmmaWCodes<5, G, BN, P16> : WmmaWCodesSplit<1, G, BN, P16> {};
+template <int G, int BN, bool P16, int NT>
+struct WmmaWCodes<6, G, BN, P16, NT> : WmmaWCodesSplit<2, G, BN, P16, NT> {};
+template <int G, int BN, bool P16, int NT>
+struct WmmaWCodes<5, G, BN, P16, NT> : WmmaWCodesSplit<1, G, BN, P16, NT> {};
 
 // BF16 weight tile (a BF16 weight matrix [N, K], e.g. the router), fetch / stage as WmmaWCodes: BN rows (row_base +
 // i, i < rows_valid; the rest zero) x kWmmaKC from k0 into LDS [BN][kWmmaLd] unchanged.
@@ -547,19 +547,19 @@ struct WmmaWBf16 {
 // of its start; rows past rows_valid zero) into LDS [BM][kWmmaLd] as BF16 bits, plus each row's sum of its staged
 // (BF16-rounded) values per sub-step into rs [BM][kWmmaKC / wmma_sub(G)] (FP32, a fixed shuffle tree -
 // deterministic; SUMS false: rs untouched, may be null). T: float (rounded to BF16 at fetch) or uint16_t (BF16 bits).
-template <typename T, int BM, int G, bool SUMS = true>
+template <typename T, int BM, int G, bool SUMS = true, int NT = kWmmaThreads>
 struct WmmaXTile {
     static constexpr int kSegs = kWmmaKC / 8, kSub = wmma_sub<G>(), kNsub = kWmmaKC / kSub, kLanes = kSub / 8;
-    static constexpr int kPasses = (BM * kSegs + kWmmaThreads - 1) / kWmmaThreads;
+    static constexpr int kPasses = (BM * kSegs + NT - 1) / NT;
     static_assert((BM * kSegs) % 32 == 0, "whole waves per pass: the row sums shuffle across a segment's lanes");
     uint32_t b[kPasses][4];  // 8 BF16 values per pass, pairs little-endian
 
     __device__ void fetch(const T *x, const int64_t *xoff, int rows_valid, int64_t k0) {
 #pragma unroll
         for (int p = 0; p < kPasses; ++p) {
-            const int seg = (int)threadIdx.x + p * kWmmaThreads, r = seg / kSegs;
+            const int seg = (int)threadIdx.x + p * NT, r = seg / kSegs;
             b[p][0] = b[p][1] = b[p][2] = b[p][3] = 0;
-            if (p > 0 && rows_valid <= p * (kWmmaThreads / kSegs)) continue;
+            if (p > 0 && rows_valid <= p * (NT / kSegs)) continue;
             if (seg >= BM * kSegs || r >= rows_valid) continue;
             const T *src = x + xoff[r] + k0 + (seg % kSegs) * 8;
             if constexpr (sizeof(T) == 2) {
@@ -577,9 +577,9 @@ struct WmmaXTile {
     __device__ void fetch_dense(const T *x, int64_t m0, int64_t K, int rows_valid, int64_t k0) {
 #pragma unroll
         for (int p = 0; p < kPasses; ++p) {
-            const int seg = (int)threadIdx.x + p * kWmmaThreads, r = seg / kSegs;
+            const int seg = (int)threadIdx.x + p * NT, r = seg / kSegs;
             b[p][0] = b[p][1] = b[p][2] = b[p][3] = 0;
-            if (p > 0 && rows_valid <= p * (kWmmaThreads / kSegs)) continue;
+            if (p > 0 && rows_valid <= p * (NT / kSegs)) continue;
             if (seg >= BM * kSegs || r >= rows_valid) continue;
             const T *src = x + (m0 + r) * K + k0 + (seg % kSegs) * 8;
             if constexpr (sizeof(T) == 2) {
@@ -599,7 +599,7 @@ struct WmmaXTile {
     __device__ void stage_f16(uint16_t *lds) const {
 #pragma unroll
         for (int p = 0; p < kPasses; ++p) {
-            const int seg = (int)threadIdx.x + p * kWmmaThreads;
+            const int seg = (int)threadIdx.x + p * NT;
             if (seg >= BM * kSegs) break;  // wave-uniform
             uint32_t h[4];
 #pragma unroll
@@ -612,7 +612,7 @@ struct WmmaXTile {
     __device__ void stage(uint16_t *lds, float *rs) const {
 #pragma unroll
         for (int p = 0; p < kPasses; ++p) {
-            const int seg = (int)threadIdx.x + p * kWmmaThreads, r = seg / kSegs;
+            const int seg = (int)threadIdx.x + p * NT, r = seg / kSegs;
             if (seg >= BM * kSegs) break;  // wave-uniform (whole waves per pass)
             *reinterpret_cast<uint4 *>(lds + r * kWmmaLd + (seg % kSegs) * 8) = make_uint4(b[p][0], b[p][1], b[p][2], b[p][3]);
             if constexpr (!SUMS) continue;
@@ -628,17 +628,17 @@ struct WmmaXTile {
 
 // F16 activation tile from FP32 values (e.g. the HC mix's h): fetch / stage as WmmaXTile, each value rounded once to
 // F16 (round to nearest even) at fetch - not through BF16 - into LDS [BM][kWmmaLd] as F16 bits.
-template <int BM>
+template <int BM, int NT = kWmmaThreads>
 struct WmmaXTileF32ToF16 {
-    static constexpr int kSegs = kWmmaKC / 8, kPasses = (BM * kSegs + kWmmaThreads - 1) / kWmmaThreads;
+    static constexpr int kSegs = kWmmaKC / 8, kPasses = (BM * kSegs + NT - 1) / NT;
     uint32_t b[kPasses][4];  // 8 F16 values per pass, pairs little-endian
 
     __device__ void fetch(const float *x, const int64_t *xoff, int rows_valid, int64_t k0) {
 #pragma unroll
         for (int p = 0; p < kPasses; ++p) {
-            const int seg = (int)threadIdx.x + p * kWmmaThreads, r = seg / kSegs;
+            const int seg = (int)threadIdx.x + p * NT, r = seg / kSegs;
             b[p][0] = b[p][1] = b[p][2] = b[p][3] = 0;
-            if (p > 0 && rows_valid <= p * (kWmmaThreads / kSegs)) continue;
+            if (p > 0 && rows_valid <= p * (NT / kSegs)) continue;
             if (seg >= BM * kSegs || r >= rows_valid) continue;
             const float *src = x + xoff[r] + k0 + (seg % kSegs) * 8;
             const float4 f0 = reinterpret_cast<const float4 *>(src)[0], f1 = reinterpret_cast<const float4 *>(src)[1];
@@ -651,7 +651,7 @@ struct WmmaXTileF32ToF16 {
     __device__ void stage_f16(uint16_t *lds) const {
 #pragma unroll
         for (int p = 0; p < kPasses; ++p) {
-            const int seg = (int)threadIdx.x + p * kWmmaThreads;
+            const int seg = (int)threadIdx.x + p * NT;
             if (seg >= BM * kSegs) break;  // wave-uniform
             *reinterpret_cast<uint4 *>(lds + (seg / kSegs) * kWmmaLd + (seg % kSegs) * 8) =
                 make_uint4(b[p][0], b[p][1], b[p][2], b[p][3]);
