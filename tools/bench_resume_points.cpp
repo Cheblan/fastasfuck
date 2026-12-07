@@ -12,6 +12,8 @@
 // Workloads: "one" conversation grown to 200k tokens; "four" conversations at once, with short throwaway subagent
 // conversations taking one request in five.
 // Edits are drawn near the tip (the last 5k tokens), uniformly over the history, or deep (its first half).
+// Mode "edit" also draws them in bands behind the tip (5-10k up to 50-80k, where an agent that prunes old tool output
+// edits), only in conversations whose whole band lies past the system prompt.
 // "probe": every request asks what an edit would cost and nothing changes. "edit": one request in eight does edit - it
 // drops an old tool output (the history from e on is new), resumes at the point (with_point) and goes on, the old
 // branch left behind. "rewrite": each user turn strips a reminder from the previous user message (what engine.cpp's
@@ -40,7 +42,9 @@ using namespace strix;
 constexpr int64_t kSystem = 12000, kSubSystem = 6000, kCap = 200000, kWarm = 20000, kHeader = 4, kNearTip = 5000;
 constexpr int64_t kReminder = 100;  // "rewrite": what the next user turn strips from the previous user message
 constexpr int kFourRequests = 320;  // "four": the main conversations' requests in a run
-const char *const kEdits[3] = {"tip", "uniform", "deep"};
+constexpr int kDepths = 3, kRows = 8;  // the three depths every mode draws, then mode "edit"'s bands
+const char *const kEdits[kRows] = {"tip", "uniform", "deep", "5-10k", "10-20k", "20-30k", "30-50k", "50-80k"};
+constexpr int64_t kBandEnds[] = {5000, 10000, 20000, 30000, 50000, 80000};  // band i: [end i, end i + 1) from the tip
 enum Mode { kProbe, kEdit, kRewrite };
 const char *const kModes[3] = {"probe", "edit", "rewrite"};
 
@@ -108,7 +112,7 @@ struct Cell {
     int max_points;
 };
 
-void run(const Cell &cell, uint64_t seed, std::array<std::vector<int64_t>, 3> &samples) {
+void run(const Cell &cell, uint64_t seed, std::array<std::vector<int64_t>, kRows> &samples) {
     PromptCache::Options o;
     o.disk = false;
     o.max_points = cell.max_points;
@@ -132,17 +136,19 @@ void run(const Cell &cell, uint64_t seed, std::array<std::vector<int64_t>, 3> &s
         if ((int64_t)c.tokens.size() >= kCap) c = conversation(kSystem, 0);  // that one is over: a new one
         const int64_t len = (int64_t)c.tokens.size();
         const bool warm = len > c.system + kWarm;
+        const bool fits = cell.edit < kDepths || len - kBandEnds[cell.edit - kDepths + 1] >= c.system;
         const auto edit_point = [&](int d) {
+            if (d >= kDepths) return edits.in(len - kBandEnds[d - kDepths + 1], len - kBandEnds[d - kDepths]);
             if (d == 0) return edits.in(std::max(c.system, len - kNearTip), len);
             return edits.in(c.system, d == 1 ? len : c.system + (len - c.system) / 2);
         };
         if (cell.mode != kEdit && warm)
-            for (int d = 0; d < 3; ++d) {
+            for (int d = 0; d < kDepths; ++d) {
                 const int64_t e = edit_point(d);
                 samples[(size_t)d].push_back(e - std::max(cache.best_point(c.tokens, e), c.system));
             }
         const bool user = c.requests % cell.user_every == 0;
-        const int64_t at = cell.mode == kEdit && warm && edits.in(0, 8) == 0 ? edit_point(cell.edit) : -1;
+        const int64_t at = cell.mode == kEdit && warm && fits && edits.in(0, 8) == 0 ? edit_point(cell.edit) : -1;
         if (at >= 0) rewrite(c, at, trace.size(500, 8000), id);
         if (cell.mode == kRewrite && user && c.user_end > 0) rewrite(c, c.user_end - kReminder, kReminder, id);
         const int64_t redo = request(cache, c, user, trace, id, at);
@@ -162,15 +168,15 @@ MeanStd mean_std(const std::vector<double> &v) {
     return {m, v.size() > 1 ? std::sqrt(s / (double)(v.size() - 1)) : 0};
 }
 
-// The cell's TSV lines (one an edit depth), in thousands of tokens.
+// The cell's TSV lines (one an edit depth or band), in thousands of tokens.
 std::string measure(const Cell &cell, int seeds) {
-    std::array<std::vector<double>, 3> means, p95s;
-    std::array<size_t, 3> count{};
+    std::array<std::vector<double>, kRows> means, p95s;
+    std::array<size_t, kRows> count{};
     for (int seed = 1; seed <= seeds; ++seed) {
-        std::array<std::vector<int64_t>, 3> samples;
+        std::array<std::vector<int64_t>, kRows> samples;
         const int runs = cell.four ? 2 : 8;
         for (int r = 0; r < runs; ++r) run(cell, (uint64_t)(seed * 100 + r), samples);
-        for (size_t d = 0; d < 3; ++d) {
+        for (size_t d = 0; d < kRows; ++d) {
             std::vector<int64_t> &v = samples[d];
             if (v.empty()) continue;
             std::sort(v.begin(), v.end());
@@ -182,7 +188,7 @@ std::string measure(const Cell &cell, int seeds) {
         }
     }
     std::string out;
-    for (size_t d = 0; d < 3; ++d) {
+    for (size_t d = 0; d < kRows; ++d) {
         if (means[d].empty()) continue;
         const MeanStd m = mean_std(means[d]), p = mean_std(p95s[d]);
         char line[200];
@@ -210,9 +216,14 @@ int main(int argc, char **argv) {
         for (const int user_every : {1, 8})
             for (const int max_points : {16, 32}) {
                 cells.push_back({four, kProbe, user_every, 0, max_points});
-                for (int edit = 0; edit < 3; ++edit) cells.push_back({four, kEdit, user_every, edit, max_points});
+                for (int edit = 0; edit < kDepths; ++edit) cells.push_back({four, kEdit, user_every, edit, max_points});
                 cells.push_back({four, kRewrite, user_every, 0, max_points});
             }
+    for (const bool four : {false, true})  // the bands last: the rows above stay where they were
+        for (const int user_every : {1, 8})
+            for (const int max_points : {16, 32})
+                for (int band = kDepths; band < kRows; ++band)
+                    cells.push_back({four, kEdit, user_every, band, max_points});
     // The cells are independent and nothing is timed: they run in parallel and print in order.
     std::vector<std::string> out(cells.size());
     std::atomic<size_t> next{0};
