@@ -5,3 +5,5 @@ build/
 *.a
 worktree-*/
 worktree-*/
+webui/frontend/node_modules/
+webui/frontend/dist/

@@ -1,0 +1,179 @@
+usage: fastasfuck_server [--config PATH]... [--print-config] [--help] [--name VALUE]...
+  --config PATH     settings file: key = value lines (keys: the names below), # comments
+                    (repeatable: loaded left-to-right, later files override earlier ones)
+  --print-config    print the effective settings in the file's syntax and exit
+  precedence: default < config file(s) < flag
+  --weights PATH  (default /models/converted/Qwen3.8-Flash-Next.U-gdn_in-g128/weights.faf)
+      converted weights (.faf); the shipping layout U - gdn_in - g128 by default
+  --ngram PATH  (default /models/converted/Qwen3.8-Flash-Next.ngram-q8/ngram.table)
+      the n-gram table (int8 rows)
+  --vision on|off  (default on)
+      image input: load vision.faf or vision.strixw from the weights' directory, allow image parts (data: URLs only); off keeps image parts the 400, loads no tower, and serves no image kernels
+  --vision-preprocess-limit N [1, 16]  (default 2)
+      how many images may decode / resize / pack at once (on the request threads; each one's worst case is a few hundred MB of transient host RAM): an image request past the limit is refused with a retryable 503, never queued into a memory spike
+  --tokenizer PATH  (default /models/Qwen3.8-Flash-Next/tokenizer.json)
+      tokenizer.json
+  --generation-config PATH  (default /models/Qwen3.8-Flash-Next/generation_config.json)
+      generation_config.json: the sampling defaults (temperature, top_k, top_p)
+  --host TEXT  (default 0.0.0.0)
+      address to listen on
+  --port N [1, 65535]  (default 5300)
+      port to listen on
+  --request-read-timeout-s N [1, 3600]  (default 30)
+      seconds a connection may go silent while its request body is still arriving before the read is abandoned and a retryable 408 goes out; per-read inactivity, not total upload time (httplib's default was 5 s, too short for multi-MB histories over weak Wi-Fi - upstream #15)
+  --slot-capacity N [4096, 1048576]  (default 262144)
+      positions per slot/session (at most 262144 x rope-yarn-factor)
+  --capacity N [4096, 1048576]  (alias for --slot-capacity)
+      alias for slot-capacity (backward compatibility)
+  --total-capacity N [0, 16777216]  (default 1048576)
+      global physical capacity ceiling across all slots in tokens; 0 = unconstrained by a global ceiling
+  --total-slots N [1, 8]  (default 4)
+      conversations served at once, each its own state at the full capacity (one slot's state is ~8 GiB at 512k with 8-bit K/V); requests past them wait in arrival order. Startup refuses a count the memory doesn't hold, naming the one that fits
+  --kv-generations N [0, 4096]  (default 0)
+      K/V generations per slot (0 = auto: the most, up to 1024, that fit the slots and capacity under the 32 TiB address-space ceiling - 1024 at 1-2 slots of 512k, fewer past that; startup logs the count): when a slot switches conversations, the finished one's K/V pages leave (parked into the prompt cache, or released) and the next conversation maps at addresses the process never used (one-use addresses: re-using a released address on this GPU reads wrong memory silently). Each switch spends one slot generation and one parked generation; a conversation that continues in its slot spends none. Near the last the session is rebuilt on the loaded model and the budget starts over (kv-renew-margin); past it, the switch is refused cleanly and /metrics' generation gauges are at capacity. Address space, not RAM: each generation takes one slot's K/V carve (~8.2 GiB at 512k q8) in every slot region and in the parked region, so (total-slots + 1) x generations x the carve must fit in 32 TiB; an explicit count that doesn't fails startup, naming the most that fit
+  --kv-renew-margin N [0, 1024]  (default 0)
+      obsolete / ignored in flat KV
+  --rope-yarn-factor X [1, 8]  (default 1)
+      YaRN context extension: positions as trained (262144) x this; 1 = off (RoPE as trained). A change makes the prompt cache's entries from the other setting unusable (dropped at startup)
+  --chunk N [1, 16384]  (default 4096)
+      prefill chunk in tokens; progress and cancellation are checked per chunk
+  --chunk-shared N [0, 16384]  (default 1024)
+      prefill chunk in tokens while another slot is decoding (several slots): a slot's chunk holds the GPU, so the other slots' decode steps run only between chunks; 0 = always the full chunk
+  --model-id TEXT  (default qwen3.8-flash-next)
+      the model name the API reports
+  --model-aliases TEXT|off  (default off)
+      comma-separated model aliases for /v1/models (off = none)
+  --api-key TEXT|off  (default off)
+      optional bearer API key for authorization (off = open without auth)
+  --prompt-cache TEXT  (default on)
+      prompt cache mode: on (RAM + disk), ram (RAM only, zero disk I/O), or off (disabled without purging disk files)
+  --prompt-cache-dir PATH  (default /models/prompt-cache)
+      the disk prompt cache's directory
+  --prompt-cache-gib N [0, 65536]  (default 128)
+      the disk prompt cache's cap in GiB; 0 = no prompt cache
+  --prompt-cache-ram-margin-gib N [0, 4096]  (default 4)
+      RAM tier: keep MemAvailable above this many GiB
+  --low-memory TEXT  (default adapt)
+      startup memory check (serve/memory_plan.hpp): fail = refuse to start when MemAvailable after loading is short of the prompt cache's margin + one full-capacity state, naming the settings that fit; adapt = start with the RAM caches turned down, each step logged
+  --prompt-cache-idle-s X [0, 10000000]  (default 300)
+      RAM tier: an entry idle this many seconds is written to disk; 0 = evict-only (write to disk only on RAM pressure or shutdown)
+  --prompt-cache-write-gib-per-hour X [0, 1000000]  (default 48)
+      RAM tier: disk write budget in GiB per hour; 0 = no limit
+  --prompt-cache-disk-free-gib N [0, 65536]  (default 32)
+      a cache write never leaves less than this many GiB free on the cache's filesystem
+  --prompt-cache-checkpoints N [1, 1000]  (default 2)
+      prompt cache checkpoints kept per conversation
+  --prompt-cache-points N [0, 1000]  (default 16)
+      resume points kept in RAM (~0.11 GB each): a client that edits an old message resumes at the last message boundary before the edit; 0 = none
+  --prompt-cache-delta-max-tokens N [0, 16777216]  (default 65536)
+      a turn is saved as a delta on the whole entry it extends while it adds at most this many tokens (and a quarter of the base); 0 = every entry whole
+  --gdn-precision TEXT  (default half-u)
+      prefill delta rule products: half-u (F16, the state-carrying products as F16 hi + lo pairs, Q / K staged exactly; ~3% faster prefill at 120k than exact, state error ~9e-6), exact (BF16 hi + lo, near FP32), half (one F16 product, operands power-of-two scaled; state error ~4e-4) or fast (one BF16 product, state error ~3e-3)
+  --attention-precision TEXT  (default fast)
+      prefill attention's P * V: exact (P as BF16 hi + lo) or fast (P as one BF16 term, as flash attention does)
+  --kv-cache TEXT  (default q8)
+      attention K/V cache: q8 (8 bits, layout c: ~56% of bf16's memory and prompt-cache bytes) or bf16
+  --kv-precommit on|off  (default on)
+      pre-commit and map the full capacity for every slot upfront at startup (eliminates mid-generation OOM and page-fault latency spikes)
+  --mtp on|off  (default on)
+      MTP drafting
+  --mtp-draft N [1, 15]  (default 7)
+      MTP: most drafts per verify (the head chained)
+  --suffix-draft on|off  (default on)
+      suffix drafting: verify the continuation of the context's longest earlier repeat when the MTP head's first draft agrees with it (lossless: the verify decides every token)
+  --suffix-draft-max N [1, 23]  (default 10)
+      suffix drafting: most suffix tokens per verify (the length itself follows the verify cost curve)
+  --suffix-min-match N [3, 16]  (default 4)
+      suffix drafting: minimum backward match length (tokens) to trigger a suffix draft
+  --mtp-escalating-margin on|off  (default on)
+      escalate MTP margin with draft depth (slope 0.08 per step)
+  --mtp-margin-slope X [0, 10]  (default 0.08)
+      margin increase per draft step in escalating mode
+  --mtp-margin X [0, 100]  (default 1.5)
+      MTP: draft only while the top-1 logit margin is at least this
+  --mtp-gate-rule TEXT  (default margin)
+      MTP gate rule for deterministic/greedy (T = 0): margin or cost
+  --sampled-gate TEXT  (default cost)
+      MTP gate rule for sampling (T > 0): cost or margin
+  --mtp-lut-mode TEXT  (default auto)
+      MTP cost-gating acceptance model: auto (online LUT) or static (alpha/beta/bias)
+  --mtp-speculative TEXT  (default auto)
+      Leviathan speculative sampling at T > 0: auto (on when it applies), on, off
+  --mtp-calib on|off  (default on)
+      MTP auto-calibration at server startup
+  --mtp-calib-draft-samples N [10, 5000]  (default 300)
+      number of timing samples for draft head latency
+  --mtp-calib-verify-samples N [10, 500]  (default 50)
+      number of timing samples for verify pass latency
+  --mtp-calib-warmup N [0, 100]  (default 15)
+      number of initial warmup iterations discarded before timing
+  --mtp-calib-tolerance-ms X [0.001, 10]  (default 0.08)
+      latency convergence tolerance in ms for early stopping
+  --mtp-calib-triplets N [50, 10000]  (default 1000)
+      number of draft/verify triplets for logistic regression
+  --mtp-calib-cache on|off  (default on)
+      enable disk caching of calibrated MTP profiles
+  --mtp-calib-cache-file PATH|off  (default off)
+      path to MTP calibration cache JSON file (off = automatic)
+  --mtp-draft-ms X [0, 100]  (default 1.64)
+      MTP: empirical draft step latency in ms
+  --mtp-verify-base-ms X [0, 1000]  (default 26.84)
+      MTP: base verify latency for T=1 in ms
+  --mtp-verify-step-ms X [0, 100]  (default 4.30)
+      MTP: marginal latency per additional draft token in ms
+  --mtp-verify-latencies TEXT  (default auto)
+      comma-separated list of verify latencies for T=1..8 in ms
+  --mtp-alpha X [0.01, 10]  (default 0.85)
+      MTP cost-gating sigmoid temperature scaling factor alpha
+  --mtp-beta X [-100, 100]  (default -0.04)
+      MTP cost-gating sigmoid step penalty factor beta
+  --mtp-bias X [-100, 100]  (default 0.0)
+      MTP cost-gating sigmoid bias shift
+  --mtp-lut-step-penalty X [0, 1]  (default 0.015)
+      MTP cost-gating LUT step penalty deduction
+  --mtp-ema-decay X [0.01, 1]  (default 0.15)
+      MTP cost-gating Renewal-Reward EMA smoothing factor
+  --mtp-vocab-filter TEXT  (default all)
+      MTP draft vocabulary filter: 'all' (full vocab, slower drafting), 'en' (mandatory core + English/code), or '+'-separated blocks with 'en' (eu, ru/cyrillic, zh/cn, ja/jp, ko/kr, ar/fa, other; e.g. en+ru, en+eu, en+ja)
+  --draft-head-q4 on|off  (default on)
+      MTP draft head: quantize a Q4 copy of the draft vocabulary's LM head rows at load for faster drafting; off uses the loaded Q8 LM head directly
+  --draft-head-2stage on|off  (default on)
+      Two-stage Act-PCA MTP draft head (R=512, M=512, exact Q8 gather; lossless, saves ~126 MB VRAM vs Q4; off falls back to dense Q4/Q8)
+  --lm-head-2stage on|off  (default on)
+      Two-stage Act-PCA verify LM head (R=512, M=1536, exact Q8 gather; auto-fallback on top_k=0/>20, grammars, logit_bias, FP32; off forces full Q8)
+  --lm-head-lora PATH|off  (default off)
+      LM-head LoRA: a PEFT adapter directory (adapter_config.json + adapter_model.safetensors, target_modules ["lm_head"]) whose low-rank delta is added to every logits row at run time - the quantized head is not touched, verify / decode / prefill rows and the two-stage verify head all get it, the MTP drafts don't (the verify decides every token). off = none: outputs and cost exactly as without the option
+  --lm-head-lora-scale X [0.01, 8]  (default 1)
+      LM-head LoRA strength: multiplies the adapter's own lora_alpha / r (llama.cpp's --lora-scaled value); ignored while lm-head-lora = off
+  --ngram-cache-rows N [0, 67108864]  (default 8388608)
+      the n-gram table's LRU row cache in rows (320 B each, plus index); 0 = none
+  --log-level TEXT  (default info)
+      the least severe log lines printed: error, warn, info (the startup summary, a start and a done line per request) or debug (+ every setting, the memory breakdown, each request's routing / resume / sampling / MTP / PLE / cache detail and the prompt cache writer's lines)
+  --log-format TEXT  (default text)
+      log line format: text (under systemd the journal's <N> priority prefix; else a timestamp and level tag, coloured on a terminal unless NO_COLOR) or json (one object per line: ts, level, req, slot, event, fields or msg)
+  --capture-dir PATH|off  (default off)
+      write each request's token ids and MTP steps here (serve/capture.hpp); off = no capture
+  --think-nudge on|off  (default on)
+      the thinking nudge into a think block going in circles (serve/think_nudge.hpp); off for like-for-like comparisons
+  --think-end-guard on|off  (default on)
+      no end of turn while the think block or a tool call is open (Engine::Options::think_end_guard); off for like-for-like comparisons
+  --literal-tags on|off  (default on)
+      a </think> / <tool_call> / </tool_call> token not right after a newline is text (OutputParser::Config::literal_tags); off for like-for-like comparisons
+  --think-close-on-call on|off  (default on)
+      a tool call begun inside the think block gets </think> fed ahead of it, so it runs (Engine::Options::think_close_on_call); off for like-for-like comparisons
+  --think-nudge-rate X [0.01, 1]  (default 0.25)
+      thinking nudge: due when this share of the last 1024 thinking tokens repeat earlier 8-grams
+  --think-nudge-min-tokens N [1024, 16777216]  (default 3072)
+      thinking nudge: no rate trigger before this many thinking tokens
+  --think-nudge-wording TEXT  (default commit)
+      thinking nudge 1's text: commit ("... commit to the most promising approach now") or decide ("... state my decision and the exact next command")
+  --placement TEXT  (default device)
+      where the weights live: device, or host-experts (the expert stacks in pinned host RAM - for GPUs too small for the model; slow, test machines only)
+  --thinking-cap N [0, 1048576]  (default 0)
+      a cap on thinking tokens for requests that set no budget of their own (0 = off); the thinking budget's stop closes the block and the model answers
+  --thinking-cap-grace N [0, 65536]  (default 256)
+      past the thinking cap, wait at most this many more thinking tokens for a sentence end before the stop (0 = stop at the cap)
+  --thinking on|off  (default on)
+      thinking for requests that don't say (enable_thinking / thinking.type / reasoning_effort / a budget); off = rendered without the think block unless the request asks
+  --uncensor on|off  (default off)
+      runtime refusal-direction projection (no weight edits): loads uncensor_spec.json from the model directory or presets/qwen-uncensor-think/ (Flash Next) / presets/qwen4-35b-a3b-uncensor/ (Qwen4-35B-A3B)
