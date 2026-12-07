@@ -440,8 +440,8 @@ void test_points_of_a_stale_chain_go_first() {
     std::printf("  [PASS] test_points_of_a_stale_chain_go_first\n");
 }
 
-// The client rewrites its history at 250: two branches off the point at 200. Spacing is judged across both, and a
-// branch cut off from the live one (its shared points dropped) turns stale on its own.
+// The client rewrites its history at 250: two branches off the point at 200. Spacing is judged across both, and the
+// branch no one uses any more turns stale on its own.
 void test_points_branch_after_an_edit() {
     PromptCache cache("", 0, "test-fp-points-branch", point_options(7));
     const std::vector<int32_t> old = make_tokens(400, 1);
@@ -462,47 +462,99 @@ void test_points_branch_after_an_edit() {
     add_point(cache, now, 1050);
     expect_points(cache, old, "", "the old branch is gone");
     expect_points(cache, now, "350 550 650 750 850 950 1050", "the live branch");
-    // A point put again below longer ones (a client going back): it takes its place in the chain, and leaves it.
+    // A point put again below longer ones (a client going back): it takes its place in the chain, and the densest of
+    // the others leaves for it.
     add_point(cache, now, 450);
-    expect_points(cache, now, "350 550 650 750 850 950 1050", "450 is the densest again");
+    expect_points(cache, now, "350 450 650 750 850 950 1050", "550 goes, not the point just put");
     add_point(cache, now, 1150);
-    expect_points(cache, now, "350 550 750 850 950 1050 1150", "spacing after 450 came and went");
+    expect_points(cache, now, "350 650 750 850 950 1050 1150", "then 450, the densest by now");
     add_point(cache, now, 1250);
     add_point(cache, now, 1350);
-    expect_points(cache, now, "350 750 950 1050 1150 1250 1350", "two more");
+    expect_points(cache, now, "350 650 850 1050 1150 1250 1350", "two more");
     std::printf("  [PASS] test_points_branch_after_an_edit\n");
+}
+
+// The dead end an edit leaves is stale on its own, though its conversation is in use: every edit near the tip leaves
+// one, and nothing ever extends it.
+void test_points_of_a_left_branch_go_stale() {
+    PromptCache cache("", 0, "test-fp-points-left", point_options(6));
+    const std::vector<int32_t> live = make_tokens(1600, 1);
+    std::vector<int32_t> left = make_tokens(850, 1);
+    for (size_t i = 800; i < left.size(); ++i) left[i] += 100000;
+    for (int64_t n = 100; n <= 800; n += 100) add_point(cache, live, n);
+    add_point(cache, left, 850);
+    for (int64_t n = 900; n <= 1300; n += 100) add_point(cache, live, n);
+    STRIX_CHECK(cache.best_point(left, 850) == 850, "5 operations on: still held");
+    add_point(cache, live, 1400);
+    expect_points(cache, left, "400", "6 operations on: gone, before any live point");
+    add_point(cache, live, 1500);
+    add_point(cache, live, 1600);
+    expect_points(cache, live, "400 900 1200 1400 1500 1600", "the live conversation keeps its deep point");
+    std::printf("  [PASS] test_points_of_a_left_branch_go_stale\n");
+}
+
+PromptCache::Options squeezable_options(int max_points, std::atomic<int> &short_reads) {
+    PromptCache::Options opts = point_options(max_points);
+    opts.mem_available = [&] { return short_reads.fetch_sub(1) > 0 ? (1ull << 20) - 1 : 1ull << 40; };
+    return opts;
+}
+
+// make_room_for reads memory twice before it evicts: both short by a byte, so exactly one point goes.
+void press(PromptCache &cache, std::atomic<int> &short_reads) {
+    short_reads = 2;
+    STRIX_CHECK(cache.make_room_for(1), "no room after a point left");
 }
 
 // Under the RAM rule points leave in the same order as over the limit.
 void test_points_under_memory_pressure() {
     std::atomic<int> short_reads{0};
-    PromptCache::Options opts = point_options(6);
-    opts.mem_available = [&] { return short_reads.fetch_sub(1) > 0 ? (1ull << 20) - 1 : 1ull << 40; };
-    PromptCache cache("", 0, "test-fp-points-ram", opts);
-    // make_room_for reads memory twice before it evicts: both short by a byte, so exactly one point goes.
-    const auto press = [&] {
-        short_reads = 2;
-        STRIX_CHECK(cache.make_room_for(1), "no room after a point left");
-    };
+    PromptCache cache("", 0, "test-fp-points-ram", squeezable_options(6, short_reads));
     const std::vector<int32_t> a = make_tokens(1300, 1), x = make_tokens(700, 500000);
     add_point(cache, x, 700);
     for (const int64_t n : {1300, 100, 1200, 1000, 1100}) add_point(cache, a, n);  // any order
     add_point(cache, a, 1300);  // held already: still an operation, x is 6 back
-    press();
+    press(cache, short_reads);
     expect_points(cache, x, "", "the stale chain first");
-    press();
+    press(cache, short_reads);
     expect_points(cache, a, "100 1000 1200 1300", "then the densest, not the oldest");
-    press();
+    press(cache, short_reads);
     expect_points(cache, a, "1000 1200 1300", "then 100");
-    press();
+    press(cache, short_reads);
     expect_points(cache, a, "1200 1300", "then 1000");
-    press();
+    press(cache, short_reads);
     expect_points(cache, a, "1300", "ties: least recently used");
     const PromptCacheStats s = cache.stats();
     STRIX_CHECK(s.points == 1 && s.points_evicted == 5 && s.points_dropped == 0 && s.ram_bytes == s.point_bytes,
                 "after pressure: ", s.points, " points, ", s.points_evicted, " evicted, ", s.points_dropped,
                 " dropped, ", s.ram_bytes, " RAM bytes, ", s.point_bytes, " point bytes");
     std::printf("  [PASS] test_points_under_memory_pressure\n");
+}
+
+// The point just put or hit is never the one dropped while another is held, over the limit and under the RAM rule: by
+// spacing alone a point saved between longer ones would leave in its own put.
+void test_points_newest_is_kept() {
+    const std::vector<int32_t> a = make_tokens(1300, 1);
+    {
+        PromptCache cache("", 0, "test-fp-points-newest", point_options(4));
+        for (const int64_t n : {100, 1000, 1200, 1300, 1100}) add_point(cache, a, n);
+        expect_points(cache, a, "1000 1100 1200 1300", "the densest, just put: another goes");
+    }
+    std::atomic<int> short_reads{0};
+    PromptCache cache("", 0, "test-fp-points-newest-ram", squeezable_options(6, short_reads));
+    for (const int64_t n : {100, 1000, 1200, 1300, 1100}) add_point(cache, a, n);
+    press(cache, short_reads);
+    expect_points(cache, a, "1000 1100 1200 1300", "1100, just put, outlasts 100");
+    STRIX_CHECK(cache.with_point(a, 1200, [](const HostBuffer &) {}), "with_point missed");
+    press(cache, short_reads);
+    expect_points(cache, a, "1000 1200 1300", "no longer the newest, 1100 goes");
+    STRIX_CHECK(cache.with_point(a, 1000, [](const HostBuffer &) {}), "with_point missed");
+    press(cache, short_reads);
+    expect_points(cache, a, "1000 1200", "1000, just hit, stays");
+    press(cache, short_reads);
+    expect_points(cache, a, "1000", "and is the last");
+    press(cache, short_reads);
+    expect_points(cache, a, "", "held alone, it goes too");
+    std::printf("  [PASS] test_points_newest_is_kept\n");
 }
 
 }  // namespace
@@ -521,7 +573,9 @@ int main() {
     test_points_log_spaced_on_a_long_chain();
     test_points_of_a_stale_chain_go_first();
     test_points_branch_after_an_edit();
+    test_points_of_a_left_branch_go_stale();
     test_points_under_memory_pressure();
+    test_points_newest_is_kept();
     std::printf("All prompt cache & slot LRU tests passed!\n");
     return 0;
 }

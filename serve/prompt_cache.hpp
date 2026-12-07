@@ -252,13 +252,13 @@ public:
     // see them), at most Options::max_points; under the RAM rule they leave before any entry (they are the
     // cheapest thing to lose). A duplicate refreshes the one held. False (nothing kept): max_points 0, or no RAM
     // tier.
-    // Which point goes, over max_points and under the RAM rule alike: points whose tokens start one another form a
-    // chain. A chain with no point put or used (with_point) in the last max_points puts and hits is stale, and the
-    // stale chains' points go first, least recently used first. Else the smallest (next - prev) / (tip - prev) goes:
-    // prev is the longest point that starts it (0: none), next and tip the shortest and the longest point it starts;
-    // a point nothing extends scores 1; ties go least recently used. So a conversation keeps its points close near
-    // its end and ever further apart back to its start, and an edit deep in a long history still finds one (by age
-    // alone only the last max_points boundaries were held).
+    // Which point goes, over max_points and under the RAM rule alike: never the one put or used last while another is
+    // held. A point is stale when neither it nor a point it starts was put or used (with_point) in the last max_points
+    // puts and hits - an idle conversation, or a branch an edit left behind. Stale points go first, least recently used
+    // first. Else the smallest (next - prev) / (tip - prev) goes: prev is the longest point that starts it (0: none),
+    // next and tip the shortest and the longest point it starts; a point nothing extends scores 1; ties go least
+    // recently used. So a conversation keeps its points close near its end and ever further apart back to its start,
+    // and an edit deep in a long history still finds one (by age alone only the last max_points boundaries were held).
     bool put_point(std::vector<int32_t> tokens, HostBuffer small, int64_t saved_by = 0);
     // The point covering the longest prefix of prompt with at most max_n tokens; 0 if none.
     int64_t best_point(const std::vector<int32_t> &prompt, int64_t max_n) const;
@@ -413,10 +413,10 @@ private:
         uint64_t last_used = 0;  // point_ops_ at its put or last hit
         int64_t saved_by = 0;
         Point *prefix = nullptr;  // the longest other point whose tokens start these (kept by put and drop)
-        // drop_point_locked's working values: the shortest and the longest point these tokens start (0: none), and on
-        // a chain's first point (no prefix) the chain's last put or hit.
+        // drop_point_locked's working values: the shortest and the longest point these tokens start (0: none), and the
+        // last put or hit of this point or one of those.
         int64_t next = 0, tip = 0;
-        uint64_t chain_used = 0;
+        uint64_t branch_used = 0;
     };
     void use_point_locked(Point &p) { ++clock_, p.last_used = ++point_ops_; }  // a put or a hit
     // Drops the point "Resume points" names and returns its freed RAM bytes (0 if there is none).
@@ -487,7 +487,7 @@ private:
     std::condition_variable cv_, idle_cv_;
     std::vector<EntryPtr> entries_;
     std::list<Point> points_;  // resume points, unordered; a list, so Point::prefix stays valid
-    uint64_t point_ops_ = 0;   // point puts and hits (the stale-chain rule counts these, not clock_)
+    uint64_t point_ops_ = 0;   // point puts and hits (the stale rule counts these, not clock_)
     std::deque<Job> queue_;
     std::vector<HostBuffer> spares_;
     std::vector<HostBuffer> trash_;  // unmapped after the lock is released (~20 ms for 5 GiB of huge pages)

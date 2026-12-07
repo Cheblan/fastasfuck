@@ -1257,19 +1257,18 @@ void PromptCache::flush() {
 // Reads only the prefix links put_point recorded: no token compares here (points are long, and this holds mu_).
 uint64_t PromptCache::drop_point_locked() {
     if (points_.empty()) return 0;
-    for (Point &p : points_) p.next = p.tip = 0, p.chain_used = 0;
+    for (Point &p : points_) p.next = p.tip = 0, p.branch_used = p.last_used;
     for (Point &p : points_) {
         const int64_t n = (int64_t)p.tokens.size();
         if (p.prefix && (!p.prefix->next || n < p.prefix->next)) p.prefix->next = n;
-        Point *first = &p;
-        while (first->prefix) first = first->prefix, first->tip = std::max(first->tip, n);
-        first->chain_used = std::max(first->chain_used, p.last_used);
+        for (Point *s = p.prefix; s; s = s->prefix)
+            s->tip = std::max(s->tip, n), s->branch_used = std::max(s->branch_used, p.last_used);
     }
-    // The smallest key goes: (0, 0, last use) for a stale chain's point, else (1, score, last use).
+    // The smallest key goes: (0, 0, last use) for a stale point, else (1, score, last use); the newest put or hit
+    // only when it is alone.
     const auto key = [&](const Point &p) {
-        const Point *first = &p;
-        while (first->prefix) first = first->prefix;
-        if (point_ops_ - first->chain_used >= (uint64_t)opt_.max_points) return std::make_tuple(0, 0.0, p.last_used);
+        if (p.last_used == point_ops_) return std::make_tuple(2, 0.0, p.last_used);
+        if (point_ops_ - p.branch_used >= (uint64_t)opt_.max_points) return std::make_tuple(0, 0.0, p.last_used);
         const int64_t prev = p.prefix ? (int64_t)p.prefix->tokens.size() : 0;
         const double score = p.next ? (double)(p.next - prev) / (double)(p.tip - prev) : 1.0;
         return std::make_tuple(1, score, p.last_used);
