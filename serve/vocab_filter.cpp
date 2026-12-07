@@ -1,6 +1,7 @@
 #include "serve/vocab_filter.hpp"
 
 #include "common/check.hpp"
+#include "common/log.hpp"
 #include "serve/tokenizer.hpp"
 
 #include <algorithm>
@@ -322,10 +323,6 @@ FilterSpec parse_filter(const std::string &spec_raw) {
     STRIX_CHECK(!saw_all, "vocab_filter::parse_filter: 'all' cannot be combined with other tags in '", spec_raw, "'");
 
     if (!(langs & Lang::Core) || !(langs & Lang::En)) {
-        std::fprintf(stderr,
-                     "FATAL: --mtp-vocab-filter '%s' missing mandatory 'core'/'en' (special tokens, byte fallback, "
-                     "and English thinking tokens are required). Use 'all', 'en', or 'en+<lang>'.\n",
-                     spec_raw.c_str());
         STRIX_FAIL("vocab_filter::parse_filter: --mtp-vocab-filter '", spec_raw,
                    "' must include 'en' (mandatory core + English/code base); use 'all', 'en', or 'en+<lang>'");
     }
@@ -341,7 +338,7 @@ std::vector<int32_t> filter_vocabulary(const Tokenizer &tok, const FilterSpec &s
     }
 
     if (!(spec.langs & Lang::Core) || !(spec.langs & Lang::En)) {
-        std::fprintf(stderr, "FATAL: --mtp-vocab-filter must include 'core' and 'en'\n");
+        slog(LogLevel::Error, "FATAL: --mtp-vocab-filter must include 'core' and 'en'");
         std::abort();
     }
 

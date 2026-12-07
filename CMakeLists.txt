@@ -304,6 +304,9 @@ add_executable(test_slot_lru tools/test_slot_lru.cpp)
 target_link_libraries(test_slot_lru PRIVATE strix_serve)
 add_executable(test_server_config tools/test_server_config.cpp)
 target_link_libraries(test_server_config PRIVATE strix_serve)
+# common/log.hpp, host only: level filter, text / journal / colour prefixes, req / slot context, json escaping.
+add_executable(test_log tools/test_log.cpp)
+target_link_libraries(test_log PRIVATE strix_serve)
 add_executable(test_suffix_draft tools/test_suffix_draft.cpp)
 target_link_libraries(test_suffix_draft PRIVATE strix_serve)
 # Suffix drafting through Engine's decode loop on a fake copying model, host only: test_suffix_engine <tokenizer.json>.

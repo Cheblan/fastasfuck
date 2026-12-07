@@ -15,6 +15,7 @@
 #endif
 #include <httplib.h>  // third_party/cpp-httplib (vendored, SYSTEM include)
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -121,47 +122,81 @@ void send_error(httplib::Response &res, int status, const std::string &msg, cons
 int engine_error_status(const GenerationResult &r) { return r.error_type == kErrorKvBudget ? 503 : 500; }
 std::string engine_error_type(const GenerationResult &r) { return r.error_type.empty() ? "server_error" : r.error_type; }
 
-// A request answered with an error before reaching the engine (no block - one line): 4xx the client's (warning),
-// 5xx the server's (error).
+// A request answered with an error before reaching the engine (one line, no slot yet): 4xx the client's (warning),
+// 5xx the server's (error). id 0: a route that takes no request id (/tokenize, /detokenize never reach the engine).
 void log_error(int64_t id, const httplib::Request &req, int status, const std::string &msg) {
-    slog(status >= 500 ? LogLevel::Error : LogLevel::Warning, "Request %lld failed: %s %s from %s: %d - %s", (long long)id,
-         req.method.c_str(), req.path.c_str(), req.remote_addr.c_str(), status, msg.c_str());
-    slog(LogLevel::Info, "\xc2\xa0");  // a blank line after each request
+    LogEvent(status >= 500 ? LogLevel::Error : LogLevel::Warning, "failed", id, -1)
+        .word("method", req.method)
+        .word("path", req.path)
+        .str("from", req.remote_addr)
+        .num("status", (long long)status)
+        .str("err", msg)
+        .emit();
 }
 
-// The top rows of a request's log block (GenerationRequest::log_header): where it came from and what it asked.
-std::vector<std::pair<std::string, std::string>> header_rows(const httplib::Request &req, bool stream,
-                                                             const std::string &model) {
-    char from[256];
-    std::snprintf(from, sizeof from, "%s, %s %s, %s KB, %s", req.remote_addr.c_str(), req.method.c_str(),
-                  req.path.c_str(), fmt_rate(req.body.size() / 1e3, 1).c_str(), stream ? "streamed" : "not streamed");
-    // The model asked for is only logged: any name is served, and responses carry the real one.
-    return {{"from", from}, {"model", model.empty() ? "none requested" : "\"" + model + "\" requested"}};
+// The request's info start-line fields (GenerationRequest::log): the route before the engine's prompt / cached
+// counts, max_tokens granted and the temperature after - "POST /v1/chat/completions stream=1 prompt=3379 cached=0
+// max=1024 T=0". Left empty when info is off (nothing prints them).
+void set_start_fields(GenerationRequest &gen, const char *method, const std::string &path, bool stream,
+                      int64_t max_tokens, double temperature) {
+    if (!log_enabled(LogLevel::Info)) return;
+    gen.log.route = {log_word("method", method), log_word("path", path), log_flag("stream", stream)};
+    gen.log.start = {log_int("max", max_tokens), log_num("T", temperature, -1)};
 }
 
-// The max_tokens row: what the request gets, and why when that isn't what it asked for.
-std::string max_tokens_text(const std::optional<int64_t> &asked, int64_t granted) {
-    if (!asked) return fmt_n(granted) + " (none asked: the room the context leaves)";
-    if (*asked > granted)
-        return fmt_n(granted) + " (asked " + fmt_n(*asked) + ", clamped to the room the context leaves)";
-    return fmt_n(granted);
+// The debug "request" line's head: the client, the body size, the model asked for (only logged: any name is served,
+// and responses carry the real one).
+std::vector<LogField> detail_fields(const httplib::Request &req, const std::string &model) {
+    return {log_str("from", req.remote_addr), log_num("body", req.body.size() / 1e3, 1, "KB"),
+            log_str("model", model.empty() ? "-" : model)};
 }
 
-// The sampling row: the values the request decodes with, and which of them it set itself (the rest are the server's
-// defaults: generation_config.json or the conf) - so a report of odd output says what the client sent.
-std::string sampling_text(const SamplingParams &s, bool seeded, const std::vector<std::string> &asked) {
-    char buf[160];
-    std::snprintf(buf, sizeof buf, "temperature %g, top_p %g, top_k %lld", s.temperature, s.top_p, (long long)s.top_k);
-    std::string out = buf;
-    if (s.min_p > 0.0) out += ", min_p " + std::to_string(s.min_p);
-    if (s.presence_penalty != 0.0) out += ", presence_penalty " + std::to_string(s.presence_penalty);
-    if (s.frequency_penalty != 0.0) out += ", frequency_penalty " + std::to_string(s.frequency_penalty);
-    if (s.repetition_penalty != 1.0) out += ", repetition_penalty " + std::to_string(s.repetition_penalty);
-    if (seeded) out += ", seed " + std::to_string(s.seed);
-    if (asked.empty()) return out + " (none asked: server defaults)";
+// max_tokens when the request didn't get what it asked: none asked (the room the context leaves) or clamped to it.
+void add_max_asked(std::vector<LogField> &d, const std::optional<int64_t> &asked, int64_t granted) {
+    if (!asked) d.push_back(log_word("max_asked", "-"));
+    else if (*asked > granted) d.push_back(log_int("max_asked", *asked));
+}
+
+// The sampling values beside T (on the start line), and which of them the request set itself (asked=-: all the
+// server's defaults, generation_config.json or the conf) - so a report of odd output says what the client sent.
+void add_sampling(std::vector<LogField> &d, const SamplingParams &s, bool seeded, const std::vector<std::string> &asked) {
+    d.push_back(log_num("top_p", s.top_p, -1));
+    d.push_back(log_int("top_k", (long long)s.top_k));
+    // min_p and the penalties only when on (their off values - 0, and 1 for repetition_penalty - are left out).
+    if (s.min_p > 0.0) d.push_back(log_num("min_p", s.min_p, -1));
+    if (s.presence_penalty != 0.0) d.push_back(log_num("presence_penalty", s.presence_penalty, -1));
+    if (s.frequency_penalty != 0.0) d.push_back(log_num("frequency_penalty", s.frequency_penalty, -1));
+    if (s.repetition_penalty != 1.0) d.push_back(log_num("repetition_penalty", s.repetition_penalty, -1));
+    if (seeded) d.push_back(log_uint("seed", (unsigned long long)s.seed));
     std::string names;
-    for (const std::string &a : asked) names += (names.empty() ? "" : ", ") + a;
-    return out + " (asked: " + names + ")";
+    for (const std::string &a : asked) names += (names.empty() ? "" : ",") + a;
+    d.push_back(log_str("asked", names.empty() ? "-" : names));
+}
+
+// logprobs when asked, and how many top alternatives per token when any.
+void add_logprobs(std::vector<LogField> &d, bool on, int top) {
+    if (!on) return;
+    d.push_back(log_flag("logprobs", true));
+    if (top > 0) d.push_back(log_int("top_logprobs", (long long)top));
+}
+
+// tool_choice when it forces a call ("required", or the function it names) and parallel_tool_calls when off.
+void add_tool_choice(std::vector<LogField> &d, bool required, const std::string &name, bool parallel) {
+    if (required) d.push_back(log_str("tool_choice", name.empty() ? "required" : name));
+    if (!parallel) d.push_back(log_flag("parallel_tool_calls", false));
+}
+
+// A request that runs as several generations - chat n, completions n / best_of over each prompt of a batch - has
+// one id for all of them: each one's start line ends "job=<i> jobs=<total>" (0-based, the order submitted), and the
+// debug "request" detail prints in full on job 0 only (the others' says which job they are).
+void set_job_fields(GenerationRequest &g, size_t job, size_t jobs) {
+    if (jobs <= 1) return;
+    const std::vector<LogField> which = {log_int("job", (long long)job), log_int("jobs", (long long)jobs)};
+    if (log_enabled(LogLevel::Info)) g.log.start.insert(g.log.start.end(), which.begin(), which.end());
+    if (log_enabled(LogLevel::Debug)) {
+        if (job > 0) g.log.detail.clear();
+        g.log.detail.insert(g.log.detail.end(), which.begin(), which.end());
+    }
 }
 
 // logit_bias against the tokenizer (the API layer can't know its size): an id past it is a 400 naming it.
@@ -175,7 +210,7 @@ std::shared_ptr<const LogitBias> checked_logit_bias(const std::shared_ptr<const 
     return b;
 }
 
-// The logit_bias row: how many tokens, how many pushed down / up and the strongest of each ("3 tokens: 2 down (to
+// The logit_bias detail: how many tokens, how many pushed down / up and the strongest of each ("3 tokens: 2 down (to
 // -100), 1 up (to +5)"; a direction with none is left out).
 std::string logit_bias_text(const LogitBias &b) {
     int64_t down = 0, up = 0;
@@ -193,6 +228,17 @@ std::string logit_bias_text(const LogitBias &b) {
     if (down > 0) out += " " + part(down, "down", lowest);
     if (up > 0) out += std::string(down > 0 ? "," : "") + " " + part(up, "up", highest);
     return out;
+}
+
+// What a Responses request's debug "request" line shares with chat's: logit_bias, a forced tool_choice, text.format.
+void add_responses_fields(std::vector<LogField> &d, const ResponsesRequest &rr, const GenerationRequest &gen) {
+    if (gen.logit_bias) d.push_back(log_str("logit_bias", logit_bias_text(*gen.logit_bias)));
+    add_tool_choice(d, rr.tool_choice_required, rr.tool_choice_name, rr.parallel_tool_calls);
+    if (rr.text_format != ResponsesRequest::TextFormat::Text)
+        d.push_back(log_str("format", std::string(rr.text_format == ResponsesRequest::TextFormat::JsonObject
+                                                      ? "json_object"
+                                                      : "json_schema") +
+                                          (rr.text_schema_name.empty() ? "" : " '" + rr.text_schema_name + "'")));
 }
 
 }  // namespace
@@ -368,9 +414,10 @@ std::vector<int32_t> HttpServer::responses_vision(GenerationRequest &gen, Respon
                            cat("the image expands to ", im.rows, " rows, past this server's forward chunk of ",
                                max_block, " (config chunk) - it cannot be forwarded in one piece"),
                            "input");
-    gen.log_header.emplace_back(
-        "vision", cat(served.size(), " image", served.size() == 1 ? "" : "s", " (", decoded, " decoded, ",
-                      served.size() - decoded, " known), ", prompt.size(), " tokens"));
+    if (log_enabled(LogLevel::Debug))
+        gen.log.detail.push_back(log_str(
+            "vision", cat(served.size(), " image", served.size() == 1 ? "" : "s", " (", decoded, " decoded, ",
+                          served.size() - decoded, " known), ", prompt.size(), " tokens")));
     return prompt;
 }
 
@@ -381,8 +428,8 @@ void HttpServer::routes() {
         GenerationRequest gen;
         bool thinking_skipped = false, thinking_defaulted_off = false;
         bool clamped = false;
-        std::string format_row;  // the response_format row of the log block, if one was asked
-        std::string vision_note;  // the "vision" row of the log block, if the request carried images
+        std::string format_row;  // the debug request line's response_format, if one was asked
+        std::string vision_note;  // the debug request line's images, if the request carried any
         try {
             json::Value body;
             try {
@@ -524,23 +571,27 @@ void HttpServer::routes() {
             log_error(id, req, 500, e.what());
             return send_error(res, 500, e.what(), "server_error");
         }
-        {
+        set_start_fields(gen, req.method.c_str(), req.path, cr.stream, gen.max_tokens, cr.sampling.temperature);
+        if (log_enabled(LogLevel::Debug)) {
             const size_t msgs = cr.messages.is_array() ? cr.messages.as_array("messages").size() : 0;
             const size_t tools = cr.tools.is_array() ? cr.tools.as_array("tools").size() : 0;
             const bool thinking = !(cr.template_options.enable_thinking.has_value() && !*cr.template_options.enable_thinking);
-            gen.log_header = header_rows(req, cr.stream, cr.model);
-            gen.log_header.emplace_back("prompt", fmt_n((long long)gen.prompt.size()) + " tokens, " + fmt_n((long long)msgs) +
-                                                      (msgs == 1 ? " message, " : " messages, ") + fmt_n((long long)tools) +
-                                                      (tools == 1 ? " tool, thinking " : " tools, thinking ") +
-                                                      (thinking_skipped      ? "skipped (no room)"
-                                                       : thinking             ? "on"
-                                                       : thinking_defaulted_off ? "off (server default)"
-                                                                              : "off"));
-            gen.log_header.emplace_back("max_tokens", max_tokens_text(cr.max_tokens, gen.max_tokens));
-            gen.log_header.emplace_back("sampling", sampling_text(cr.sampling, cr.seeded, cr.sampling_asked));
-            if (gen.logit_bias) gen.log_header.emplace_back("logit_bias", logit_bias_text(*gen.logit_bias));
-            if (!format_row.empty()) gen.log_header.emplace_back("format", format_row);
-            if (!vision_note.empty()) gen.log_header.emplace_back("vision", vision_note);
+            std::vector<LogField> &d = gen.log.detail;
+            d = detail_fields(req, cr.model);
+            d.push_back(log_int("msgs", (long long)msgs));
+            d.push_back(log_int("tools", (long long)tools));
+            d.push_back(log_word("think", thinking_skipped         ? "skipped"  // no room for it
+                                          : thinking               ? "on"
+                                          : thinking_defaulted_off ? "off-default"
+                                                                   : "off"));
+            add_max_asked(d, cr.max_tokens, gen.max_tokens);
+            add_sampling(d, cr.sampling, cr.seeded, cr.sampling_asked);
+            if (gen.logit_bias) d.push_back(log_str("logit_bias", logit_bias_text(*gen.logit_bias)));
+            add_logprobs(d, cr.logprobs, cr.top_logprobs);
+            add_tool_choice(d, cr.tool_choice_required, cr.tool_choice_name, cr.parallel_tool_calls);
+            if (cr.n > 1) d.push_back(log_int("n", (long long)cr.n));
+            if (!format_row.empty()) d.push_back(log_str("format", format_row));
+            if (!vision_note.empty()) d.push_back(log_str("vision", vision_note));
         }
         gen.id = id, gen.stream = cr.stream;
         gen.logprobs = cr.logprobs;
@@ -567,8 +618,10 @@ void HttpServer::routes() {
         if (cfg_.thinking_cap > 0 && !cr.thinking_budget.has_value() && gen.thinking_budget > cfg_.thinking_cap) {
             gen.thinking_budget = cfg_.thinking_cap;
             gen.thinking_budget_grace = cfg_.thinking_cap_grace;
-            gen.log_header.emplace_back("thinking", cat("capped to ", fmt_n(cfg_.thinking_cap), " tokens (the answer's "
-                                        "room was larger; +", fmt_n(cfg_.thinking_cap_grace), " grace to a sentence end)"));
+            if (log_enabled(LogLevel::Debug)) {  // the answer's room was larger; the grace runs to a sentence end
+                gen.log.detail.push_back(log_int("think_cap", cfg_.thinking_cap));
+                gen.log.detail.push_back(log_int("think_grace", cfg_.thinking_cap_grace));
+            }
         }
         std::vector<std::shared_ptr<QueueSink>> sinks((size_t)cr.n);
         for (int ci = 0; ci < cr.n; ++ci) sinks[(size_t)ci] = std::make_shared<QueueSink>();
@@ -581,6 +634,7 @@ void HttpServer::routes() {
                 GenerationRequest g = gen;
                 g.sampling.seed = cr.seeded ? (cr.sampling.seed + (uint64_t)ci) : std::random_device{}();
                 g.parser.id_seed = std::random_device{}();
+                set_job_fields(g, (size_t)ci, (size_t)cr.n);
                 engine_.submit(std::move(g), sinks[(size_t)ci]);
             }
         } catch (const std::exception &e) {
@@ -838,10 +892,16 @@ void HttpServer::routes() {
                 gen.thinking_budget_grace = cfg_.thinking_cap_grace;
             }
 
-            gen.log_header.push_back({"type", "responses" + std::string(is_continuation ? " (continuation)" : " (cold)")});
-            if (is_continuation) {
-                gen.log_header.push_back({"prev_resp", rr.previous_response_id});
-                gen.log_header.push_back({"delta_tokens", std::to_string(gen.prompt.size() - prefix_len)});
+            set_start_fields(gen, req.method.c_str(), req.path, rr.stream, gen.max_tokens, rr.sampling.temperature);
+            if (log_enabled(LogLevel::Debug)) {
+                std::vector<LogField> d = detail_fields(req, rr.model);
+                d.push_back(log_word("turn", is_continuation ? "continuation" : "cold"));
+                if (is_continuation) {
+                    d.push_back(log_str("prev_resp", rr.previous_response_id));
+                    d.push_back(log_int("delta_tokens", (long long)gen.prompt.size() - prefix_len));
+                }
+                add_responses_fields(d, rr, gen);
+                gen.log.detail.insert(gen.log.detail.begin(), d.begin(), d.end());  // before responses_vision's
             }
         } catch (const ApiError &e) {
             log_error(id, req, e.status, e.what());
@@ -1319,10 +1379,16 @@ void HttpServer::routes() {
                     gen.thinking_budget_grace = cfg_.thinking_cap_grace;
                 }
 
-                gen.log_header.push_back({"type", "responses_ws" + std::string(is_continuation ? " (continuation)" : " (cold)")});
-                if (is_continuation) {
-                    gen.log_header.push_back({"prev_resp", rr.previous_response_id});
-                    gen.log_header.push_back({"delta_tokens", std::to_string(gen.prompt.size() - prefix_len)});
+                set_start_fields(gen, "WS", req.path, /*stream=*/true, gen.max_tokens, rr.sampling.temperature);
+                if (log_enabled(LogLevel::Debug)) {
+                    std::vector<LogField> d = {log_str("from", req.remote_addr), log_str("model", rr.model.empty() ? "-" : rr.model),
+                                               log_word("turn", is_continuation ? "continuation" : "cold")};
+                    if (is_continuation) {
+                        d.push_back(log_str("prev_resp", rr.previous_response_id));
+                        d.push_back(log_int("delta_tokens", (long long)gen.prompt.size() - prefix_len));
+                    }
+                    add_responses_fields(d, rr, gen);
+                    gen.log.detail.insert(gen.log.detail.begin(), d.begin(), d.end());  // before responses_vision's
                 }
             } catch (const ApiError &e) {
                 json::Value err = json::Value::object();
@@ -1630,10 +1696,13 @@ void HttpServer::routes() {
             out.set("count", json::Value::integer((int64_t)ids.size()));
             res.set_content(out.dump(), "application/json");
         } catch (const ApiError &e) {
+            log_error(0, req, e.status, e.what());
             return send_error(res, e.status, e.what(), e.type, e.param, e.code);
         } catch (const Error &e) {
+            log_error(0, req, 400, e.what());
             return send_error(res, 400, e.what(), "invalid_request_error");
         } catch (const std::exception &e) {
+            log_error(0, req, 500, e.what());
             return send_error(res, 500, e.what(), "server_error");
         }
     });
@@ -1657,10 +1726,13 @@ void HttpServer::routes() {
             out.set("content", json::Value::string(utf8_safe_token(tok_.decode(ids))));
             res.set_content(out.dump(), "application/json");
         } catch (const ApiError &e) {
+            log_error(0, req, e.status, e.what());
             return send_error(res, e.status, e.what(), e.type, e.param, e.code);
         } catch (const Error &e) {
+            log_error(0, req, 400, e.what());
             return send_error(res, 400, e.what(), "invalid_request_error");
         } catch (const std::exception &e) {
+            log_error(0, req, 500, e.what());
             return send_error(res, 500, e.what(), "server_error");
         }
     });
@@ -1740,13 +1812,20 @@ void HttpServer::routes() {
             log_error(id, req, 500, e.what());
             return send_error(res, 500, e.what(), "server_error");
         }
-        base_gen.log_header = header_rows(req, cr.stream, cr.model);
-        base_gen.log_header.emplace_back(
-            "prompt", fmt_n((long long)encoded_prompts[0].size()) + " tokens, raw completion (no chat template)" +
-                          (cr.prompts.size() > 1 ? ", batch=" + std::to_string(cr.prompts.size()) : ""));
-        base_gen.log_header.emplace_back("max_tokens", max_tokens_text(cr.max_tokens, max_tokens_per_prompt[0]));
-        base_gen.log_header.emplace_back("sampling", sampling_text(cr.sampling, cr.seeded, cr.sampling_asked));
-        if (base_gen.logit_bias) base_gen.log_header.emplace_back("logit_bias", logit_bias_text(*base_gen.logit_bias));
+        if (log_enabled(LogLevel::Debug)) {  // a raw completion: no chat template
+            std::vector<LogField> &d = base_gen.log.detail;
+            d = detail_fields(req, cr.model);
+            // Each prompt of a batch has its own room (its start line's max=): max_asked when any was clamped.
+            add_max_asked(d, cr.max_tokens, *std::min_element(max_tokens_per_prompt.begin(), max_tokens_per_prompt.end()));
+            add_sampling(d, cr.sampling, cr.seeded, cr.sampling_asked);
+            if (base_gen.logit_bias) d.push_back(log_str("logit_bias", logit_bias_text(*base_gen.logit_bias)));
+            add_logprobs(d, cr.logprobs.has_value(), cr.logprobs.value_or(0));
+            if (cr.prompts.size() > 1) d.push_back(log_int("batch", (long long)cr.prompts.size()));
+            if (cr.n > 1) d.push_back(log_int("n", (long long)cr.n));
+            if (cr.best_of > cr.n) d.push_back(log_int("best_of", (long long)cr.best_of));
+            if (!cr.suffix.empty()) d.push_back(log_flag("fim", true));  // fill-in-the-middle: prompt + suffix
+            if (cr.echo) d.push_back(log_flag("echo", true));
+        }
         base_gen.id = id, base_gen.stream = cr.stream;
         base_gen.one_shot = true;
         base_gen.logprobs = cr.logprobs.has_value() || (cr.best_of > cr.n);
@@ -1774,6 +1853,8 @@ void HttpServer::routes() {
                     g.sampling.seed = cr.seeded ? (cr.sampling.seed + (uint64_t)(pi * (size_t)k_per + (size_t)ci))
                                                 : std::random_device{}();
                     g.parser.id_seed = std::random_device{}();
+                    set_start_fields(g, req.method.c_str(), req.path, cr.stream, g.max_tokens, cr.sampling.temperature);
+                    set_job_fields(g, pi * (size_t)k_per + (size_t)ci, total_jobs);
                     engine_.submit(std::move(g), sinks[pi * (size_t)k_per + (size_t)ci]);
                 }
             }
@@ -2453,9 +2534,15 @@ void HttpServer::routes() {
         const std::string arrived = content_length.empty()
             ? std::to_string(req.body.size()) + " bytes arrived"
             : fmt_n((int64_t)req.body.size()) + " of " + content_length + " bytes arrived";
-        slog(LogLevel::Warning, "Request failed: POST %s from %s: the body stopped arriving (read timeout %d s, %s) - "
-             "answered 408 (retryable)", req.path.c_str(), req.remote_addr.c_str(), cfg_.request_read_timeout_s,
-             arrived.c_str());
+        // No request id (no route ran): one line, the 408 the client gets.
+        LogEvent(LogLevel::Warning, "failed")
+            .word("method", req.method)
+            .word("path", req.path)
+            .str("from", req.remote_addr)
+            .num("status", 408LL)
+            .str("err", "the body stopped arriving (read timeout " + std::to_string(cfg_.request_read_timeout_s) +
+                            " s, " + arrived + ") - answered 408 (retryable)")
+            .emit();
         send_error(res, 408, "the request body stopped arriving (read timeout " + std::to_string(cfg_.request_read_timeout_s) +
                              " s of silence on the connection" + (content_length.empty() ? "" : ", " + arrived) +
                              ") - the upload may be slow or the connection was lost; safe to retry", "api_error");

@@ -14,6 +14,7 @@
 // The model sits behind LmBackend, so the loop and the HTTP layer above it are testable without a GPU.
 
 #include "common/check.hpp"
+#include "common/log.hpp"
 #include "runtime/paged_state.hpp"  // PagedState, in the paged-state calls below
 #include "serve/capture.hpp"
 #include "serve/output_parser.hpp"
@@ -543,11 +544,15 @@ struct GenerationRequest {
     bool parallel_tool_calls = true;         // false: ban <tool_call> after first completed call
     // Optional stripped-line-number tool-response tokens (separated by -1 sentinels) for SuffixIndex lookup_view.
     std::vector<int32_t> suffix_lookup_tokens;
-    int64_t id = 0;       // the HTTP layer's request id, for log lines ("Request <id>"); 0 = none given
+    int64_t id = 0;       // the HTTP layer's request id, every log line's req=<id>; 0 = none given
     bool stream = false;  // for the log only (the HTTP layer streams or not)
-    // The HTTP layer's rows for the top of the request's log block (label, text; an empty label goes on the row
-    // above), printed by the engine thread when the request starts - so they never land inside another request's block.
-    std::vector<std::pair<std::string, std::string>> log_header;
+    // The HTTP layer's fields for the request's log lines, printed by the slot's worker when the request starts (left
+    // empty when info is off): `route` (method, path, stream) and `start` (max, T, ...) frame the info line's prompt /
+    // cached counts - "start   POST /v1/chat/completions stream=1 prompt=3379 cached=0 max=1024 T=0"; `detail` is
+    // the debug "request" line (client, body, model, sampling, format, vision).
+    struct Log {
+        std::vector<LogField> route, start, detail;
+    } log;
 };
 
 // What the engine feeds when a thinking budget is spent: Qwen's documented early-stop text, then the think close.
@@ -571,6 +576,47 @@ constexpr int64_t kMtpMaxDraft = 4;  // rejection-point buckets: j = 0, 1, 2 and
 // GenerationResult::error_type of a request the spent K/V generation budget refused (KvBudgetExhausted): the
 // HTTP layer answers 503 with this as the OpenAI error type.
 constexpr const char *kErrorKvBudget = "kv_budget_exhausted";
+
+// Another slot's request that ran concurrently with this request (prefill and/or decode).
+struct PeerOverlap {
+    int64_t req = 0;      // peer request id
+    int slot = -1;        // peer slot index
+    bool prefill = false; // peer was prefilling while this request was active
+    bool decode = false;  // peer was decoding while this request was active
+};
+
+inline void record_peer(std::vector<PeerOverlap> &peers, int64_t req_id, int slot, bool prefill, bool decode) {
+    if (req_id <= 0 || (!prefill && !decode)) return;
+    for (PeerOverlap &p : peers) {
+        if (p.req == req_id) {
+            p.prefill |= prefill;
+            p.decode |= decode;
+            return;
+        }
+    }
+    peers.push_back({req_id, slot, prefill, decode});
+}
+
+inline LogField log_peers_field(const std::vector<PeerOverlap> &peers) {
+    if (peers.empty()) return {};
+    LogField f;
+    f.text = "with=";
+    f.json = "\"peers\":[";
+    for (size_t i = 0; i < peers.size(); ++i) {
+        const PeerOverlap &p = peers[i];
+        if (i > 0) {
+            f.text += ',';
+            f.json += ',';
+        }
+        const char *tag = (p.prefill && p.decode) ? "p+d" : p.prefill ? "p" : "d";
+        const char *phase = (p.prefill && p.decode) ? "prefill+decode" : p.prefill ? "prefill" : "decode";
+        f.text += "req" + std::to_string(p.req) + "(" + tag + ")";
+        f.json += "{\"req\":" + std::to_string(p.req) + ",\"slot\":" + std::to_string(p.slot) +
+                  ",\"phase\":\"" + phase + "\"}";
+    }
+    f.json += ']';
+    return f;
+}
 
 struct GenerationResult {
     std::string finish_reason;  // stop | length | tool_calls | cancelled | error
@@ -598,6 +644,8 @@ struct GenerationResult {
     int64_t think_nudges = 0;          // thinking nudges fed (serve/think_nudge.hpp)
     int64_t think_end_blocked = 0;     // rows where the guard took out an end of turn that was the top token
     int64_t think_closed_for_call = 0;  // think blocks closed ahead of a tool call begun inside them (think_close_on_call)
+    std::vector<PeerOverlap> concurrent_peers;  // other slots active during this request's turn
+    int64_t shared_prefill_chunks = 0;          // prefill chunks clamped to shared_chunk due to decoding peers
 };
 
 // Where the prefill stands (GenerationSink::on_prefill): `processed` of the prompt's `total` tokens are in the KV
@@ -767,8 +815,8 @@ public:
         // refused. strix_server stops serving and exits non-zero, for its supervisor to restart it. Empty: the
         // engine only refuses.
         std::function<void(const std::string &)> on_fatal;
-        // Non-empty: what startup turned down (serve/memory_plan.hpp, low-memory adapt). Every request's log block
-        // carries it as a "performance degraded" WARNING row, and /health reports it.
+        // Non-empty: what startup turned down (serve/memory_plan.hpp, low-memory adapt). Startup warns about it, every
+        // request's debug lines carry it ("degraded"), and /health reports it.
         std::string degraded;
         // Close the think block before a tool call begun inside it (config think-close-on-call): a
         // <tool_call> sampled right after a newline while the think block is open is reasoning text to the parser,
@@ -890,7 +938,7 @@ private:
         GenerationRequest req;
         std::shared_ptr<GenerationSink> sink;
         double enqueued;
-        std::string slot_why;  // why dispatch picked its slot (the block's "slot" row; several slots only)
+        std::string slot_why;  // why dispatch picked its slot (the debug "slot" line; several slots only)
         // Set right before on_done is called (run()'s finish, or the worker's last-line guard): the guard
         // delivers the error result only when no delivery has happened, so a request gets it exactly once.
         bool result_sent = false;
@@ -925,7 +973,9 @@ private:
         bool needs_reset = false;     // the worker's guard saw an error escape the request path: reset before the
                                       // next job (the slot's thread only) - an unclean state must not carry over
         bool in_turn = false;         // currently executing a turn (post-queue prefill + decode); under mu_
+        bool in_prefill = false;      // currently in prefill phase (begin_turn -> begin_decode/end_turn); under mu_
         bool in_decode = false;       // currently inside decode loop; under mu_
+        std::vector<PeerOverlap> peers;  // peers that overlapped with current turn; under mu_
         double turn_start = 0;        // steady clock when current turn started; under mu_
         double decode_start = 0;      // steady clock when current decode started; under mu_
         int64_t turn_requests = 0;    // under mu_
@@ -944,9 +994,10 @@ private:
     void worker(Slot &sl);
     void run(Job &job, Slot &sl);
     void begin_turn(Slot &sl, double t);
-    void end_turn(Slot &sl, double t);
+    void end_turn(Slot &sl, double t, std::vector<PeerOverlap> *peers_out = nullptr);
     void begin_decode(Slot &sl, double t);
     void end_decode(Slot &sl, double t);
+    std::vector<PeerOverlap> snapshot_active_peers(const Slot &sl) const;
     // The 60-second ring (all under mu_): rotate clears the bins the clock passed; wall_fold folds
     // [wall_flush_t_, t] into the bins' wall_* with the current active counts (call before changing them);
     // win_step ticks a decode step (its dt, tokens, verify forwards into the current bin); win_finish lands a
@@ -980,12 +1031,12 @@ private:
     // Turn, else the host copy. hold_turn: a Turn the park route would take is held in the slot instead
     // (Slot::pending) - the request-end save; flush_pending_turn passes false. True when an entry was put.
     bool save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, PromptCache::Kind kind, const char *what,
-                    bool one_shot, int64_t req_id, int &rows, bool hold_turn, bool allow_park = true);
+                    bool one_shot, int64_t req_id, bool hold_turn, bool allow_park = true);
     // Resume points (PromptCache "Resume points"): on when the cache keeps them and the backend has small states.
     bool points_on(const Slot &sl) const;
     // One resume point: the small half of the slot's snapshot `slot` at n (tokens[0, n) its key) into the cache.
     // Skipped (logged) when the snapshot is not there or no longer valid, or the RAM rule has no room. True if put.
-    bool save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, const char *what, int64_t req_id, int &rows);
+    bool save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, const char *what, int64_t req_id);
     // Parks the held Turn into the prompt cache (why: for the log) - before another conversation takes the slot,
     // and at shutdown. A failure loses that entry and resets the slot; it never fails the caller's request.
     // allow_park false: the copy route even where a park could go (the soft K/V reset - a park would only be

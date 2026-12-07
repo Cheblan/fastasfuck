@@ -6,6 +6,7 @@
 
 #include "common/check.hpp"
 #include "common/hip_check.hpp"
+#include "common/log.hpp"
 #include "kernels/linear_ht4.hpp"
 #include "kernels/linear_q4.hpp"
 #include "kernels/linear_q5.hpp"
@@ -171,8 +172,8 @@ inline void repack_to_panel16(const std::vector<QWeightView *> &tensors, const c
     }
     STRIX_HIP_CHECK(hipStreamSynchronize(nullptr), "panel16 repack sync");
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    std::fprintf(stderr, "[%s] repacked %zu tensors (%.2f GiB) to Panel16 in %.1f ms\n", tag, eligible.size(),
-                 (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
+    slog(LogLevel::Debug, "startup: [%s] repacked %zu tensors (%.2f GiB) to Panel16 in %.1f ms", tag, eligible.size(),
+         (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
 }
 
 // The same for a chunk-major weight (hc_mix_up's W_up).
