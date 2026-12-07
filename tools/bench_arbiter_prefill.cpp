@@ -84,10 +84,11 @@ public:
     Top2 forward_mtp_top2(int, int32_t, int64_t, float) override { return {}; }  // a free draft (decode_step)
 };
 
-// One decode step of a slot. With --continue-decoding it starts with a draft, free here, as every verify of the
-// engine's follows the MTP head's draft: a draft waits for the GPU, so no verify is queued behind a running batch.
-// With bare verifies a slot that joins the decoders late can stay out of turn with them: the two groups then alternate
-// for good, and as a verify is always pending, no prefill runs again (seen on 72243e9 as well).
+// One decode step of a slot. With --continue-decoding it starts with a draft, free here: a draft waits for the GPU, so
+// no verify is queued behind a running batch. With bare verifies a slot that joins the decoders late can stay out of
+// turn with them: the two groups then alternate for good, and as a verify is always pending, no prefill runs again.
+// That is older than the prefill ordering (5c8d14f does it too). The engine sends bare verifies as well (a step with no
+// draft; the cost gate may stop before the first draft call), so a server may reach it; not reproduced against it.
 void decode_step(SeqBackend &sb) {
     if (g_continue_decoding) sb.forward_mtp_top2(1, 0, 1.0f);
     sb.forward_verify_rows({1, 2, 3, 4}, 4, false, 0);
