@@ -567,15 +567,15 @@ int main() {
     test_evict_only_mode();
     test_config_options();
     test_slot_lru_scoring();
-    test_ram_only_evicts_turn_before_system();
-    test_write_fail_sets_no_room();
-    test_readonly_dir_fails_fast();
     test_points_log_spaced_on_a_long_chain();
     test_points_of_a_stale_chain_go_first();
     test_points_branch_after_an_edit();
     test_points_of_a_left_branch_go_stale();
     test_points_under_memory_pressure();
     test_points_newest_is_kept();
+    test_ram_only_evicts_turn_before_system();
+    test_write_fail_sets_no_room();
+    test_readonly_dir_fails_fast();
     std::printf("All prompt cache & slot LRU tests passed!\n");
     return 0;
 }
