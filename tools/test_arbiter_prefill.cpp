@@ -31,6 +31,7 @@ using namespace std::chrono_literals;
 class FakeBackend : public LmBackend {
 public:
     std::function<void(int seq)> on_forward, on_snapshot;
+    std::function<void(size_t runs)> on_keep_batch;
     std::atomic<bool> broken{false};
 
     int n_seqs() const override { return 8; }
@@ -67,6 +68,9 @@ public:
         return std::vector<LogitRows>(runs.size());
     }
     void keep_verify(int, int64_t, int32_t) override {}
+    void keep_verify_batch(const std::vector<VerifyResolve> &runs) override {
+        if (on_keep_batch) on_keep_batch(runs.size());
+    }
     void drop_verify(int) override {}
     bool failed() const override { return broken; }
 };
@@ -532,6 +536,52 @@ void test_no_hold_when_a_turn_is_due() {
     std::printf("  [PASS] test_no_hold_when_a_turn_is_due\n");
 }
 
+// resolve_verify's batch is no call of run(): the batch itself has to wake the prefill behind it. A few tries for the
+// two resolutions to land in one batch.
+void test_batched_resolve_wakes_a_prefill() {
+    size_t batched = 0;
+    for (int attempt = 0; attempt < 5 && batched != 2; ++attempt) {
+        Slots t;
+        t.be.on_keep_batch = [&](size_t runs) {
+            std::this_thread::sleep_for(1ms);  // the prefill, woken as the resolutions queued, is asleep again
+            batched = runs;
+        };
+        std::atomic<bool> held{false}, release{false}, resolve{false};
+        std::atomic<int> verified{0};
+        std::thread blocker([&] {
+            t.arb.run(6, GpuArbiter::Kind::Call, [&] {
+                held = true;
+                while (!release) std::this_thread::sleep_for(50us);
+            });
+        });
+        wait_for("the held GPU", [&] { return held.load(); });
+        std::vector<std::thread> decoders;
+        for (int seq : {1, 2}) {
+            t.arb.set_decoding(seq, true);
+            decoders.emplace_back([&, seq] {
+                t.s[(size_t)seq]->forward_verify_rows({1, 2}, 2, false, 0);
+                ++verified;
+                while (!resolve) std::this_thread::sleep_for(50us);
+                t.s[(size_t)seq]->keep_verify();
+            });
+        }
+        std::this_thread::sleep_for(5ms);  // both verifies are pending: one batch
+        release = true;
+        blocker.join();
+        wait_for("both verifies", [&] { return verified == 2; });
+        t.arb.set_decoding(1, false), t.arb.set_decoding(2, false);  // no verify quantum: only the resolutions are left
+        std::thread waiting([&] { prefill(*t.s[0], 1024); });
+        wait_for("the waiting prefill", [&] { return t.arb.prefill_waiting_count() == 1; });
+        resolve = true;
+        within("a prefill behind a batched resolve", 5s, [&] {
+            waiting.join();
+            for (std::thread &d : decoders) d.join();
+        });
+    }
+    STRIX_CHECK(batched == 2, "the two resolutions never ran as one batch");
+    std::printf("  [PASS] test_batched_resolve_wakes_a_prefill\n");
+}
+
 // Slots doing random requests at once - prefill chunks, decode steps with their own long forwards, failures and
 // resets, cancelled requests, host gaps on both sides of the hold - under the watchdog.
 void test_stress() {
@@ -539,11 +589,18 @@ void test_stress() {
         FakeBackend be;
         GpuArbiter arb(be);
         std::atomic<uint32_t> calls{0};
-        std::atomic<int> chunks{0}, failures{0};
+        std::atomic<int> chunks{0}, failures{0}, batches{0};
         be.on_forward = [&](int) {
             const uint32_t n = ++calls;
             std::this_thread::sleep_for(std::chrono::microseconds(n % 7 * 10));
             if (n % 97 == seed) {
+                be.broken = true;
+                ++failures;
+                throw std::runtime_error("injected");
+            }
+        };
+        be.on_keep_batch = [&](size_t) {
+            if (++batches % 31 == (int)seed) {
                 be.broken = true;
                 ++failures;
                 throw std::runtime_error("injected");
@@ -583,9 +640,10 @@ void test_stress() {
                 });
             for (std::thread &th : threads) th.join();
         });
-        STRIX_CHECK(chunks > 0 && failures > 0, "stress: ", chunks.load(), " chunks, ", failures.load(), " failures");
-        std::printf("  [PASS] test_stress seed %u (%d prefill chunks, %d injected failures)\n", seed, chunks.load(),
-                    failures.load());
+        STRIX_CHECK(chunks > 0 && failures > 0 && batches >= (int)seed, "stress: ", chunks.load(), " chunks, ",
+                    batches.load(), " batched resolves, ", failures.load(), " failures");
+        std::printf("  [PASS] test_stress seed %u (%d prefill chunks, %d batched resolves, %d injected failures)\n", seed,
+                    chunks.load(), batches.load(), failures.load());
     }
 }
 
@@ -611,6 +669,7 @@ int main(int argc, char **argv) {
         {"holder_calls_do_not_extend_the_hold", test_holder_calls_do_not_extend_the_hold},
         {"pass_bound_with_holds", test_pass_bound_with_holds},
         {"no_hold_when_a_turn_is_due", test_no_hold_when_a_turn_is_due},
+        {"batched_resolve_wakes_a_prefill", test_batched_resolve_wakes_a_prefill},
         {"stress", test_stress},
     };
     for (const auto &[name, test] : tests) {
