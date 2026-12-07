@@ -17,6 +17,8 @@ GpuArbiter::GpuArbiter(LmBackend &be)
     : be_(be),
       epoch_((size_t)be.n_seqs(), 0),
       last_prefill_batch_(-prefill_yield_batches_),
+      prefill_rows_((size_t)be.n_seqs(), 0),
+      prefill_passed_((size_t)be.n_seqs(), 0),
       concurrent_((size_t)be.n_seqs(), 0),
       slot_draft_ms_((size_t)be.n_seqs(), 0.0),
       last_verify_bucket_((size_t)be.n_seqs(), 1) {
@@ -72,22 +74,38 @@ bool GpuArbiter::can_run_locked(int seq, Kind kind) const {
 
     // Deficit Round Robin Event-Driven Quantum Interleaving:
     // If other slots are actively decoding and this slot is running an exclusive prefill chunk (not decoding itself),
-    // it must yield until active decode slots complete their quantum of verify batches.
-    if (kind == Kind::Prefill && others_decoding_locked(seq) && !decoding_.count(seq)) {
-        if (stats_.verify_batches - last_prefill_batch_ < prefill_yield_batches_) {
+    // it must yield until active decode slots complete their quantum of verify batches. Concurrent prefill slots then
+    // take their turns (prefill_turn_locked), with or without decoding slots.
+    if (kind == Kind::Prefill && !decoding_.count(seq)) {
+        if (others_decoding_locked(seq) && stats_.verify_batches - last_prefill_batch_ < prefill_yield_batches_) {
             return false;  // yield GPU until active decode slots run their verify batch quantum
         }
-        // Fair round-robin across concurrent prefill slots:
-        // If this slot was the last one to run a prefill chunk and another prefill slot is waiting, let the other run first.
-        if (last_prefill_seq_ == seq && prefill_waiting_.size() > 1) {
-            for (int s : prefill_waiting_) {
-                if (s != seq && !decoding_.count(s)) {
-                    return false;
-                }
-            }
-        }
+        return prefill_turn_locked(seq);
     }
 
+    return true;
+}
+
+// Only prefills outside decode compete: they pass or fail every other gate of can_run_locked together, so the one
+// picked here can run.
+bool GpuArbiter::prefill_turn_locked(int seq) const {
+    // With p passes and k waiters passed over as often or more, p + k > kPrefillMaxPasses leaves no turn to give
+    // away: only those k compete (several can fall due together, so this starts before p reaches the bound).
+    int must = 0;
+    for (int s : prefill_waiting_) {
+        if (decoding_.count(s)) continue;
+        const int p = prefill_passed_[(size_t)s];
+        int k = 0;
+        for (int o : prefill_waiting_) k += !decoding_.count(o) && prefill_passed_[(size_t)o] >= p;
+        if (p + k > kPrefillMaxPasses) must = std::max(must, p);
+    }
+    if (prefill_passed_[(size_t)seq] < must) return false;
+    const int64_t rows = prefill_rows_[(size_t)seq];
+    for (int s : prefill_waiting_) {
+        if (s == seq || decoding_.count(s) || prefill_passed_[(size_t)s] < must) continue;
+        const int64_t other = prefill_rows_[(size_t)s];
+        if (other < rows || (other == rows && last_prefill_seq_ == seq)) return false;
+    }
     return true;
 }
 
@@ -95,7 +113,7 @@ bool GpuArbiter::poisoned_locked(int seq) const {
     return failed_ || epoch_[(size_t)seq] != failures_;
 }
 
-bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f) {
+bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f, int64_t rows) {
     std::unique_lock<std::mutex> lock(mu_);
     // A Hint is advisory (reads, prefetches): after a failed call there is nothing trustworthy left to read,
     // so it skips f and reports false instead of throwing - an advisory call must never be what takes a worker
@@ -114,9 +132,16 @@ bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f) {
     }
     if (prefill) {
         prefill_waiting_.erase(waiting_prefill);
-        if (!decoding_.count(seq)) {
+        // Passes count only while waiting: a newly queued prefill has none, so queueing never has to wake the others.
+        prefill_passed_[(size_t)seq] = 0;
+        if (poisoned_locked(seq)) {
+            cv_.notify_all();  // refused below, without running: a prefill that yielded to it has to look again
+        } else if (!decoding_.count(seq)) {
             last_prefill_batch_ = stats_.verify_batches;
             last_prefill_seq_ = seq;
+            prefill_rows_[(size_t)seq] += rows;
+            for (int s : prefill_waiting_)
+                if (!decoding_.count(s)) ++prefill_passed_[(size_t)s];
         }
     }
     if (kind == Kind::Hint && poisoned_locked(seq)) return false;  // poisoned while waiting: same skip
@@ -618,6 +643,18 @@ void GpuArbiter::resolve_verify(int seq, int64_t rows, int32_t carry, bool drop)
     if (err) std::rethrow_exception(err);
 }
 
+void GpuArbiter::begin_request(int seq) {
+    std::lock_guard<std::mutex> lock(mu_);
+    STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::begin_request: seq ", seq, ", expected 0..",
+                epoch_.size() - 1);
+    prefill_rows_[(size_t)seq] = 0;  // seq isn't waiting, nobody compares against it: nobody to wake
+}
+
+int GpuArbiter::prefill_waiting_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return (int)prefill_waiting_.size();
+}
+
 void GpuArbiter::set_decoding(int seq, bool on) {
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -815,8 +852,8 @@ LogitRows SeqBackend::forward_rows(const std::vector<int32_t> &ids, int64_t n_lo
                                    const LogitMasks *masks) {
     LogitRows l;
     const GpuArbiter::Kind k = (ids.size() > 128) ? GpuArbiter::Kind::Prefill : GpuArbiter::Kind::Call;
-    arb_.run(seq_, k,
-             [&] { l = arb_.backend().forward_rows(seq_, ids, n_logits, cands, n_valid, masks); });
+    arb_.run(seq_, k, [&] { l = arb_.backend().forward_rows(seq_, ids, n_logits, cands, n_valid, masks); },
+             (int64_t)ids.size());
     return l;
 }
 
@@ -835,7 +872,7 @@ LogitRows SeqBackend::forward_image_prefill(const std::vector<int32_t> &ids, con
     LogitRows l;
     arb_.run(seq_, GpuArbiter::Kind::Prefill, [&] {
         l = arb_.backend().forward_image_prefill(seq_, ids, image, pos3, n_logits, cands, n_valid, masks);
-    });
+    }, (int64_t)ids.size());
     return l;
 }
 
