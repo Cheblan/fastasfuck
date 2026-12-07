@@ -51,14 +51,37 @@ void ThinkWatch::observe(int32_t id, const std::string &text) {
     for (char c : text) {
         para_ = c == '\n' && tail_ == '\n';
         tail_ = c;
+        const unsigned char b = (unsigned char)c;
+        if ((b & 0xC0) == 0x80) {
+            if (utf8_rem_ > 0) --utf8_rem_;
+        } else if (b < 0x80) {
+            utf8_rem_ = 0;
+        } else if ((b & 0xE0) == 0xC0) {
+            utf8_rem_ = 1;
+        } else if ((b & 0xF0) == 0xE0) {
+            utf8_rem_ = 2;
+        } else if ((b & 0xF8) == 0xF0) {
+            utf8_rem_ = 3;
+        } else {
+            utf8_rem_ = 0;
+        }
     }
     if (!text.empty() && text.back() != '\n') para_ = false;
     if (armed_at_ < 0 && nudges_ < p_.max_nudges && condition()) armed_at_ = n_;
 }
 
+bool ThinkWatch::is_unsafe_tail() const {
+    return utf8_rem_ > 0 || tail_ == ' ' || tail_ == '\t' || tail_ == '\r' || tail_ == '\f' || tail_ == '\v';
+}
+
 int ThinkWatch::due() const {
     if (armed_at_ < 0) return 0;
-    return para_ || n_ - armed_at_ >= p_.boundary_wait ? nudges_ + 1 : 0;
+    if (para_) return nudges_ + 1;
+    const int64_t waited = n_ - armed_at_;
+    if (waited < p_.boundary_wait) return 0;
+    constexpr int64_t kMaxUnsafeWait = 32;
+    if (is_unsafe_tail() && waited < p_.boundary_wait + kMaxUnsafeWait) return 0;
+    return nudges_ + 1;
 }
 
 void ThinkWatch::fired() {
@@ -66,7 +89,7 @@ void ThinkWatch::fired() {
     if (nudges_ == 0) first_at_ = n_;
     ++nudges_;
     armed_at_ = -1;
-    para_ = true, tail_ = '\n';  // the nudge text ends with a paragraph break
+    para_ = true, tail_ = '\n', utf8_rem_ = 0;  // the nudge text ends with a paragraph break
 }
 
 }  // namespace strix

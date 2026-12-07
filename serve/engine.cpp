@@ -92,6 +92,8 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
       masker_(tok, backend.logits_row()),
       thinking_stop_(tok.encode(kThinkingStop)),
       nudge_{tok.encode(think_nudge1_text(options.think_nudge_wording)), tok.encode(kThinkNudge2)},
+      nudge_nl_{tok.encode(std::string("\n\n") + think_nudge1_text(options.think_nudge_wording)),
+                tok.encode(std::string("\n\n") + kThinkNudge2)},
       think_close_(tok.encode(kThinkCloseBeforeCall)),
       call_begin_(tok.id_of("<tool_call>")) {
     STRIX_CHECK(backend.logits_row() >= tok.size(), "Engine: logits rows of ", backend.logits_row(),
@@ -101,11 +103,14 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
                 backend.max_chunk(), " (the thinking stop is ", thinking_stop_.size(), " tokens), capacity ", backend.capacity());
     STRIX_CHECK(std::count(thinking_stop_.begin(), thinking_stop_.end(), tok.id_of("</think>")) == 1,
                 "Engine: the thinking stop text doesn't tokenize to exactly one </think>");
-    for (const auto &n : nudge_)
-        STRIX_CHECK(!n.empty() && (int64_t)n.size() <= backend.max_chunk() &&
-                        std::count(n.begin(), n.end(), tok.id_of("</think>")) == 0,
-                    "Engine: a thinking nudge tokenizes to ", n.size(), " tokens (backend chunk ", backend.max_chunk(),
-                    ") or contains </think> - it must leave the think block open");
+    for (const auto *arr : {nudge_, nudge_nl_})
+        for (int i = 0; i < 2; ++i) {
+            const auto &n = arr[i];
+            STRIX_CHECK(!n.empty() && (int64_t)n.size() <= backend.max_chunk() &&
+                            std::count(n.begin(), n.end(), tok.id_of("</think>")) == 0,
+                        "Engine: a thinking nudge tokenizes to ", n.size(), " tokens (backend chunk ", backend.max_chunk(),
+                        ") or contains </think> - it must leave the think block open");
+        }
     STRIX_CHECK(!think_close_.empty() && think_close_.front() == think_end_ &&
                     std::count(think_close_.begin(), think_close_.end(), think_end_) == 1 &&
                     (int64_t)think_close_.size() + 1 <= backend.max_chunk(),
@@ -1817,7 +1822,7 @@ void Engine::run(Job &job, Slot &sl) {
             // Not while a carried token waits (as above).
             if (carry < 0 && options_.think_nudge && parser.in_reasoning()) {
                 if (const int d = watch.due()) {
-                    const std::vector<int32_t> &nt = nudge_[d - 1];
+                    const std::vector<int32_t> &nt = watch.needs_newline() ? nudge_nl_[d - 1] : nudge_[d - 1];
                     const int64_t n = (int64_t)nt.size();
                     if (res.completion_tokens + n < req.max_tokens) {
                         LogEvent(LogLevel::Info, "nudge")
