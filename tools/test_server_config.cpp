@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -161,6 +162,80 @@ void test_secret_options() {
     std::printf("  [PASS] test_secret_options\n");
 }
 
+struct EnvGuard {
+    std::string key;
+    bool had = false;
+    std::string prev;
+    explicit EnvGuard(const char *k) : key(k) {
+        if (const char *v = std::getenv(k)) had = true, prev = v;
+    }
+    ~EnvGuard() {
+        if (had) ::setenv(key.c_str(), prev.c_str(), 1);
+        else ::unsetenv(key.c_str());
+    }
+};
+
+void test_tilde_path_expansion() {
+    TempDir dir("tilde");
+    EnvGuard home_guard("HOME");
+    ::setenv("HOME", dir.path.c_str(), 1);
+
+    const std::string conf = dir.path + "/tilde.conf";
+    write_file_str(conf,
+                   "weights = ~/models/w.faf\n"
+                   "lm-head-lora = ~/loras/peft\n"
+                   "prompt-cache-dir = ~\n"
+                   "capture-dir = off\n");
+
+    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    s.load({"--config", "~/tilde.conf"});
+    STRIX_CHECK(s.text("weights") == dir.path + "/models/w.faf", "weights tilde expansion failed: ", s.text("weights"));
+    STRIX_CHECK(s.text("lm-head-lora") == dir.path + "/loras/peft", "lm-head-lora tilde expansion failed");
+    STRIX_CHECK(s.text("prompt-cache-dir") == dir.path, "bare ~ expansion failed: ", s.text("prompt-cache-dir"));
+    STRIX_CHECK(s.text("capture-dir").empty(), "capture-dir = off must stay off");
+
+    // Trailing slash on HOME must not produce double slashes.
+    const std::string home_slash = dir.path + "/";
+    ::setenv("HOME", home_slash.c_str(), 1);
+    ServerSettings s_slash(fastasfuck_server_options("/tmp/models"));
+    s_slash.load({"--config", "~/tilde.conf"});
+    STRIX_CHECK(s_slash.text("weights") == dir.path + "/models/w.faf",
+                "trailing-slash HOME produced bad path: ", s_slash.text("weights"));
+
+    // CLI flags also expand ~/.
+    ServerSettings cli(fastasfuck_server_options("/tmp/models"));
+    cli.load({"--weights", "~/cli/w.faf", "--lm-head-lora", "off"});
+    STRIX_CHECK(cli.text("weights") == dir.path + "/cli/w.faf", "CLI weights tilde expansion failed");
+    STRIX_CHECK(cli.text("lm-head-lora").empty(), "CLI lm-head-lora = off must stay off");
+
+    // Real relative paths and ~user syntax remain rejected in config files.
+    const std::string bad_conf = dir.path + "/bad.conf";
+    for (const char *bad : {"weights = models/w.faf\n", "weights = ./models/w.faf\n", "weights = ~other/w.faf\n"}) {
+        write_file_str(bad_conf, bad);
+        ServerSettings bad_s(fastasfuck_server_options("/tmp/models"));
+        bool threw = false;
+        try {
+            bad_s.load({"--config", bad_conf});
+        } catch (const std::exception &) {
+            threw = true;
+        }
+        STRIX_CHECK(threw, "relative/other-user path must still be rejected: ", bad);
+    }
+
+    // Unset HOME must fail cleanly when expanding ~/.
+    ::unsetenv("HOME");
+    write_file_str(bad_conf, "weights = ~/models/w.faf\n");
+    ServerSettings no_home(fastasfuck_server_options("/tmp/models"));
+    bool threw_home = false;
+    try {
+        no_home.load({"--config", bad_conf});
+    } catch (const std::exception &ex) {
+        threw_home = std::string(ex.what()).find("HOME") != std::string::npos;
+    }
+    STRIX_CHECK(threw_home, "unset HOME must fail mentioning HOME");
+    std::printf("  [PASS] test_tilde_path_expansion\n");
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +245,7 @@ int main() {
     test_lm_head_lora_options();
     test_log_format_option();
     test_secret_options();
+    test_tilde_path_expansion();
     std::printf("All server config tests passed!\n");
     return 0;
 }

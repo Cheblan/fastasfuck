@@ -49,6 +49,18 @@ const char *placeholder(ConfigOption::Kind k) {
     return "?";
 }
 
+std::string expand_tilde(const std::string &path, const std::string &where) {
+    if (path != "~" && !(path.size() >= 2 && path[0] == '~' && path[1] == '/')) return path;
+    const char *home = std::getenv("HOME");
+    STRIX_CHECK(home != nullptr && home[0] == '/', where, ": cannot expand '~' in '", path,
+                "' (HOME is unset or not an absolute path)");
+    std::string h(home);
+    while (h.size() > 1 && h.back() == '/') h.pop_back();
+    if (path.size() == 1) return h;
+    if (h == "/") return path.substr(1);
+    return h + path.substr(1);
+}
+
 }  // namespace
 
 ServerSettings::ServerSettings(std::vector<ConfigOption> options) : options_(std::move(options)) {
@@ -101,8 +113,9 @@ void ServerSettings::validate(size_t i, const std::string &value, const std::str
     }
 }
 
-void ServerSettings::load_file(const std::string &path) {
-    STRIX_CHECK(!path.empty(), "ServerSettings::load_file: empty path");
+void ServerSettings::load_file(const std::string &raw_path) {
+    STRIX_CHECK(!raw_path.empty(), "ServerSettings::load_file: empty path");
+    const std::string path = expand_tilde(raw_path, "config file");
     std::ifstream f(path);
     STRIX_CHECK(f.good(), "config file '", path, "': can't open it for reading");
     std::vector<std::string> seen_at(options_.size());  // "LINE" where each key was set
@@ -128,13 +141,16 @@ void ServerSettings::load_file(const std::string &path) {
         STRIX_CHECK(!value.empty(), where, ": ", key, " has an empty value; expected ", placeholder(options_[target_i].kind));
         validate(target_i, value, where);
         const ConfigOption::Kind k = options_[target_i].kind;
-        if (k == ConfigOption::Kind::Path || (k == ConfigOption::Kind::PathOrOff && value != "off"))
-            STRIX_CHECK(value[0] == '/', where, ": ", key, " = '", value,
-                        "' is relative; expected an absolute path (a file's paths can't depend on the working directory)");
+        std::string resolved = value;
+        if (k == ConfigOption::Kind::Path || (k == ConfigOption::Kind::PathOrOff && value != "off")) {
+            resolved = expand_tilde(value, where + ": " + key);
+            STRIX_CHECK(resolved[0] == '/', where, ": ", key, " = '", value,
+                        "' is relative; expected an absolute path or ~/... (a file's paths can't depend on the working directory)");
+        }
         seen_at[target_i] = std::to_string(line);
         seen_at[i] = std::to_string(line);
         const std::string base = std::filesystem::path(path).filename().string();
-        settings_[target_i] = {value, (base.empty() ? path : base) + ":" + std::to_string(line)};
+        settings_[target_i] = {resolved, (base.empty() ? path : base) + ":" + std::to_string(line)};
     }
     STRIX_CHECK(f.eof(), "config file '", path, "': read error");
 }
@@ -161,7 +177,7 @@ void ServerSettings::load(const std::vector<std::string> &args) {
         const std::string name = k.substr(2);
         if (name == "config") {
             STRIX_CHECK(!v.empty(), "command line: --config is empty; expected a path");
-            config_paths_.push_back(v);
+            config_paths_.push_back(expand_tilde(v, "command line: --config"));
             continue;
         }
         STRIX_CHECK(name != "mtp-vocab",
@@ -173,9 +189,13 @@ void ServerSettings::load(const std::vector<std::string> &args) {
         const size_t target_i = options_[i].alias_for.empty() ? i : index(options_[i].alias_for, "load");
         STRIX_CHECK(!flagged[target_i], "command line: ", k, " given twice (or '", options_[target_i].name, "' already set)");
         validate(target_i, v, "command line");
+        std::string resolved = v;
+        const ConfigOption::Kind opt_kind = options_[target_i].kind;
+        if (opt_kind == ConfigOption::Kind::Path || (opt_kind == ConfigOption::Kind::PathOrOff && v != "off"))
+            resolved = expand_tilde(v, "command line: " + k);
         flagged[target_i] = true;
         flagged[i] = true;
-        flags.emplace_back(target_i, v);
+        flags.emplace_back(target_i, std::move(resolved));
     }
     for (const auto &p : config_paths_) load_file(p);
     for (const auto &[i, v] : flags) settings_[i] = {v, "flag"};
