@@ -1157,6 +1157,13 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
     STRIX_HIP_CHECK(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "Qwen4MoeSession: stream");
     const size_t e = es(m_.act());
     const int64_t M = max_tokens, n4 = D.H * D.d, A = D.top_k + 1;
+    if (m_.shared_separate()) {
+        STRIX_HIP_CHECK(hipStreamCreateWithFlags(&sh_stream_, hipStreamNonBlocking), "Qwen4MoeSession: sh_stream");
+        STRIX_HIP_CHECK(hipEventCreateWithFlags(&sh_start_ev_, hipEventDisableTiming), "Qwen4MoeSession: sh_start_ev");
+        STRIX_HIP_CHECK(hipEventCreateWithFlags(&sh_done_ev_, hipEventDisableTiming), "Qwen4MoeSession: sh_done_ev");
+        const int64_t sh_rows = 64;
+        sh_hh_ = DeviceBuffer<uint8_t>((size_t)(sh_rows * D.inter) * e, "shared expert h");
+    }
     cap_blocks_ = capacity / kernels::kQsaBlock + 1;
     const bool q8 = kv == KvFormat::Q8;
     kv8_cap_ = (capacity + kernels::kKv8Group - 1) / kernels::kKv8Group * kernels::kKv8Group;
@@ -1318,6 +1325,13 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
 
 Qwen4MoeSession::~Qwen4MoeSession() {
     drop_ple_pending();
+    if (sh_stream_) {
+        (void)hipStreamSynchronize(sh_stream_);
+        (void)hipStreamDestroy(sh_stream_);
+        sh_stream_ = nullptr;
+    }
+    if (sh_start_ev_) (void)hipEventDestroy(sh_start_ev_);
+    if (sh_done_ev_) (void)hipEventDestroy(sh_done_ev_);
     if (stream_) {
         (void)hipStreamSynchronize(stream_);  // no upload may still read a pinned buffer when it's freed
         (void)hipStreamDestroy(stream_);
@@ -2887,10 +2901,13 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     const bool sep = m_.shared_separate();
     const bool wmma = prefill_math_ == PrefillMath::WmmaBf16;
     // Dense Q4 / Q8 projection: on the matrix units for large enough forwards when switched on.
+    auto lin_s = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act, hipStream_t st) {
+        if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, out_act, st);
+        else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, out_act, st);
+        else kernels::linear_qw(x, w, y, M, act, out_act, st);
+    };
     auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act) {
-        if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, out_act, stream_);
-        else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, out_act, stream_);
-        else kernels::linear_qw(x, w, y, M, act, out_act, stream_);
+        lin_s(x, w, y, M, out_act, stream_);
     };
     const kernels::MoeMath moe_math = wmma ? kernels::MoeMath::WmmaBf16 : kernels::MoeMath::F32;
     // Expert slots per token: top-k + the shared expert's when it's stacked.
@@ -3478,6 +3495,23 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         hc_mix(l.hc_mlp, true, inv_ready);
         show(L + "mlp_in", u_.get(), D.d, pt);
         show(L + "mlp_w_in", w_in_.get(), D.H, ProbeType::F32);
+        const float mlp_w = ablit_ ? ablit_->mlp_w[(size_t)i] : 0.0f;
+        const bool fold_shared = sep && fuse_inv && T >= kGroupedMinTokens;
+        const bool q45_gu = l.gate_up.bits == 4 || l.gate_up.bits == 5;
+        const bool q45_dn = l.down.bits == 4 || l.down.bits == 5;
+        const kernels::MoeMath em =
+            moe_math == kernels::MoeMath::WmmaBf16 && q45_gu && q45_dn ? kernels::MoeMath::WmmaF16 : moe_math;
+        const bool fused_gather = (T < kGroupedMinTokens) || (em == kernels::MoeMath::WmmaF16 && q45_gu);
+        const bool overlap_shared = sep && !probe && fused_gather && T <= 64 && sh_stream_ != nullptr &&
+                                    l.shared_gate_up.bits != 10 && l.shared_down.bits != 10;
+        if (overlap_shared) {
+            STRIX_HIP_CHECK(hipEventRecord(sh_start_ev_, stream_), "sh_start_ev record");
+            STRIX_HIP_CHECK(hipStreamWaitEvent(sh_stream_, sh_start_ev_, 0), "sh_stream wait start");
+            lin_s(u_.get(), l.shared_gate_up, gu_.get(), T, act, sh_stream_);
+            kernels::swiglu(gu_.get(), sh_hh_.get(), T, D.inter, act, sh_stream_);
+            lin_s(sh_hh_.get(), l.shared_down, sh_y_.get(), T, act, sh_stream_);
+            STRIX_HIP_CHECK(hipEventRecord(sh_done_ev_, sh_stream_), "sh_done_ev record");
+        }
         // Router: logits FP32, 512 routed + the shared gate in one [T, 513] output; prefill-sized
         // forwards on the matrix units (exact BF16 products, FP32 sums - only the summation order differs).
         uint32_t *const l_router_err = router_err_.get() + (size_t)i * 3;
@@ -3512,9 +3546,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         };
         // Prefill (the grouped combine, then the injection's fused form): the shared expert's gated add rides in the
         // combine's reduce (kernels::MoeSharedAdd, bit-identical to moe_shared_add after it), so it runs first.
-        const float mlp_w = ablit_ ? ablit_->mlp_w[(size_t)i] : 0.0f;
-        const bool fold_shared = sep && fuse_inv && T >= kGroupedMinTokens;
-        if (fold_shared) shared_expert();
+        if (fold_shared && !overlap_shared) shared_expert();
         const bool can_fuse_inject =
             fold_shared && mlp_w == 0.0f && !probe && act == Act::BF16 && (D.d == 2048 || D.d == 2560) && D.H == 4;
         const kernels::MoeSharedAdd shared_add{
@@ -3532,10 +3564,6 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         bool h_f16 = false;
         if (T >= kGroupedMinTokens) {
             // Q4 and Q5 experts on the matrix units take F16 (with fused SwiGLU and h_f16).
-            const bool q45_gu = l.gate_up.bits == 4 || l.gate_up.bits == 5;
-            const bool q45_dn = l.down.bits == 4 || l.down.bits == 5;
-            const kernels::MoeMath em =
-                moe_math == kernels::MoeMath::WmmaBf16 && q45_gu && q45_dn ? kernels::MoeMath::WmmaF16 : moe_math;
             kernels::moe_group_routes(route_ids_.get(), T, A, Estack, group_ws_.get(), group_ws_bytes_,
                                       l_expert_err, stream_);
             const bool fused = em == kernels::MoeMath::WmmaF16 && q45_gu;
@@ -3550,6 +3578,9 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
                                                           T, A, gu_.get(), act, em, stream_);
                 kernels::swiglu(gu_.get(), hh_.get(), T * A, D.inter, act, stream_);
             }
+            if (overlap_shared && fold_shared) {
+                STRIX_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "stream wait sh_done (fold)");
+            }
             kernels::linear_qw_experts_combine_grouped(hh_.get(), l.down, Estack, route_ids_.get(), route_coef_.get(),
                                                        group_ws_.get(), group_ws_bytes_, group_partial_.get(), T, A,
                                                        y_.get(), act, em, stream_, fold_shared ? &shared_add : nullptr,
@@ -3561,7 +3592,11 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
                                                y_.get(), act, l_expert_err, stream_);
         }
         show(L + "experts_h", hh_.get(), A * D.inter, h_f16 ? ProbeType::F16 : pt);  // the routed experts' down input, T rows of A slots
-        if (sep && !fold_shared) shared_expert();  // then y += sigmoid(its gate logit) * its output
+        if (overlap_shared && !fold_shared) {
+            STRIX_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "stream wait sh_done");
+        } else if (sep && !fold_shared && !overlap_shared) {
+            shared_expert();  // then y += sigmoid(its gate logit) * its output
+        }
         if (can_fuse_inject) {
             inv_ready = true;
         } else if (sep && !fuse_inv && mlp_w == 0.0f) {  // decode / verify: gated add + injection in one launch (bit-identical)
@@ -4236,11 +4271,12 @@ void Qwen4MoeSession::mtp_input(int64_t row_base, int64_t T, const void *prev0) 
     const int64_t n4 = D.H * D.d;
     const Qwen4MoeModel::MtpHead &mtp = m_.mtp();
     const bool wmma = prefill_math_ == PrefillMath::WmmaBf16;
-    auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M) {
-        if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, act, stream_);
-        else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, act, stream_);
-        else kernels::linear_qw(x, w, y, M, act, act, stream_);
+    auto lin_s = [&](const void *x, const QWeightView &w, void *y, int64_t M, hipStream_t st) {
+        if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, act, st);
+        else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, act, st);
+        else kernels::linear_qw(x, w, y, M, act, act, st);
     };
+    auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M) { lin_s(x, w, y, M, stream_); };
     // e = rmsnorm_zc(embed(token)) [T, d]; h = the previous streams, each stream normed [T, H, d].
     const size_t de = (size_t)(row_base * D.d) * e, hde = (size_t)(row_base * n4) * e;
     if (m_.is_embed_q8())
@@ -4562,6 +4598,16 @@ void Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &runs) {
 
     // 9. MLP Hyper-Connection & MoE
     hc_mix(l.hc_mlp, true, mtp_x_.get(), u_.get());
+    const bool overlap_shared = sep && sh_stream_ != nullptr && T <= 16 &&
+                                l.shared_gate_up.bits != 10 && l.shared_down.bits != 10;
+    if (overlap_shared) {
+        STRIX_HIP_CHECK(hipEventRecord(sh_start_ev_, stream_), "mtp sh_start_ev record");
+        STRIX_HIP_CHECK(hipStreamWaitEvent(sh_stream_, sh_start_ev_, 0), "mtp sh_stream wait start");
+        kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), ht4_sc_, T, act, act, sh_stream_);
+        kernels::swiglu(gu_.get(), sh_hh_.get(), T, D.inter, act, sh_stream_);
+        kernels::linear_qw(sh_hh_.get(), l.shared_down, sh_y_.get(), ht4_sc_, T, act, act, sh_stream_);
+        STRIX_HIP_CHECK(hipEventRecord(sh_done_ev_, sh_stream_), "mtp sh_done_ev record");
+    }
     kernels::linear_bf16w(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32, stream_);
     kernels::moe_router(router_logits_.get(), D.experts + 1, T, D.experts, D.top_k,
                         sep ? nullptr : router_logits_.get() + D.experts, D.experts + 1, (int32_t)D.experts,
@@ -4574,9 +4620,13 @@ void Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &runs) {
     kernels::linear_qw_experts_combine(hh_.get(), l.down, Estack, route_ids_.get(), route_coef_.get(), T, A, y_.get(),
                                        act, expert_err_.get(), stream_);
     if (sep) {
-        kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), ht4_sc_, T, act, act, stream_);
-        kernels::swiglu(gu_.get(), hh_.get(), T, D.inter, act, stream_);
-        kernels::linear_qw(hh_.get(), l.shared_down, sh_y_.get(), ht4_sc_, T, act, act, stream_);
+        if (overlap_shared) {
+            STRIX_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "mtp stream wait sh_done");
+        } else {
+            kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), ht4_sc_, T, act, act, stream_);
+            kernels::swiglu(gu_.get(), hh_.get(), T, D.inter, act, stream_);
+            kernels::linear_qw(hh_.get(), l.shared_down, sh_y_.get(), ht4_sc_, T, act, act, stream_);
+        }
         kernels::moe_shared_add_inject(y_.get(), sh_y_.get(), router_logits_.get() + D.experts, D.experts + 1, T, D.d,
                                        (uint32_t)D.experts, mtp_x_.get(), w_in_.get(), D.H, act, router_err_.get(),
                                        stream_);
