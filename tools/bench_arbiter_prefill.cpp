@@ -2,12 +2,15 @@
 // numbers: a prefill chunk of n tokens 58 + 0.297 n ms, a verify batch 45.4 ms): what the order of concurrent
 // prefills does to each prompt's completion and to the decoding slots. Host only, no model, no randomness.
 //
-//   bench_arbiter_prefill [--scale F] [--trials N] [--gap-us N] [--only <scenario letters>]
+//   bench_arbiter_prefill [--scale F] [--trials N] [--gap-us N] [--only <scenario letters>] [--continue-decoding]
 //
 // --scale shrinks the modelled costs (the arbiter's own millisecond waits do not scale with it). --gap-us is the
 // host time a slot spends between its prefill chunks, as the engine does: while it lasts the slot waits for nothing.
 // A decoding slot spends 2 ms on the host between steps (sampling, drafting); with none, a verify would always be
 // pending and the arbiter would never let a prefill in.
+// Without --continue-decoding a finished prompt disappears. With it, it decodes as the decoding slots do until the
+// last prompt is prefilled, as in the server: those still prefilling then take shared chunks and wait for verify
+// batches, so a prompt that finishes sooner also slows them sooner.
 // Prefill chunks as Engine::run cuts them: 4096 tokens, 1024 while another slot decodes.
 
 #include "common/check.hpp"
@@ -19,7 +22,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,6 +40,7 @@ constexpr double kDecodeHostMs = 2.0;
 
 double g_scale = 1.0;
 int g_gap_us = 200;
+bool g_continue_decoding = false;
 
 void sleep_ms(double ms) { std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(ms)); }
 
@@ -78,7 +81,18 @@ public:
         return std::vector<LogitRows>(runs.size());
     }
     void keep_verify(int, int64_t, int32_t) override {}
+    Top2 forward_mtp_top2(int, int32_t, int64_t, float) override { return {}; }  // a free draft (decode_step)
 };
+
+// One decode step of a slot. With --continue-decoding it starts with a draft, free here, as every verify of the
+// engine's follows the MTP head's draft: a draft waits for the GPU, so no verify is queued behind a running batch.
+// With bare verifies a slot that joins the decoders late can stay out of turn with them: the two groups then alternate
+// for good, and as a verify is always pending, no prefill runs again (seen on 72243e9 as well).
+void decode_step(SeqBackend &sb) {
+    if (g_continue_decoding) sb.forward_mtp_top2(1, 0, 1.0f);
+    sb.forward_verify_rows({1, 2, 3, 4}, 4, false, 0);
+    sb.keep_verify();
+}
 
 struct Prompt {
     const char *name;
@@ -99,6 +113,7 @@ struct Run {
     double makespan_s = 0;
     int64_t steps = 0;       // decode steps of all decoding slots within the makespan
     double worst_gap_ms = 0;  // the longest a decoding slot waited from one step to the next
+    int64_t finished_steps = 0;  // --continue-decoding: decode steps of the prompts that finished before the last
 };
 
 Run run(const Scenario &sc) {
@@ -107,14 +122,14 @@ Run run(const Scenario &sc) {
     std::atomic<bool> stop{false};
     std::vector<std::vector<Clock::time_point>> ticks((size_t)sc.decoders);
     std::vector<std::thread> decoders, prefills;
-    std::atomic<int> warm{0};
+    std::atomic<int> warm{0}, unfinished{(int)sc.prompts.size()};
+    std::atomic<int64_t> finished_steps{0};
     for (int d = 0; d < sc.decoders; ++d) arb.set_decoding(4 + d, true);
     for (int d = 0; d < sc.decoders; ++d)
         decoders.emplace_back([&, d] {
             SeqBackend sb(arb, 4 + d);
             for (int64_t n = 0; !stop; ++n) {
-                sb.forward_verify_rows({1, 2, 3, 4}, 4, false, 0);
-                sb.keep_verify();
+                decode_step(sb);
                 ticks[(size_t)d].push_back(Clock::now());
                 if (n == 3) ++warm;
                 sleep_ms(kDecodeHostMs);
@@ -147,10 +162,18 @@ Run run(const Scenario &sc) {
                 if (pos < p.tokens) std::this_thread::sleep_for(std::chrono::microseconds(g_gap_us));
             }
             done[i] = Clock::now();
+            if (--unfinished == 0 || !g_continue_decoding) return;
+            sb.set_decoding(true);
+            for (; unfinished > 0; ++finished_steps) {
+                decode_step(sb);
+                sleep_ms(kDecodeHostMs);
+            }
+            sb.set_decoding(false);
         });
     for (std::thread &t : prefills) t.join();
     stop = true;
     for (std::thread &t : decoders) t.join();
+    r.finished_steps = finished_steps;
 
     const auto secs = [](Clock::duration d) { return std::chrono::duration<double>(d).count(); };
     const Clock::time_point first = *std::min_element(arrived.begin(), arrived.end());
@@ -183,12 +206,19 @@ void report(char id, const std::string &metric, const std::vector<double> &v) {
 int main(int argc, char **argv) {
     int trials = 3;
     std::string only;
-    for (int i = 1; i + 1 < argc; i += 2) {
-        if (!std::strcmp(argv[i], "--scale")) g_scale = std::stod(argv[i + 1]);
-        else if (!std::strcmp(argv[i], "--trials")) trials = std::stoi(argv[i + 1]);
-        else if (!std::strcmp(argv[i], "--gap-us")) g_gap_us = std::stoi(argv[i + 1]);
-        else if (!std::strcmp(argv[i], "--only")) only = argv[i + 1];
-        else STRIX_FAIL("unknown option ", argv[i]);
+    for (int i = 1; i < argc; ++i) {
+        const std::string opt = argv[i];
+        if (opt == "--continue-decoding") {
+            g_continue_decoding = true;
+            continue;
+        }
+        STRIX_CHECK(i + 1 < argc, "unknown option or no value: ", opt);
+        const char *value = argv[++i];
+        if (opt == "--scale") g_scale = std::stod(value);
+        else if (opt == "--trials") trials = std::stoi(value);
+        else if (opt == "--gap-us") g_gap_us = std::stoi(value);
+        else if (opt == "--only") only = value;
+        else STRIX_FAIL("unknown option ", opt);
     }
     const std::vector<Prompt> late2k = {{"64k", 65536, 0, 0}, {"2k", 2048, 0, 32768}};
     const std::vector<Prompt> late16k = {{"64k", 65536, 0, 0}, {"16k", 16384, 0, 32768}};
@@ -203,7 +233,8 @@ int main(int argc, char **argv) {
         {'f', "64k cold, 16k arrives mid-way, 3 decoding", kDecoders, late16k},
         {'g', "32k/16k/4k/2k, 3 decoding", kDecoders, four},
     };
-    std::printf("# bench_arbiter_prefill: scale %.3g, %d trials, gap %d us\n", g_scale, trials, g_gap_us);
+    std::printf("# bench_arbiter_prefill: scale %.3g, %d trials, gap %d us%s\n", g_scale, trials, g_gap_us,
+                g_continue_decoding ? ", finished prompts go on decoding" : "");
     run({'w', "warmup", kDecoders, {{"4k", 4096, 0, 0}, {"2k", 2048, 0, 0}}});  // untimed
     for (const Scenario &sc : scenarios) {
         if (!only.empty() && only.find(sc.id) == std::string::npos) continue;
@@ -218,6 +249,8 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < sc.prompts.size(); ++i)
             report(sc.id, std::string(sc.prompts[i].name) + " done (s)", column([&](const Run &r) { return r.latency_s[i]; }));
         report(sc.id, "makespan (s)", column([](const Run &r) { return r.makespan_s; }));
+        if (g_continue_decoding)
+            report(sc.id, "steps by finished prompts", column([](const Run &r) { return (double)r.finished_steps; }));
         if (sc.decoders) {
             report(sc.id, "decode steps", column([](const Run &r) { return (double)r.steps; }));
             report(sc.id, "worst step gap (ms)", column([](const Run &r) { return r.worst_gap_ms; }));
