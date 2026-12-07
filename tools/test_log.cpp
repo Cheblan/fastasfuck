@@ -4,17 +4,25 @@
 
 #include "common/check.hpp"
 #include "common/log.hpp"
+#include "serve/engine.hpp"
 #include "serve/json.hpp"
+#include "serve/tokenizer.hpp"
+#include "serve/unicode.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <future>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -323,6 +331,432 @@ void test_concurrent_lines() {
     std::printf("  [PASS] test_concurrent_lines\n");
 }
 
+void test_peer_overlap_formatting() {
+    // 1. record_peer: ignores invalid ids / empty phases, preserves order, merges phases on duplicate req.
+    std::vector<PeerOverlap> peers;
+    record_peer(peers, 0, 0, true, false);
+    record_peer(peers, -5, 1, false, true);
+    record_peer(peers, 10, 0, false, false);
+    STRIX_CHECK(peers.empty(), "invalid/empty peers ignored");
+
+    record_peer(peers, 10, 0, true, false);
+    record_peer(peers, 11, 1, false, true);
+    record_peer(peers, 12, 2, true, false);
+    record_peer(peers, 12, 99, false, true);  // merges decode into existing req=12, keeps slot=2
+    STRIX_CHECK(peers.size() == 3, "merged duplicate peer: ", peers.size());
+    STRIX_CHECK(peers[0].req == 10 && peers[0].slot == 0 && peers[0].prefill && !peers[0].decode, "peer 0");
+    STRIX_CHECK(peers[1].req == 11 && peers[1].slot == 1 && !peers[1].prefill && peers[1].decode, "peer 1");
+    STRIX_CHECK(peers[2].req == 12 && peers[2].slot == 2 && peers[2].prefill && peers[2].decode, "peer 2 merged");
+
+    // 2. Empty peers produce an empty LogField, omitted cleanly in both text and json.
+    const LogField empty_f = log_peers_field({});
+    STRIX_CHECK(empty_f.text.empty() && empty_f.json.empty(), "empty peers field is empty");
+    {
+        const LogScope scope(5, 0);
+        LogEvent ev(LogLevel::Info, "done");
+        ev.word("finish", "stop").add(empty_f);
+        const std::string t = ev.render({LogFormat::Text, false, false}, kT);
+        STRIX_CHECK(t == "2026-12-06 14:03:11.123 INF req=5 slot=0 done    stop\n", "empty peers text: [", t, "]");
+        const std::string j = ev.render({LogFormat::Json, false, false}, kT);
+        const json::Value v = json::Value::parse(j);
+        STRIX_CHECK(v.find("peers") == nullptr && v.find("req")->as_int("req") == 5, "empty peers json: [", j, "]");
+    }
+
+    // 3. Single and multi-peer formatting in text and json, plus reqlog.sh prefix isolation.
+    const LogField one_p = log_peers_field({{10, 0, true, false}});
+    const LogField one_d = log_peers_field({{11, 1, false, true}});
+    const LogField one_pd = log_peers_field({{12, 2, true, true}});
+    STRIX_CHECK(one_p.text == "with=req10(p)", "one p: ", one_p.text);
+    STRIX_CHECK(one_d.text == "with=req11(d)", "one d: ", one_d.text);
+    STRIX_CHECK(one_pd.text == "with=req12(p+d)", "one p+d: ", one_pd.text);
+
+    {
+        const LogScope scope(11, 1);
+        LogEvent ev(LogLevel::Info, "done");
+        ev.word("finish", "stop").add(log_peers_field(peers));
+        const std::string t = ev.render({LogFormat::Text, false, false}, kT);
+        STRIX_CHECK(t == "2026-12-06 14:03:11.123 INF req=11 slot=1 done    stop with=req10(p),req11(d),req12(p+d)\n",
+                    "multi peer text: [", t, "]");
+        const std::string j = ev.render({LogFormat::Json, false, false}, kT);
+        const json::Value v = json::Value::parse(j);
+        STRIX_CHECK(v.find("req")->as_int("req") == 11 && v.find("slot")->as_int("slot") == 1, "req/slot");
+        const auto &arr = v.find("peers")->as_array("peers");
+        STRIX_CHECK(arr.size() == 3, "3 peers in json");
+        STRIX_CHECK(arr[0].find("req")->as_int("req") == 10 && arr[0].find("slot")->as_int("slot") == 0 &&
+                        arr[0].find("phase")->as_string("phase") == "prefill", "json peer 0");
+        STRIX_CHECK(arr[1].find("req")->as_int("req") == 11 && arr[1].find("slot")->as_int("slot") == 1 &&
+                        arr[1].find("phase")->as_string("phase") == "decode", "json peer 1");
+        STRIX_CHECK(arr[2].find("req")->as_int("req") == 12 && arr[2].find("slot")->as_int("slot") == 2 &&
+                        arr[2].find("phase")->as_string("phase") == "prefill+decode", "json peer 2");
+    }
+    std::printf("  [PASS] test_peer_overlap_formatting\n");
+}
+
+// Minimal byte-level BPE tokenizer.json on disk for Engine host tests (RAII cleanup).
+struct TempTokenizerFile {
+    std::string path;
+    TempTokenizerFile() {
+        path = "/tmp/strix_test_tok_" + std::to_string((long long)::getpid()) + ".json";
+        // GPT-2 byte -> Unicode code point mapping (same as serve/tokenizer.cpp).
+        std::vector<uint32_t> b2c(256);
+        uint32_t next = 256;
+        for (uint32_t b = 0; b < 256; ++b) {
+            const bool printable = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
+            b2c[b] = printable ? b : next++;
+        }
+        auto cp_utf8 = [](uint32_t cp) {
+            std::string s;
+            if (cp < 0x80) {
+                s += (char)cp;
+            } else if (cp < 0x800) {
+                s += (char)(0xC0 | (cp >> 6));
+                s += (char)(0x80 | (cp & 0x3F));
+            } else {
+                s += (char)(0xE0 | (cp >> 12));
+                s += (char)(0x80 | ((cp >> 6) & 0x3F));
+                s += (char)(0x80 | (cp & 0x3F));
+            }
+            return s;
+        };
+        auto json_esc = [](std::string_view in) {
+            std::string out = "\"";
+            for (unsigned char c : in) {
+                if (c == '"') out += "\\\"";
+                else if (c == '\\') out += "\\\\";
+                else out += (char)c;
+            }
+            out += '"';
+            return out;
+        };
+        std::ofstream f(path);
+        STRIX_CHECK(f.good(), "TempTokenizerFile open failed");
+        f << "{\n"
+          << "  \"model\": {\"type\": \"BPE\", \"unk_token\": null, \"byte_fallback\": false, "
+             "\"ignore_merges\": false, \"continuing_subword_prefix\": \"\", \"end_of_word_suffix\": \"\", "
+             "\"dropout\": null, \"vocab\": {\n";
+        for (int b = 0; b < 256; ++b)
+            f << "    " << json_esc(cp_utf8(b2c[(size_t)b])) << ": " << b << (b < 255 ? "," : "") << "\n";
+        f << "  }, \"merges\": []},\n"
+          << "  \"normalizer\": {\"type\": \"NFC\"},\n"
+          << "  \"pre_tokenizer\": {\"type\": \"Sequence\", \"pretokenizers\": [\n"
+          << "    {\"type\": \"Split\", \"pattern\": {\"Regex\": "
+             "\"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\\\r\\\\n\\\\p{L}\\\\p{N}]?[\\\\p{L}\\\\p{M}]+|\\\\p{N}| "
+             "?[^\\\\s\\\\p{L}\\\\p{M}\\\\p{N}]+[\\\\r\\\\n]*|\\\\s*[\\\\r\\\\n]+|\\\\s+(?!\\\\S)|\\\\s+\"}, "
+             "\"behavior\": \"Isolated\", \"invert\": false},\n"
+          << "    {\"type\": \"ByteLevel\"}\n"
+          << "  ]},\n"
+          << "  \"decoder\": {\"type\": \"ByteLevel\"},\n"
+          << "  \"added_tokens\": [\n";
+        const char *added[] = {"<|im_start|>", "<|im_end|>", "<|endoftext|>", "</think>", "<tool_call>", "</tool_call>"};
+        for (int i = 0; i < 6; ++i) {
+            f << "    {\"id\": " << (256 + i) << ", \"content\": \"" << added[i]
+              << "\", \"single_word\": false, \"lstrip\": false, \"rstrip\": false, \"normalized\": false}"
+              << (i < 5 ? "," : "") << "\n";
+        }
+        f << "  ]\n}\n";
+    }
+    ~TempTokenizerFile() { std::remove(path.c_str()); }
+};
+
+class FakeMultiSlotBackend : public LmBackend {
+public:
+    FakeMultiSlotBackend(int64_t vocab, int32_t emit_tok, int32_t b_prompt_tok)
+        : vocab_(vocab), emit_tok_(emit_tok), b_prompt_tok_(b_prompt_tok) {}
+    int n_seqs() const override { return 2; }
+    int64_t capacity() const override { return 4096; }
+    int64_t max_chunk() const override { return 512; }
+    int64_t logits_row() const override { return vocab_; }
+    int64_t pos() const override { return pos(0); }
+    int64_t pos(int seq) const override {
+        check_seq(seq, "pos");
+        std::lock_guard<std::mutex> lk(mu_);
+        return (int64_t)ctx_[(size_t)seq].size();
+    }
+    void reset() override {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (int s = 0; s < 2; ++s) ctx_[(size_t)s].clear(), snaps_[(size_t)s].clear();
+    }
+    void reset(int seq) override {
+        check_seq(seq, "reset");
+        std::lock_guard<std::mutex> lk(mu_);
+        ctx_[(size_t)seq].clear();
+        snaps_[(size_t)seq].clear();
+    }
+    std::vector<float> forward(const std::vector<int32_t> &ids, bool want_logits) override {
+        return forward_seq_raw(0, ids, want_logits ? 1 : 0);
+    }
+    LogitRows forward_rows(int seq, const std::vector<int32_t> &ids, int64_t n_logits, bool, int64_t,
+                           const LogitMasks * = nullptr) override {
+        check_seq(seq, "forward_rows");
+        return LogitRows::from_full(forward_seq_raw(seq, ids, n_logits), vocab_);
+    }
+    std::vector<float> forward_seq_raw(int seq, const std::vector<int32_t> &ids, int64_t n_logits) {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto &c = ctx_[(size_t)seq];
+        c.insert(c.end(), ids.begin(), ids.end());
+        if ((int64_t)ids.size() > 1 && ids[0] == b_prompt_tok_) {
+            if (++b_prefill_calls >= 2) b_prefill_cv.notify_all();
+        }
+        std::vector<float> out((size_t)(n_logits * vocab_), 0.0f);
+        for (int64_t r = 0; r < n_logits; ++r) out[(size_t)(r * vocab_ + emit_tok_)] = 10.0f;
+        return out;
+    }
+    std::vector<LogitRows> verify_batch(const std::vector<VerifyRun> &runs, bool, int64_t) override {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<LogitRows> out;
+        for (const VerifyRun &run : runs) {
+            check_seq(run.seq, "verify_batch");
+            auto &c = ctx_[(size_t)run.seq];
+            pending_prev_pos_[(size_t)run.seq] = (int64_t)c.size();
+            c.insert(c.end(), run.ids.begin(), run.ids.end());
+            std::vector<float> full((size_t)(run.ids.size() * (size_t)vocab_), 0.0f);
+            for (size_t r = 0; r < run.ids.size(); ++r) full[r * (size_t)vocab_ + (size_t)emit_tok_] = 10.0f;
+            out.push_back(LogitRows::from_full(std::move(full), vocab_));
+        }
+        return out;
+    }
+    void keep_verify(int seq, int64_t rows, int32_t) override {
+        check_seq(seq, "keep_verify");
+        std::lock_guard<std::mutex> lk(mu_);
+        ctx_[(size_t)seq].resize((size_t)(pending_prev_pos_[(size_t)seq] + rows));
+    }
+    void drop_verify(int seq) override {
+        check_seq(seq, "drop_verify");
+        std::lock_guard<std::mutex> lk(mu_);
+        ctx_[(size_t)seq].resize((size_t)pending_prev_pos_[(size_t)seq]);
+    }
+    void save_snapshot(int slot) override { save_snapshot(0, slot); }
+    void save_snapshot(int seq, int slot) override {
+        check_seq(seq, "save_snapshot");
+        std::lock_guard<std::mutex> lk(mu_);
+        snaps_[(size_t)seq][slot] = ctx_[(size_t)seq];
+    }
+    int64_t snapshot_pos(int slot) const override { return snapshot_pos(0, slot); }
+    int64_t snapshot_pos(int seq, int slot) const override {
+        check_seq(seq, "snapshot_pos");
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = snaps_[(size_t)seq].find(slot);
+        return it == snaps_[(size_t)seq].end() ? -1 : (int64_t)it->second.size();
+    }
+    bool can_restore_snapshot(int slot) const override { return can_restore_snapshot(0, slot); }
+    bool can_restore_snapshot(int seq, int slot) const override {
+        check_seq(seq, "can_restore_snapshot");
+        std::lock_guard<std::mutex> lk(mu_);
+        return snaps_[(size_t)seq].count(slot) != 0;
+    }
+    void restore_snapshot(int slot) override { restore_snapshot(0, slot); }
+    void restore_snapshot(int seq, int slot) override {
+        check_seq(seq, "restore_snapshot");
+        std::lock_guard<std::mutex> lk(mu_);
+        ctx_[(size_t)seq] = snaps_[(size_t)seq].at(slot);
+    }
+    void export_snapshot(int, HostBuffer &, int64_t) override { STRIX_FAIL("no export"); }
+    uint64_t snapshot_bytes(int, int64_t) const override { return 0; }
+    void import_state(const HostBuffer &, int64_t, int64_t) override { STRIX_FAIL("no import"); }
+    std::string state_fingerprint() const override { return "fake-multi"; }
+    std::string describe() const override { return "fake 2-slot backend"; }
+
+    void wait_b_prefill(int min_calls) {
+        std::unique_lock<std::mutex> lk(mu_);
+        b_prefill_cv.wait_for(lk, std::chrono::seconds(5), [&] { return b_prefill_calls >= min_calls; });
+    }
+    void reset_counters() {
+        std::lock_guard<std::mutex> lk(mu_);
+        b_prefill_calls = 0;
+    }
+
+private:
+    int64_t vocab_;
+    int32_t emit_tok_;
+    int32_t b_prompt_tok_;
+    mutable std::mutex mu_;
+    std::condition_variable b_prefill_cv;
+    int b_prefill_calls = 0;
+    std::vector<int32_t> ctx_[2];
+    int64_t pending_prev_pos_[2] = {};
+    std::map<int, std::vector<int32_t>> snaps_[2];
+};
+
+struct TestSink : public GenerationSink {
+    std::promise<GenerationResult> done;
+    std::function<void()> on_first_token;
+    bool fired = false;
+    void on_start() override {}
+    void on_events(std::vector<OutputEvent> &) override {
+        if (!fired) {
+            fired = true;
+            if (on_first_token) on_first_token();
+        }
+    }
+    void on_done(const GenerationResult &r) override { done.set_value(r); }
+    bool cancelled() override { return false; }
+};
+
+void test_engine_concurrent_peers_and_shared_chunks() {
+    TempTokenizerFile tok_file;
+    const Tokenizer tok(tok_file.path);
+    const int32_t tok_a = tok.encode("a").at(0);
+    const int32_t tok_b = tok.encode("b").at(0);
+
+    auto run_mode = [&](LogFormat fmt) {
+        FakeMultiSlotBackend be(tok.size(), tok_a, tok_b);
+        Engine::Options opts;
+        opts.shared_chunk = 128;  // < max_chunk (512) so concurrent prefill clamps
+        opts.think_nudge = false;
+
+        set_log_level(LogLevel::Debug);
+        set_log_format(fmt);
+        CaptureStderr cap;
+        GenerationResult res_solo, res_a, res_b;
+        {
+            Engine engine(be, tok, opts);
+
+            // Subcase A: solo request (no peers, no shared chunks).
+            {
+                GenerationRequest req;
+                req.id = 101;
+                req.stream = true;
+                req.prompt.assign(16, tok_a);
+                req.max_tokens = 4;
+                req.sampling.temperature = 0.0, req.sampling.top_k = 1, req.sampling.top_p = 1.0;
+                req.log.route = {log_word("method", "POST"), log_word("path", "/v1/chat/completions"),
+                                 log_flag("stream", true)};
+                auto sink = std::make_shared<TestSink>();
+                auto fut = sink->done.get_future();
+                engine.submit(req, sink);
+                res_solo = fut.get();
+                STRIX_CHECK(res_solo.error.empty(), "solo error: ", res_solo.error);
+                STRIX_CHECK(res_solo.concurrent_peers.empty(), "solo has no concurrent peers");
+                STRIX_CHECK(res_solo.shared_prefill_chunks == 0, "solo has 0 shared chunks");
+            }
+
+            // Subcase B: Req 201 decodes on slot 0 while Req 202 prefills 600 tokens on slot 1.
+            be.reset_counters();
+            std::promise<void> a_decoding;
+            auto a_decoding_fut = a_decoding.get_future();
+
+            auto sink_a = std::make_shared<TestSink>();
+            sink_a->on_first_token = [&] {
+                a_decoding.set_value();
+                // Hold Req 201 in decode outside GpuArbiter lock until Req 202 runs >= 2 clamped prefill chunks.
+                be.wait_b_prefill(2);
+            };
+            auto fut_a = sink_a->done.get_future();
+
+            GenerationRequest req_a;
+            req_a.id = 201;
+            req_a.stream = true;
+            req_a.prompt.assign(16, tok_a);
+            req_a.max_tokens = 12;
+            req_a.sampling.temperature = 0.0, req_a.sampling.top_k = 1, req_a.sampling.top_p = 1.0;
+            req_a.log.route = {log_word("method", "POST"), log_word("path", "/v1/chat/completions"),
+                               log_flag("stream", true)};
+            engine.submit(req_a, sink_a);
+
+            a_decoding_fut.get();  // Req 201 is now actively decoding on slot 0
+
+            auto sink_b = std::make_shared<TestSink>();
+            auto fut_b = sink_b->done.get_future();
+            GenerationRequest req_b;
+            req_b.id = 202;
+            req_b.stream = true;
+            req_b.prompt.assign(600, tok_b);
+            req_b.max_tokens = 6;
+            req_b.sampling.temperature = 0.0, req_b.sampling.top_k = 1, req_b.sampling.top_p = 1.0;
+            req_b.log.route = {log_word("method", "POST"), log_word("path", "/v1/chat/completions"),
+                               log_flag("stream", true)};
+            engine.submit(req_b, sink_b);
+
+            res_a = fut_a.get();
+            res_b = fut_b.get();
+        }
+
+        STRIX_CHECK(res_a.error.empty() && res_b.error.empty(), "concurrent errors: ", res_a.error, " / ", res_b.error);
+        STRIX_CHECK(res_b.shared_prefill_chunks >= 2, "expected shared_prefill_chunks >= 2, got ",
+                    res_b.shared_prefill_chunks);
+        bool b_saw_a_dec = false;
+        for (const PeerOverlap &p : res_b.concurrent_peers)
+            if (p.req == 201 && p.decode) b_saw_a_dec = true;
+        STRIX_CHECK(b_saw_a_dec, "req 202 should record req 201 decoding");
+        bool a_saw_b_pre = false;
+        for (const PeerOverlap &p : res_a.concurrent_peers)
+            if (p.req == 202 && p.prefill) a_saw_b_pre = true;
+        STRIX_CHECK(a_saw_b_pre, "req 201 should record req 202 prefilling");
+
+        const std::vector<std::string> lines = lines_of(cap.text());
+        if (fmt == LogFormat::Text) {
+            bool saw_solo_done = false, saw_b_start = false, saw_b_prefill = false, saw_b_done = false, saw_a_done = false;
+            for (const std::string &ln : lines) {
+                if (ln.find("req=101 ") != std::string::npos) {
+                    STRIX_CHECK(ln.find("with=") == std::string::npos, "solo text must not have with=: ", ln);
+                    STRIX_CHECK(ln.find("shared_chunks=") == std::string::npos, "solo text must not have shared_chunks: ", ln);
+                    if (ln.find("done ") != std::string::npos) saw_solo_done = true;
+                }
+                if (ln.find("req=202 ") != std::string::npos) {
+                    if (ln.find("start ") != std::string::npos && ln.find("with=req201(d)") != std::string::npos)
+                        saw_b_start = true;
+                    if (ln.find("prefill ") != std::string::npos && ln.find("shared_chunks=") != std::string::npos)
+                        saw_b_prefill = true;
+                    if (ln.find("done ") != std::string::npos && ln.find("with=req201(d)") != std::string::npos)
+                        saw_b_done = true;
+                }
+                if (ln.find("req=201 ") != std::string::npos && ln.find("done ") != std::string::npos &&
+                    ln.find("with=req202(p") != std::string::npos) {
+                    saw_a_done = true;
+                }
+            }
+            STRIX_CHECK(saw_solo_done && saw_b_start && saw_b_prefill && saw_b_done && saw_a_done,
+                        "missing expected text log lines");
+        } else {
+            bool saw_solo_done = false, saw_b_start = false, saw_b_prefill = false, saw_b_done = false, saw_a_done = false;
+            for (const std::string &ln : lines) {
+                const json::Value v = json::Value::parse(ln);  // every line must be valid JSON
+                const json::Value *req_v = v.find("req");
+                if (!req_v) continue;
+                const int64_t r = req_v->as_int("req");
+                const std::string ev = v.find("event") ? v.find("event")->as_string("event") : "";
+                if (r == 101) {
+                    STRIX_CHECK(v.find("peers") == nullptr && v.find("shared_chunks") == nullptr,
+                                "solo json must not have peers/shared_chunks: ", ln);
+                    if (ev == "done") saw_solo_done = true;
+                } else if (r == 202) {
+                    if (ev == "start" && v.find("peers")) {
+                        const auto &arr = v.find("peers")->as_array("peers");
+                        if (arr.size() == 1 && arr[0].find("req")->as_int("req") == 201 &&
+                            arr[0].find("slot")->as_int("slot") >= 0 &&
+                            arr[0].find("phase")->as_string("phase") == "decode")
+                            saw_b_start = true;
+                    }
+                    if (ev == "prefill" && v.find("shared_chunks") &&
+                        v.find("shared_chunks")->as_int("shared_chunks") >= 2)
+                        saw_b_prefill = true;
+                    if (ev == "done" && v.find("peers")) {
+                        const auto &arr = v.find("peers")->as_array("peers");
+                        if (arr.size() == 1 && arr[0].find("req")->as_int("req") == 201 &&
+                            arr[0].find("phase")->as_string("phase") == "decode")
+                            saw_b_done = true;
+                    }
+                } else if (r == 201 && ev == "done" && v.find("peers")) {
+                    const auto &arr = v.find("peers")->as_array("peers");
+                    for (const auto &el : arr) {
+                        if (el.find("req")->as_int("req") == 202 &&
+                            el.find("phase")->as_string("phase").find("prefill") != std::string::npos)
+                            saw_a_done = true;
+                    }
+                }
+            }
+            STRIX_CHECK(saw_solo_done && saw_b_start && saw_b_prefill && saw_b_done && saw_a_done,
+                        "missing expected json log lines");
+        }
+    };
+
+    run_mode(LogFormat::Text);
+    run_mode(LogFormat::Json);
+    set_log_level(LogLevel::Info);
+    set_log_format(LogFormat::Text);
+    std::printf("  [PASS] test_engine_concurrent_peers_and_shared_chunks\n");
+}
+
 }  // namespace
 
 int main() {
@@ -337,6 +771,8 @@ int main() {
     test_json();
     test_emit_and_filter();
     test_concurrent_lines();
+    test_peer_overlap_formatting();
+    test_engine_concurrent_peers_and_shared_chunks();
     std::printf("All log tests passed!\n");
     return 0;
 }

@@ -1085,6 +1085,7 @@ void log_done(const GenerationResult &r) {
     if (r.mtp_drafted_tokens > 0)
         ev.num("mtp", 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens, 1, "%");
     if (r.tool_calls > 0) ev.num("calls", (long long)r.tool_calls);
+    if (!r.concurrent_peers.empty()) ev.add(log_peers_field(r.concurrent_peers));
     if (!r.error.empty()) ev.str("err", r.error);
     ev.emit();
 }
@@ -1152,16 +1153,27 @@ void Engine::begin_turn(Slot &sl, double t) {
     if (sl.in_turn) return;
     wall_fold(t);  // before the counts change: [flush, t] belongs to the old state
     sl.in_turn = true;
+    sl.in_prefill = true;
+    sl.peers.clear();
     sl.turn_start = t;
+    for (const auto &o : slots_) {
+        if (o.get() != &sl && o->in_turn && o->running_id > 0 && (o->in_prefill || o->in_decode)) {
+            record_peer(sl.peers, o->running_id, o->index, o->in_prefill, o->in_decode);
+            record_peer(o->peers, sl.running_id, sl.index, /*prefill=*/true, /*decode=*/false);
+        }
+    }
     if (active_prefills_++ == 0) prefill_busy_since_ = t;
     if (active_turns_++ == 0) turn_busy_since_ = t;
 }
 
-void Engine::end_turn(Slot &sl, double t) {
+void Engine::end_turn(Slot &sl, double t, std::vector<PeerOverlap> *peers_out) {
     std::lock_guard<std::mutex> lock(mu_);
     if (!sl.in_turn) return;
     wall_fold(t);
+    if (peers_out) *peers_out = std::move(sl.peers);
+    sl.peers.clear();
     sl.in_turn = false;
+    sl.in_prefill = false;
     const double dt = std::max(0.0, t - sl.turn_start);
     stats_.turn_seconds += dt;
     sl.turn_seconds += dt;
@@ -1174,9 +1186,16 @@ void Engine::begin_decode(Slot &sl, double t) {
     std::lock_guard<std::mutex> lock(mu_);
     if (sl.in_decode) return;
     wall_fold(t);
+    sl.in_prefill = false;
     sl.in_decode = true;
     sl.decode_start = t;
     sl.last_step_t = t;  // the ring's first tick measures from here
+    for (const auto &o : slots_) {
+        if (o.get() != &sl && o->in_turn && o->running_id > 0 && (o->in_prefill || o->in_decode)) {
+            record_peer(sl.peers, o->running_id, o->index, o->in_prefill, o->in_decode);
+            record_peer(o->peers, sl.running_id, sl.index, /*prefill=*/false, /*decode=*/true);
+        }
+    }
     if (sl.in_turn && --active_prefills_ == 0) stats_.prefill_wall_seconds += std::max(0.0, t - prefill_busy_since_);
     if (active_decodes_++ == 0) decode_busy_since_ = t;
 }
@@ -1200,6 +1219,16 @@ void Engine::end_decode(Slot &sl, double t) {
     if (--active_decodes_ == 0) stats_.decode_wall_seconds += std::max(0.0, t - decode_busy_since_);
 }
 
+std::vector<PeerOverlap> Engine::snapshot_active_peers(const Slot &sl) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::vector<PeerOverlap> active;
+    for (const auto &o : slots_) {
+        if (o.get() != &sl && o->in_turn && o->running_id > 0 && (o->in_prefill || o->in_decode))
+            active.push_back({o->running_id, o->index, o->in_prefill, o->in_decode});
+    }
+    return active;
+}
+
 void Engine::run(Job &job, Slot &sl) {
     GenerationRequest &req = job.req;
     const bool is_greedy = (req.sampling.temperature == 0.0);
@@ -1213,18 +1242,21 @@ void Engine::run(Job &job, Slot &sl) {
     struct TurnGuard {
         Engine &e;
         Slot &sl;
+        GenerationResult &res;
         bool open = true;
-        explicit TurnGuard(Engine &e, Slot &sl, double t) : e(e), sl(sl) { e.begin_turn(sl, t); }
+        explicit TurnGuard(Engine &e, Slot &sl, GenerationResult &res, double t) : e(e), sl(sl), res(res) {
+            e.begin_turn(sl, t);
+        }
         void end(double t) {
             if (!open) return;
             open = false;
             e.end_decode(sl, t);
-            e.end_turn(sl, t);
+            e.end_turn(sl, t, &res.concurrent_peers);
         }
         ~TurnGuard() {
             if (open) end(now_s());
         }
-    } turn_guard{*this, sl, t_start};
+    } turn_guard{*this, sl, res, t_start};
     res.queue_ms = (t_start - job.enqueued) * 1e3;
     res.prompt_tokens = (int64_t)req.prompt.size();
     sl.be->reset_ple_wait_max();
@@ -1248,16 +1280,21 @@ void Engine::run(Job &job, Slot &sl) {
         if (!ev.on()) return;
         ev.add(req.log.route).num("prompt", (long long)req.prompt.size());
         if (cached >= 0) ev.num("cached", (long long)cached);
-        ev.add(req.log.start).emit();
+        ev.add(req.log.start);
+        const auto active = snapshot_active_peers(sl);
+        if (!active.empty()) ev.add(log_peers_field(active));
+        ev.emit();
     };
     struct BlockEnd {
         const GenerationResult &r;
         const decltype(log_start) &start;
+        TurnGuard &tg;
         ~BlockEnd() {
+            tg.end(now_s());
             start(-1);
             log_done(r);
         }
-    } block_end{res, log_start};
+    } block_end{res, log_start, turn_guard};
     bool finished = false;  // finish() ran once: the stats counted, the result delivered (or its delivery was
                             // attempted) - it is never re-counted and never re-delivered
     double cache_load_s = 0;  // the state-restore phase (measured around resume_point); finish() books it
@@ -1452,13 +1489,19 @@ void Engine::run(Job &job, Slot &sl) {
                 if (im.row_start <= pos && pos < im.row_start + im.rows) return &im;
             return nullptr;
         };
-        auto chunk_end = [&](int64_t pos) {
+        auto chunk_end = [&](int64_t pos, bool *was_clamped = nullptr) {
             int64_t step = sl.be->max_chunk();
-            if (arbiter_ && options_.shared_chunk > 0 && arbiter_->others_decoding(sl.index))
-                step = std::min(step, options_.shared_chunk);
+            bool clamped = false;
+            if (arbiter_ && options_.shared_chunk > 0 && arbiter_->others_decoding(sl.index) &&
+                options_.shared_chunk < step) {
+                step = options_.shared_chunk;
+                clamped = true;
+            }
             if (has_images) {
-                if (const PrefillImage *im = block_for(pos))
+                if (const PrefillImage *im = block_for(pos)) {
                     step = std::max(step, im->rows);
+                    clamped = false;
+                }
             }
             int64_t end = std::min(P, pos + step);
             if (cut > pos && cut < end) end = cut;
@@ -1475,6 +1518,7 @@ void Engine::run(Job &job, Slot &sl) {
                 for (const PrefillImage &im : req.prefill_images)
                     if (im.row_start > pos && im.row_start < end) end = im.row_start;
             }
+            if (was_clamped) *was_clamped = clamped && end < P && end == pos + step;
             return end;
         };
         const double t_prefill = now_s();
@@ -1483,7 +1527,9 @@ void Engine::run(Job &job, Slot &sl) {
         if (start == ust)  // resumed exactly at the user turn: its start state is the live state right now
             sl.be->save_snapshot(LmBackend::kUserSlot);
         for (int64_t pos = start; pos < P;) {
-            const int64_t end = chunk_end(pos);
+            bool chunk_shared = false;
+            const int64_t end = chunk_end(pos, &chunk_shared);
+            if (chunk_shared) ++res.shared_prefill_chunks;
             if (end < P)  // the real ids: the lookahead feeds ple_ngram_ids, and the negative cache-key ids
                 sl.be->set_lookahead(std::vector<int32_t>(req.prompt.begin() + end,  // are matchers, never model
                                   req.prompt.begin() + chunk_end(end)));          // inputs (vision)
@@ -1560,6 +1606,7 @@ void Engine::run(Job &job, Slot &sl) {
             if (ev.on()) {
                 ev.num("new", (long long)(P - start)).num("time", res.prompt_ms / 1e3, 2, "s");
                 if (P - start >= 1024 && res.prompt_ms > 0) ev.num("rate", (double)(P - start) / (res.prompt_ms / 1e3), 0, "t/s");
+                if (res.shared_prefill_chunks > 0) ev.num("shared_chunks", (long long)res.shared_prefill_chunks);
                 ev.emit();
             }
         }

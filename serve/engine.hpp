@@ -577,6 +577,47 @@ constexpr int64_t kMtpMaxDraft = 4;  // rejection-point buckets: j = 0, 1, 2 and
 // HTTP layer answers 503 with this as the OpenAI error type.
 constexpr const char *kErrorKvBudget = "kv_budget_exhausted";
 
+// Another slot's request that ran concurrently with this request (prefill and/or decode).
+struct PeerOverlap {
+    int64_t req = 0;      // peer request id
+    int slot = -1;        // peer slot index
+    bool prefill = false; // peer was prefilling while this request was active
+    bool decode = false;  // peer was decoding while this request was active
+};
+
+inline void record_peer(std::vector<PeerOverlap> &peers, int64_t req_id, int slot, bool prefill, bool decode) {
+    if (req_id <= 0 || (!prefill && !decode)) return;
+    for (PeerOverlap &p : peers) {
+        if (p.req == req_id) {
+            p.prefill |= prefill;
+            p.decode |= decode;
+            return;
+        }
+    }
+    peers.push_back({req_id, slot, prefill, decode});
+}
+
+inline LogField log_peers_field(const std::vector<PeerOverlap> &peers) {
+    if (peers.empty()) return {};
+    LogField f;
+    f.text = "with=";
+    f.json = "\"peers\":[";
+    for (size_t i = 0; i < peers.size(); ++i) {
+        const PeerOverlap &p = peers[i];
+        if (i > 0) {
+            f.text += ',';
+            f.json += ',';
+        }
+        const char *tag = (p.prefill && p.decode) ? "p+d" : p.prefill ? "p" : "d";
+        const char *phase = (p.prefill && p.decode) ? "prefill+decode" : p.prefill ? "prefill" : "decode";
+        f.text += "req" + std::to_string(p.req) + "(" + tag + ")";
+        f.json += "{\"req\":" + std::to_string(p.req) + ",\"slot\":" + std::to_string(p.slot) +
+                  ",\"phase\":\"" + phase + "\"}";
+    }
+    f.json += ']';
+    return f;
+}
+
 struct GenerationResult {
     std::string finish_reason;  // stop | length | tool_calls | cancelled | error
     std::string error;
@@ -603,6 +644,8 @@ struct GenerationResult {
     int64_t think_nudges = 0;          // thinking nudges fed (serve/think_nudge.hpp)
     int64_t think_end_blocked = 0;     // rows where the guard took out an end of turn that was the top token
     int64_t think_closed_for_call = 0;  // think blocks closed ahead of a tool call begun inside them (think_close_on_call)
+    std::vector<PeerOverlap> concurrent_peers;  // other slots active during this request's turn
+    int64_t shared_prefill_chunks = 0;          // prefill chunks clamped to shared_chunk due to decoding peers
 };
 
 // Where the prefill stands (GenerationSink::on_prefill): `processed` of the prompt's `total` tokens are in the KV
@@ -930,7 +973,9 @@ private:
         bool needs_reset = false;     // the worker's guard saw an error escape the request path: reset before the
                                       // next job (the slot's thread only) - an unclean state must not carry over
         bool in_turn = false;         // currently executing a turn (post-queue prefill + decode); under mu_
+        bool in_prefill = false;      // currently in prefill phase (begin_turn -> begin_decode/end_turn); under mu_
         bool in_decode = false;       // currently inside decode loop; under mu_
+        std::vector<PeerOverlap> peers;  // peers that overlapped with current turn; under mu_
         double turn_start = 0;        // steady clock when current turn started; under mu_
         double decode_start = 0;      // steady clock when current decode started; under mu_
         int64_t turn_requests = 0;    // under mu_
@@ -949,9 +994,10 @@ private:
     void worker(Slot &sl);
     void run(Job &job, Slot &sl);
     void begin_turn(Slot &sl, double t);
-    void end_turn(Slot &sl, double t);
+    void end_turn(Slot &sl, double t, std::vector<PeerOverlap> *peers_out = nullptr);
     void begin_decode(Slot &sl, double t);
     void end_decode(Slot &sl, double t);
+    std::vector<PeerOverlap> snapshot_active_peers(const Slot &sl) const;
     // The 60-second ring (all under mu_): rotate clears the bins the clock passed; wall_fold folds
     // [wall_flush_t_, t] into the bins' wall_* with the current active counts (call before changing them);
     // win_step ticks a decode step (its dt, tokens, verify forwards into the current bin); win_finish lands a
