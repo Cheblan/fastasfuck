@@ -75,7 +75,7 @@ Every line about a request carries `req=<id> slot=<n>` (`slot=-` before the requ
 2026-12-06 14:03:17.807 INF req=12 slot=1 done    stop total=6.68s ttft=1.27s prefill=2669t/s gen=464tok@85.5t/s mtp=78.4%
 ```
 
-`done` also shows `queue=` (when it waited), `think=` (reasoning tokens), `calls=` (tool calls) and `err=` (a failed request: an `ERR` line; a cancelled one is `WRN`). `prefill=` is shown for prefills of 1,024 new tokens or more. At `debug`, the same request adds `request` (client, body size, model, messages, tools, thinking, sampling, format, images), `slot` (why the dispatcher picked that slot, including size-aware LRU eviction), `resume`, `prefill`, `mtp`, `suffix`, `ple`, `guard` and `cache` lines, all prefixed `req=12 slot=1`.
+`done` also shows `queue=` (when it waited), `think=` (reasoning tokens), `calls=` (tool calls), `with=` (when other requests overlapped on sibling slots, e.g. `with=req11(d),req13(p+d)` where `p` = prefill and `d` = decode; omitted when solo) and `err=` (a failed request: an `ERR` line; a cancelled one is `WRN`). `start` also carries `with=` when another request is already running. `prefill=` is shown for prefills of 1,024 new tokens or more. At `debug`, the same request adds `request` (client, body size, model, messages, tools, thinking, sampling, format, images), `slot` (why the dispatcher picked that slot, including size-aware LRU eviction), `resume`, `prefill` (including `shared_chunks=<N>` for chunks sliced to `chunk-shared` due to active sibling decode), `mtp`, `suffix`, `ple`, `guard` and `cache` lines, all prefixed `req=12 slot=1`.
 
 The `request` line's sampling fields are `top_p=`, `top_k=`, then only the ones that are on: `min_p=`, `presence_penalty=`, `frequency_penalty=`, `repetition_penalty=`, `seed=` (when the request set one); `asked=` lists the fields the request set itself (`-`: all server defaults). It also shows, when used: `logit_bias=`, `logprobs=1` (with `top_logprobs=` when alternatives were asked), `tool_choice=` (`required` or the function named), `parallel_tool_calls=0`, `format=`, and for `/v1/completions` `batch=` (prompts), `n=`, `best_of=`, `fim=1` (a `suffix`), `echo=1`.
 
@@ -89,7 +89,7 @@ With `log-format = json`, each line is one JSON object (`<N>` still precedes it 
 {"ts":"2026-12-06T14:03:17.807+01:00","level":"info","req":12,"slot":1,"event":"done","finish":"stop","total_s":6.68,"ttft_s":1.27,"prefill_tps":2669,"gen_tok":464,"gen_tps":85.5,"mtp_pct":78.4}
 ```
 
-`req` / `slot` / `event` are present only when the line has them (`"slot":null` before a slot is assigned); a numeric field's unit is in its key (`_s`, `_tps`, `_pct`, `_kb`); prose lines carry `"msg"`. One request's lines: `tools/reqlog.sh <id>` (the journal of the `fastasfuck-server` user unit; `FAF_UNIT` names another, `FAF_LOG=<file>` or `< file` reads a log file), for either format.
+`req` / `slot` / `event` are present only when the line has them (`"slot":null` before a slot is assigned); `"peers":[{"req":11,"slot":0,"phase":"decode"},...]` appears on `start`/`done` when sibling slots overlapped; a numeric field's unit is in its key (`_s`, `_tps`, `_pct`, `_kb`); prose lines carry `"msg"`. One request's lines: `tools/reqlog.sh <id>` (the journal of the `fastasfuck-server` user unit; `FAF_UNIT` names another, `FAF_LOG=<file>` or `< file` reads a log file), for either format.
 
 ---
 
@@ -143,7 +143,7 @@ With `log-format = json`, each line is one JSON object (`<N>` still precedes it 
 | `draft-head-q4` | `OnOff` | `on`, `off` | `on` | Quantizes draft head LM rows to Q4 at startup. Superseded when `draft-head-2stage = on`. |
 | `draft-head-2stage` | `OnOff` | `on`, `off` | `on` | Two-Stage Act-PCA MTP draft head (`R=512`, `M_cand=512`, `cap=1024`, exact Q8 gather). **100% lossless** (`KLD = 0.0000`), cuts draft step latency ~30–44%, and saves ~126 MB VRAM vs. legacy Q4 draft (`en+ru`). See Section 5. |
 | `lm-head-2stage` | `OnOff` | `on`, `off` | `on` | Two-Stage Act-PCA verify LM head (`R=512`, `M_cand=1536`, `cap=2048`, exact Q8 gather). Saves 2.2–2.7 ms per verify round (+6–12% end-to-end tok/s). Automatically falls back to Full Q8 on `top_k=0`, `top_k > 20`, grammars, `logit_bias`, and FP32. See Section 5. |
-| `lm-head-lora` | `PathOrOff` | Adapter directory, `off` | `off` | LM-head LoRA: a PEFT adapter directory (`adapter_config.json` + `adapter_model.safetensors`, `target_modules = ["lm_head"]`) whose low-rank delta `scale * B * (A * h)` is added to every logits row at run time (verify, decode, prefill; full rows and the two-stage verify head). The quantized head is not modified and MTP drafts are not corrected. `off` = no adapter: outputs and cost exactly as before the option existed. See Section 7. |
+| `lm-head-lora` | `PathOrOff` | Adapter directory, `off` | `off` | **Currently accepts `lm_head`-only PEFT adapters (`target_modules = ["lm_head"]`)** — a fast targeted fix for the multilingual-leak issue (full multi-layer LoRA support is planned; adapters targeting other layers are rejected). Adds `scale * B * (A * h)` to every logits row at run time (verify, decode, prefill; full rows and two-stage verify head) without modifying `weights.faf` or MTP drafts. `off` = no adapter. See Section 7. |
 | `lm-head-lora-scale` | `Number` | `0.01` to `8.0` | `1` | Strength multiplier on the adapter's own `lora_alpha / r` (the value llama.cpp takes as `--lora-scaled`). Ignored while `lm-head-lora = off`. |
 | `mtp-calib` | `OnOff` | `on`, `off` | `on` | Executes automated hardware latency calibration on physical GPU silicon at server startup. |
 | `mtp-calib-cache` | `OnOff` | `on`, `off` | `on` | Persists calibrated profile to `mtp_calib_cache.json` alongside model weights for instant subsequent launches. |
@@ -485,21 +485,23 @@ Live decode audits show `TVD_mean ≈ 9.2e-8 .. 1.14e-7` and `KLD_mean ≈ 1.4e-
 
 Agentic coding turns re-emit long spans that already sit in the context: file contents being edited, diff context lines, tool-call arguments, paths, identifiers, quoted error text. The chained MTP head saturates at ~2.1–2.4 tokens per verify on such spans because its acceptance collapses after step 0. Suffix drafting adds a second, model-free drafter that is near-free on the host (`serve/suffix_draft.hpp`):
 
-1. **Index (`SuffixIndex`):** LZ77-style hash chains over the slot's token history (prompt + output). Every position is filed under the hash of the 3-gram ending there; a lookup walks at most 48 candidates newest-first and keeps the longest true backward match (up to 64 tokens). Append is O(1); a new prompt that shares a prefix with the slot's previous state re-syncs in O(changed tokens). Memory: 8 bytes per token + a 4 MiB head table per slot.
+1. **Index (`SuffixIndex`):** LZ77-style hash chains over the slot's token history (prompt + output). Every position is filed under the hash of the 3-gram ending there; a lookup walks at most 48 candidates newest-first and keeps the longest true backward match (up to 64 tokens). Append is O(1); a new prompt that shares a prefix with the slot's previous state re-syncs in O(changed tokens). Memory: 8 bytes per token + a 4 MiB head table per slot. `lookup_view` also strips leading line-number prefixes (e.g. `123: ` or `123| `) when matching so `edit`/`apply_patch` turns still hit long suffix chains against `read_file` output.
 2. **Agreement check:** the MTP head still drafts step 0 (~0.9 ms). If its token equals the suffix continuation's first token, the continuation becomes the verify chain and the remaining head steps are skipped. If they disagree, the step continues as a normal MTP step, so suffix drafting only ever replaces a chain the head itself agreed to start.
 3. **Length (`SuffixAcceptance::best_len`):** k maximizes `E(k) / cost(k + 1)`, where `E(k) = (1 - a^(k+1)) / (1 - a)` and `cost` is the calibrated solo verify curve plus one draft step. The verify curve carries the MoE expert-union growth (SpecDec++ arXiv 2405.19715, MoESD arXiv 2505.19645), and the acceptance `a` is a per-slot, decayed Beta estimate keyed by match-length bucket and by regime (greedy or sampled). The suffix chain is taken only when that rate beats the head's running `ema_E / ema_T`.
 4. **Full-information learning (HedgeSpec, arXiv 2510.20064):** under greedy decoding, a suffix chain that agreed with the head but was declined is still scored against the verified tokens. Low-prior buckets therefore keep learning without exploration rounds.
 
 **Losslessness:** a suffix token is an ordinary draft, so the verify accepts it only when the target's own row picks it (greedy: the argmax; `T > 0`: Leviathan with `q` a point mass on the token). `tools/test_suffix_engine.cpp` runs `Engine`'s real decode loop on a deterministic fake target. It checks that greedy output is identical with suffix drafting on and off, including chains rejected mid-way. `tools/test_suffix_draft.cpp` checks the index against a brute-force search.
 
-**Calibration:** the solo verify grid now spans 1–12 rows, which covers suffix chains up to `suffix-draft-max = 10
-suffix-min-match = 4`. The calibration cache key gained `+solo12`, so existing `mtp_calib_cache.json` profiles recalibrate once.
+**Calibration:** the solo verify grid now spans 1–12 rows, which covers suffix chains up to `suffix-draft-max = 10` and `suffix-min-match = 4`. The calibration cache key gained `+solo12`, so existing `mtp_calib_cache.json` profiles recalibrate once.
 
 **Metrics:** per response, `strix.suffix_rounds`, `strix.suffix_drafted_tokens` and `strix.suffix_accepted_tokens`. Suffix tokens are also counted in `mtp_drafted_tokens` and `mtp_accepted_tokens`. The request log's debug `suffix` line reports the same counts.
 
 **A/B:** run the same suite with `suffix-draft = off` and `suffix-draft = on`. For greedy (P1–P6, `prompt-cache = off`), the SHA-256 set must stay identical. Copy-heavy agent turns (editing a file that is in the context, multi-turn tool loops) are where the gain shows; on fresh prose the suffix path rarely engages and the decode loop runs as before.
 
 ## 7. LM-Head LoRA (`--lm-head-lora` & `--lm-head-lora-scale`)
+
+> [!NOTE]
+> **Scope (`lm_head`-only adapters for now):** `--lm-head-lora` currently accepts **only** PEFT adapters targeting `lm_head` (`target_modules = ["lm_head"]`); adapters modifying attention, GDN, MLP, or MoE layers are rejected at startup. This was shipped as a fast targeted fix for the multilingual-leak issue — full general-purpose multi-layer LoRA support is planned for a future release.
 
 Both served models leak foreign scripts into non-English output (Simplified Hanzi or Cyrillic inside Korean, Thai, Greek, German, ... text). The published fix is a rank-29 LoRA on `lm_head` only:
 
