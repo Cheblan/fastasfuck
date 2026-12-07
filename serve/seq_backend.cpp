@@ -16,7 +16,7 @@ double now_s() {
 GpuArbiter::GpuArbiter(LmBackend &be)
     : be_(be),
       epoch_((size_t)be.n_seqs(), 0),
-      last_prefill_batch_(-kPrefillYieldBatches),
+      last_prefill_batch_(-prefill_yield_batches_),
       concurrent_((size_t)be.n_seqs(), 0),
       slot_draft_ms_((size_t)be.n_seqs(), 0.0),
       last_verify_bucket_((size_t)be.n_seqs(), 1) {
@@ -74,7 +74,7 @@ bool GpuArbiter::can_run_locked(int seq, Kind kind) const {
     // If other slots are actively decoding and this slot is running an exclusive prefill chunk (not decoding itself),
     // it must yield until active decode slots complete their quantum of verify batches.
     if (kind == Kind::Prefill && others_decoding_locked(seq) && !decoding_.count(seq)) {
-        if (stats_.verify_batches - last_prefill_batch_ < kPrefillYieldBatches) {
+        if (stats_.verify_batches - last_prefill_batch_ < prefill_yield_batches_) {
             return false;  // yield GPU until active decode slots run their verify batch quantum
         }
         // Fair round-robin across concurrent prefill slots:
@@ -516,7 +516,7 @@ void GpuArbiter::reset(int seq) {
     if (!err) {
         if (whole) {
             failed_ = false;  // the other seqs' epochs stay behind: each resets before its next call
-            last_prefill_batch_ = -kPrefillYieldBatches;
+            last_prefill_batch_ = -prefill_yield_batches_;
         }
         epoch_[(size_t)seq] = failures_;
         if (last_prefill_seq_ == seq) last_prefill_seq_ = -1;
@@ -657,6 +657,13 @@ int GpuArbiter::active_drafting_count() const {
     int n = (int)decoding_.size();
     int pending_v = (int)pending_.size();
     return std::max(1, n - pending_v);
+}
+
+void GpuArbiter::set_prefill_yield_batches(int64_t n) {
+    STRIX_CHECK(n >= 1 && n <= 16, "GpuArbiter::set_prefill_yield_batches: ", n, ", expected 1..16");
+    std::lock_guard<std::mutex> lock(mu_);
+    prefill_yield_batches_ = n;
+    last_prefill_batch_ = stats_.verify_batches - n;
 }
 
 void GpuArbiter::set_hw_profile(const MtpHardwareProfile *prof) {

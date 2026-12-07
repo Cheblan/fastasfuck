@@ -841,6 +841,7 @@ public:
         // max chunk always). A chunk holds the GPU: at 16,384 tokens the other slots' decode stopped ~10 s a chunk.
         // Read per chunk, so a prefill alone runs full chunks again as soon as the others finish.
         int64_t shared_chunk = 2048;
+        int64_t prefill_yield_batches = 2;
         // A held Turn whose whole state copies in at most this many bytes goes to the cache as a copy at the
         // switch, not parked (Engine::save_state): a copy that small costs about what the park's own small-state
         // copy does, holds less RAM than the pages (whole 2 MiB pages per array: 0.5 GB for a 40-token state), and

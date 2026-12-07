@@ -94,7 +94,8 @@ public:
     static constexpr double kBatchWaitMinSeconds = 0.002, kBatchWaitMaxSeconds = 0.020;
     static constexpr double kDraftWaitMaxSeconds = 0.0010;
     static constexpr double kResolveWaitMaxSeconds = 0.0005;
-    static constexpr int64_t kPrefillYieldBatches = 4;
+    static constexpr int64_t kDefaultPrefillYieldBatches = 2;
+    void set_prefill_yield_batches(int64_t n);
     double batch_wait_locked() const;
 
     struct Stats {
@@ -165,7 +166,8 @@ private:
     // gang-up and reducing inter-token latency spikes.
     std::multiset<int> calls_waiting_;
     std::multiset<int> prefill_waiting_;
-    int64_t last_prefill_batch_ = -kPrefillYieldBatches;  // stats_.verify_batches when the last prefill chunk ran
+    int64_t prefill_yield_batches_ = kDefaultPrefillYieldBatches;
+    int64_t last_prefill_batch_ = -kDefaultPrefillYieldBatches;  // stats_.verify_batches when the last prefill chunk ran
     int last_prefill_seq_ = -1;             // seq that ran the last prefill chunk (for round-robin)
     std::vector<int> concurrent_;           // per-seq active run_concurrent calls (awaited by reset)
     int concurrent_total_ = 0;              // total active across all seqs (awaited by whole reset)
