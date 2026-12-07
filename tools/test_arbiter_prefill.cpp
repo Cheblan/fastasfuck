@@ -405,6 +405,7 @@ void test_hold_ends_early() {
             const double ms = ms_of([&] { end(t), held.join(); });
             if (!lapsed) quickest = std::min(quickest, ms);
         }
+        STRIX_CHECK(quickest < 1e9, what, ": the hold ran out before it could be ended, every try");
         STRIX_CHECK(quickest < 1.0, what, " leaves the hold on: ", quickest, " ms");
     }
     // A failed call ends it as well: no slot continues its prefill across a failure.
@@ -473,16 +474,20 @@ void test_holder_calls_stop_the_hold_clock() {
     std::printf("  [PASS] test_holder_calls_stop_the_hold_clock\n");
 }
 
-// ... but give it no new time: the host time between them adds up to kPrefillHoldSeconds and no more.
+// ... but give it no new time: the host time between them adds up to kPrefillHoldSeconds and no more. A late wake of
+// seq 0 lets a few more calls through, hence a few tries; with new time at every call seq 0 runs after all 101.
 void test_holder_calls_do_not_extend_the_hold() {
-    Slots t;
-    prefill(*t.s[0], 4096), prefill(*t.s[0], 4096);
-    t.gap = 500us;
     std::vector<int64_t> calls(101, 64);
     calls[0] = 1024;
-    t.queue({{0, {1024}}, {1, calls}});
-    const std::vector<int> got = t.finish();
-    const long at = (long)(std::find(got.begin(), got.end(), 0) - got.begin());
+    long at = (long)calls.size();
+    for (int attempt = 0; attempt < 5 && at > 8; ++attempt) {
+        Slots t;
+        prefill(*t.s[0], 4096), prefill(*t.s[0], 4096);
+        t.gap = 500us;
+        t.queue({{0, {1024}}, {1, calls}});
+        const std::vector<int> got = t.finish();
+        at = (long)(std::find(got.begin(), got.end(), 0) - got.begin());
+    }
     STRIX_CHECK(at <= 8, "seq 0 ran only after ", at, " of the holder's calls, 500 us apart");
     std::printf("  [PASS] test_holder_calls_do_not_extend_the_hold\n");
 }
@@ -503,36 +508,45 @@ void test_pass_bound_with_holds() {
     std::printf("  [PASS] test_pass_bound_with_holds\n");
 }
 
-// Five waiting at once have no turn to give away: the holder coming back would pass one of them a fifth time.
+// Five waiting at once have no turn to give away: no hold, so one of them takes the GPU while the holder is on the host
+// (held, the holder would come back to all five and could pass one a fifth time). The scheduler can keep all five away
+// for the holder's 500 us, and six waiting are beyond the pass bound: such a try shows nothing. With a hold every try
+// is one.
 void test_no_hold_when_a_turn_is_due() {
-    Slots t;
-    for (int k = 0; k < 5; ++k) prefill(*t.s[(size_t)k], 4096);
-    std::atomic<bool> held{false}, release{false};
-    t.be.on_snapshot = [&](int) {
-        held = true;
-        while (!release) std::this_thread::sleep_for(50us);
-    };
-    std::thread holder([&] {
-        prefill(*t.s[5], 256);     // seq 5 holds ...
-        t.s[5]->save_snapshot(0);  // ... and its hold is still on as this returns
-        for (int i = 0; i < 3; ++i) {
+    std::atomic<bool> one_ran{false};
+    for (int attempt = 0; attempt < 5 && !one_ran; ++attempt) {
+        Slots t;
+        for (int k = 0; k < 5; ++k) prefill(*t.s[(size_t)k], 4096);
+        std::atomic<bool> held{false}, release{false};
+        t.be.on_snapshot = [&](int) {
+            held = true;
+            while (!release) std::this_thread::sleep_for(50us);
+        };
+        std::thread holder([&] {
+            prefill(*t.s[5], 256);     // seq 5 holds ...
+            t.s[5]->save_snapshot(0);  // ... and its hold is still on as this returns
             std::this_thread::sleep_for(500us);
-            prefill(*t.s[5], 256);
+            one_ran = t.ran > 0;
+            for (int i = 0; i < 3; ++i) {
+                prefill(*t.s[5], 256);
+                std::this_thread::sleep_for(500us);
+            }
+        });
+        wait_for("the holder's snapshot", [&] { return held.load(); });
+        t.recording = true;
+        for (int k = 0; k < 5; ++k) {
+            t.threads.emplace_back([&t, k] { prefill(*t.s[(size_t)k], 1024); });
+            wait_for("a queued prefill", [&] { return t.arb.prefill_waiting_count() == k + 1; });
         }
-    });
-    wait_for("the holder's snapshot", [&] { return held.load(); });
-    t.recording = true;
-    for (int k = 0; k < 5; ++k) {
-        t.threads.emplace_back([&t, k] { prefill(*t.s[(size_t)k], 1024); });
-        wait_for("a queued prefill", [&] { return t.arb.prefill_waiting_count() == k + 1; });
+        release = true;
+        holder.join();
+        const std::vector<int> got = t.finish();
+        for (int k = 0; one_ran && k < 5; ++k) {
+            const long passes = (long)(std::find(got.begin(), got.end(), k) - got.begin());
+            STRIX_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
+        }
     }
-    release = true;
-    holder.join();
-    const std::vector<int> got = t.finish();
-    for (int k = 0; k < 5; ++k) {
-        const long passes = (long)(std::find(got.begin(), got.end(), k) - got.begin());
-        STRIX_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
-    }
+    STRIX_CHECK(one_ran, "a turn was due, yet no waiting prefill ran while seq 5 was away");
     std::printf("  [PASS] test_no_hold_when_a_turn_is_due\n");
 }
 
@@ -642,8 +656,8 @@ void test_stress() {
         });
         STRIX_CHECK(chunks > 0 && failures > 0 && batches >= (int)seed, "stress: ", chunks.load(), " chunks, ",
                     batches.load(), " batched resolves, ", failures.load(), " failures");
-        std::printf("  [PASS] test_stress seed %u (%d prefill chunks, %d batched resolves, %d injected failures)\n", seed,
-                    chunks.load(), batches.load(), failures.load());
+        std::printf("  [PASS] test_stress seed %u (%d prefill chunks, %d batched resolves, %d injected failures)\n",
+                    seed, chunks.load(), batches.load(), failures.load());
     }
 }
 

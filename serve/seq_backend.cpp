@@ -141,7 +141,8 @@ bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f, int64_t
     }
     if (prefill) {
         prefill_waiting_.erase(waiting_prefill);
-        // Passes count only while waiting: a newly queued prefill has none, so queueing never has to wake the others.
+        // Passes count only while waiting: a newly queued prefill has none and moves nobody's turn. A fifth one does end
+        // a hold (a turn is due then) without a notify: those held see it at their deadline.
         prefill_passed_[(size_t)seq] = 0;
         if (poisoned_locked(seq)) {
             cv_.notify_all();  // refused below, without running: a prefill that yielded to it has to look again

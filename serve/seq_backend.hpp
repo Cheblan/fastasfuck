@@ -103,8 +103,9 @@ public:
     static constexpr int kPrefillMaxPasses = 4;  // how often in a row other prefills may run past a waiting one
     void set_prefill_yield_batches(int64_t n);
     // The hold: a slot between two prefill chunks is on the host, not in the queue. Prefills with more rows than it
-    // leave it the GPU for kPrefillHoldSeconds after its chunk. That is time of the slot's host work: the clock stops
-    // while a plain call of its own (the engine's snapshot saves, a prompt's short tail) is queued or running.
+    // leave it the GPU for kPrefillHoldSeconds after its chunk. A plain call of its own in between (the engine's
+    // snapshot saves, a prompt's short tail) does not use that up: what was left when the slot queued it is given back
+    // once it has run. Until then the old deadline stands - the clock does not stop while the call waits.
     static constexpr double kPrefillHoldSeconds = 0.002;
     double batch_wait_locked() const;
 
