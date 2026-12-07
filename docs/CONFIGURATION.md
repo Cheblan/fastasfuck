@@ -114,6 +114,8 @@ With `log-format = json`, each line is one JSON object (`<N>` still precedes it 
 | `chunk` | `Int` | `1` to `16384` | `4096` | Solo prefill quantum in tokens. Matches the RDNA 3.5 compute saturation knee (40 CUs / 20 WGPs), maximizing GEMM bandwidth. |
 | `chunk-shared` | `Int` | `0` to `16384` | `1024` | Prefill quantum used when another slot is actively decoding. Prevents inter-token latency (ITL) freezes on active agent turns while maintaining high MoE expert saturation. `0` = always full chunk. |
 
+Among waiting prefills, the one with the fewest rows prefilled so far for its request goes first, so a stream of short prompts can slow a long one to one chunk in five (a bound that holds while at most five prefills wait). After a chunk the GPU may wait up to 2 ms for the slot that just ran it, so that its next chunk can still go first.
+
 ---
 
 ### 2.5 Compute Precision
@@ -181,6 +183,8 @@ With `log-format = json`, each line is one JSON object (`<N>` still precedes it 
 | `prompt-cache-checkpoints` | `Int` | `1` to `64` | `16` | Maximum full session checkpoints retained per conversation. |
 | `prompt-cache-points` | `Int` | `1` to `128` | `32` | Maximum incremental delta resume points preserved. |
 | `prompt-cache-delta-max-tokens` | `Int` | `1024` to `1048576` | `65536` | Token delta ceiling before forcing a fresh full checkpoint snapshot. |
+
+When a resume point has to go (`prompt-cache-points` exceeded, or RAM short), points of idle conversations and abandoned branches go first, and the rest are thinned so that a conversation keeps them close together near its end and ever further apart back to its start; the point saved or used last is not dropped while another is held.
 
 #### Size+Frequency-Aware Slot Eviction LRU
 
