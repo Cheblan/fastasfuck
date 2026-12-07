@@ -654,8 +654,8 @@ void test_stress() {
                 });
             for (std::thread &th : threads) th.join();
         });
-        STRIX_CHECK(chunks > 0 && failures > 0 && batches >= (int)seed, "stress: ", chunks.load(), " chunks, ",
-                    batches.load(), " batched resolves, ", failures.load(), " failures");
+        // How many resolves batch, if any, is the scheduler's choice: batched_resolve_wakes_a_prefill covers that path.
+        STRIX_CHECK(chunks > 0 && failures > 0, "stress: ", chunks.load(), " chunks, ", failures.load(), " failures");
         std::printf("  [PASS] test_stress seed %u (%d prefill chunks, %d batched resolves, %d injected failures)\n",
                     seed, chunks.load(), batches.load(), failures.load());
     }
