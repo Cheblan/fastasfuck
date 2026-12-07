@@ -1,5 +1,7 @@
 // The real PromptCache's resume points on synthetic agent traces (host only, no model): what a client's edit of its
-// history costs - the tokens before the edit that must be prefilled again, e - best_point for an edit at e.
+// history costs - the tokens before the edit that must be prefilled again, e - max(best_point, system prompt) for an
+// edit at e: with no point the engine still resumes at the system prompt's end (its System snapshot or entry). Its
+// Turn and Checkpoint entries are not modelled.
 //
 //   bench_resume_points [--seeds N] [--threads N]
 //
@@ -74,7 +76,7 @@ void rewrite(Conv &c, int64_t at, int64_t dropped, int32_t &id) {
 }
 
 // One request: the message, what the engine saves, the reply. edit_at >= 0: the client just rewrote its history from
-// there; returns edit_at minus the point it resumes from (else -1).
+// there; returns the tokens before edit_at to prefill again (else -1).
 int64_t request(PromptCache &cache, Conv &c, bool user, Rng &trace, int32_t &id, int64_t edit_at) {
     const int64_t ust = (int64_t)c.tokens.size();
     append(c.tokens, user ? trace.size(100, 4000) : trace.size(500, 8000), id);
@@ -85,7 +87,7 @@ int64_t request(PromptCache &cache, Conv &c, bool user, Rng &trace, int32_t &id,
     if (edit_at >= 0) {
         const int64_t k = cache.best_point(c.tokens, (int64_t)c.tokens.size() - 1);
         if (k > 0) STRIX_CHECK(cache.with_point(c.tokens, k, [](const HostBuffer &) {}), "point at ", k, " gone");
-        redo = edit_at - k;
+        redo = edit_at - std::max(k, c.system);
     }
     const auto save = [&](int64_t n) {  // Engine::save_point: one held already is not put again
         std::vector<int32_t> key(c.tokens.begin(), c.tokens.begin() + n);
@@ -137,7 +139,7 @@ void run(const Cell &cell, uint64_t seed, std::array<std::vector<int64_t>, 3> &s
         if (cell.mode != kEdit && warm)
             for (int d = 0; d < 3; ++d) {
                 const int64_t e = edit_point(d);
-                samples[(size_t)d].push_back(e - cache.best_point(c.tokens, e));
+                samples[(size_t)d].push_back(e - std::max(cache.best_point(c.tokens, e), c.system));
             }
         const bool user = c.requests % cell.user_every == 0;
         const int64_t at = cell.mode == kEdit && warm && edits.in(0, 8) == 0 ? edit_point(cell.edit) : -1;
