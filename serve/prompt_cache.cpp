@@ -1298,10 +1298,12 @@ bool PromptCache::put_point(std::vector<int32_t> tokens, HostBuffer small, int64
             hb.take(this);
             return true;
         }
-    ram_bytes_ += small.capacity();
+    // The buffer's owner before the point: a bad_alloc must not leave a point without one, or count bytes not held.
+    const uint64_t bytes = small.capacity();
+    auto state = std::make_shared<const HostBuffer>(std::move(small));
     Point &p = points_.emplace_back();
-    p.tokens = std::move(tokens), p.saved_by = saved_by;
-    p.small = std::make_shared<const HostBuffer>(std::move(small));
+    ram_bytes_ += bytes;
+    p.tokens = std::move(tokens), p.saved_by = saved_by, p.small = std::move(state);
     use_point_locked(p);
     // Its prefix links, compared once here: p goes between the longest point that starts it and the points it
     // starts. Equal lengths (p itself, or another branch) are unrelated.
