@@ -1260,9 +1260,11 @@ Qwen4ExpSession::Qwen4ExpSession(const Qwen4ExpModel &model, int64_t capacity, i
         group_partial_ = DeviceBuffer<float>((size_t)(M * A * D.d), "experts combine partials");
     }
     router_err_ = DeviceBuffer<uint32_t>(err_words, "router error");
+    router_done_ = DeviceBuffer<uint32_t>(1, "router done counter");
     emb_err_ = DeviceBuffer<kernels::EmbeddingError>(1, "embedding error");
     STRIX_HIP_CHECK(hipMemset(expert_err_.get(), 0, err_bytes), "zero expert error");
     STRIX_HIP_CHECK(hipMemset(router_err_.get(), 0, err_bytes), "zero router error");
+    STRIX_HIP_CHECK(hipMemset(router_done_.get(), 0, sizeof(uint32_t)), "zero router done");
     mtp_vocab_ = D.vocab;
     if (mtp_) {
         mtp_emb_ = act_buf(D.d, "MTP embedding");
@@ -3243,31 +3245,45 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                                                        gp + (size_t)(r.base * D.gstride) * e,
                                                        (size_t)(r.Tr * D.gstride) * e, hipMemcpyDeviceToDevice, stream_),
                                         "Qwen4ExpSession::forward: the batched verify's in_proj rows");
-            for (Run &r : runs) {
+            const bool can_fuse_gdn = runs.size() == 1 && !probe && act == Act::BF16 && T <= 8 &&
+                                      (!wmma || T < kWmmaMinTokens) && (runs[0].sq->gdn_to_spare || runs[0].fresh);
+            if (can_fuse_gdn) {
+                Run &r = runs[0];
                 Qwen4ExpSeqState &sq = *r.sq;
-                const int64_t qkv_off = (size_t)(r.base * D.conv_c) * e;
-                kernels::gdn_front(gp + (size_t)(r.base * D.gstride) * e,
-                                   {r.Tr, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
-                                   l.conv_w, sq.conv_state[(size_t)i].get(),
-                                   (sq.gdn_to_spare ? sq.conv_spare : sq.conv_state)[(size_t)i].get(), r.fresh, l.A_log,
-                                   l.dt_bias, qkv_.get() + qkv_off, beta_.get() + (size_t)(r.base * D.gv),
-                                   g_.get() + (size_t)(r.base * D.gv), act, stream_);
-                // Prefill-sized WMMA forwards: the chunked delta rule on the matrix units; decode / MTP verify per token.
-                kernels::delta_rule(qkv_.get() + qkv_off, beta_.get() + (size_t)(r.base * D.gv),
-                                    g_.get() + (size_t)(r.base * D.gv), {r.Tr, D.gk, D.gv, D.conv_c},
-                                    sq.rec_state[(size_t)i].get(),
-                                    (sq.gdn_to_spare ? sq.rec_spare : sq.rec_state)[(size_t)i].get(), r.fresh,
-                                    core_.get() + (size_t)(r.base * D.gz) * e, act, stream_,
-                                    wmma && r.Tr >= kWmmaMinTokens ? kernels::DeltaRulePath::ChunkedWmma
-                                                                   : kernels::DeltaRulePath::Auto,
-                                    precision_.gdn);
+                kernels::gdn_decode_fused(
+                    gp, {r.Tr, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
+                    D.conv_c, l.conv_w, sq.conv_state[(size_t)i].get(),
+                    (sq.gdn_to_spare ? sq.conv_spare : sq.conv_state)[(size_t)i].get(), r.fresh, l.A_log, l.dt_bias,
+                    sq.rec_state[(size_t)i].get(),
+                    (sq.gdn_to_spare ? sq.rec_spare : sq.rec_state)[(size_t)i].get(), r.fresh, l.gdn_norm, D.eps,
+                    gnorm_.get(), act, stream_);
+            } else {
+                for (Run &r : runs) {
+                    Qwen4ExpSeqState &sq = *r.sq;
+                    const int64_t qkv_off = (size_t)(r.base * D.conv_c) * e;
+                    kernels::gdn_front(gp + (size_t)(r.base * D.gstride) * e,
+                                       {r.Tr, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
+                                       l.conv_w, sq.conv_state[(size_t)i].get(),
+                                       (sq.gdn_to_spare ? sq.conv_spare : sq.conv_state)[(size_t)i].get(), r.fresh, l.A_log,
+                                       l.dt_bias, qkv_.get() + qkv_off, beta_.get() + (size_t)(r.base * D.gv),
+                                       g_.get() + (size_t)(r.base * D.gv), act, stream_);
+                    // Prefill-sized WMMA forwards: the chunked delta rule on the matrix units; decode / MTP verify per token.
+                    kernels::delta_rule(qkv_.get() + qkv_off, beta_.get() + (size_t)(r.base * D.gv),
+                                        g_.get() + (size_t)(r.base * D.gv), {r.Tr, D.gk, D.gv, D.conv_c},
+                                        sq.rec_state[(size_t)i].get(),
+                                        (sq.gdn_to_spare ? sq.rec_spare : sq.rec_state)[(size_t)i].get(), r.fresh,
+                                        core_.get() + (size_t)(r.base * D.gz) * e, act, stream_,
+                                        wmma && r.Tr >= kWmmaMinTokens ? kernels::DeltaRulePath::ChunkedWmma
+                                                                       : kernels::DeltaRulePath::Auto,
+                                        precision_.gdn);
+                }
+                // z (gv heads of kHD a token) read in place from the in_proj rows (gp: all rows; the verifying
+                // runs' rows are in proj_ too, the bytes their verify_in copies).
+                kernels::rmsnorm_gated(core_.get(),
+                                       (direct_verify_rows ? gp : proj_.get()) + (size_t)D.conv_c * e, l.gdn_norm,
+                                       gnorm_.get(), T * D.gv, kHD, D.eps,
+                                       kernels::GateAct::Sigmoid, act, stream_, D.gv, D.gstride);
             }
-            // z (gv heads of kHD a token) read in place from the in_proj rows (gp: all rows; the verifying
-            // runs' rows are in proj_ too, the bytes their verify_in copies).
-            kernels::rmsnorm_gated(core_.get(),
-                                   (direct_verify_rows ? gp : proj_.get()) + (size_t)D.conv_c * e, l.gdn_norm,
-                                   gnorm_.get(), T * D.gv, kHD, D.eps,
-                                   kernels::GateAct::Sigmoid, act, stream_, D.gv, D.gstride);
             show(L + "gdn_core", gnorm_.get(), D.gz, pt);
             lin(gnorm_.get(), l.out_proj, y_.get(), T, act);
         } else {
@@ -3423,18 +3439,26 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         show(L + "mlp_w_in", w_in_.get(), D.H, ProbeType::F32);
         // Router: logits FP32, 512 routed + the shared gate in one [T, 513] output; prefill-sized
         // forwards on the matrix units (exact BF16 products, FP32 sums - only the summation order differs).
-        if (wmma && T >= kWmmaMinTokens)
-            kernels::linear_bf16w_wmma(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32,
-                                       stream_);
-        else
-            kernels::linear_bf16w(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32,
-                                  stream_);
-        show(L + "router_logits", router_logits_.get(), D.experts + 1, ProbeType::F32);
         uint32_t *const l_router_err = router_err_.get() + (size_t)i * 3;
         uint32_t *const l_expert_err = expert_err_.get() + (size_t)i * 3;
-        kernels::moe_router(router_logits_.get(), D.experts + 1, T, D.experts, D.top_k,
-                            sep ? nullptr : router_logits_.get() + D.experts, D.experts + 1, (int32_t)D.experts,
-                            route_ids_.get(), route_coef_.get(), Act::F32, l_router_err, stream_);
+        if ((!wmma || T < kWmmaMinTokens) && !probe && act == Act::BF16 && T <= 8 && D.d % 8 == 0 &&
+            D.experts <= 512) {
+            kernels::linear_bf16w_moe_router(
+                reinterpret_cast<const uint16_t *>(u_.get()), l.router, router_logits_.get(), T, D.experts, D.d,
+                D.top_k, !sep, (int32_t)D.experts, route_ids_.get(), route_coef_.get(), l_router_err,
+                router_done_.get(), stream_);
+        } else {
+            if (wmma && T >= kWmmaMinTokens)
+                kernels::linear_bf16w_wmma(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act,
+                                           Act::F32, stream_);
+            else
+                kernels::linear_bf16w(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32,
+                                      stream_);
+            show(L + "router_logits", router_logits_.get(), D.experts + 1, ProbeType::F32);
+            kernels::moe_router(router_logits_.get(), D.experts + 1, T, D.experts, D.top_k,
+                                sep ? nullptr : router_logits_.get() + D.experts, D.experts + 1, (int32_t)D.experts,
+                                route_ids_.get(), route_coef_.get(), Act::F32, l_router_err, stream_);
+        }
         show(L + "router_ids", route_ids_.get(), A, ProbeType::I32);
         show(L + "router_coef", route_coef_.get(), A, ProbeType::F32);
         const int64_t Estack = D.experts + (sep ? 0 : 1);
