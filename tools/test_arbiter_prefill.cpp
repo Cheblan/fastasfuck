@@ -1,5 +1,6 @@
 // GpuArbiter's ordering of waiting prefills (serve/seq_backend.hpp), host only: least attained service first, ties
-// round-robin, a bounded number of passes, a fresh count per request, and no waiter left asleep.
+// round-robin, a bounded number of passes, a fresh count per request, the bounded hold for a slot between two chunks,
+// and no waiter left asleep.
 
 #include "common/check.hpp"
 #include "serve/seq_backend.hpp"
@@ -29,7 +30,7 @@ using namespace std::chrono_literals;
 
 class FakeBackend : public LmBackend {
 public:
-    std::function<void(int seq)> on_forward;
+    std::function<void(int seq)> on_forward, on_snapshot;
     std::atomic<bool> broken{false};
 
     int n_seqs() const override { return 8; }
@@ -41,6 +42,10 @@ public:
     void reset(int) override {}
     std::vector<float> forward(const std::vector<int32_t> &, bool) override { return {}; }
     void save_snapshot(int) override {}
+    void save_snapshot(int seq, int) override {
+        if (on_snapshot) on_snapshot(seq);
+    }
+    Top2 forward_mtp_top2(int, int32_t, int64_t, float) override { return {}; }
     int64_t snapshot_pos(int) const override { return -1; }
     bool can_restore_snapshot(int) const override { return false; }
     void restore_snapshot(int) override {}
@@ -67,6 +72,12 @@ public:
 };
 
 void prefill(SeqBackend &sb, int64_t n) { sb.forward_rows(std::vector<int32_t>((size_t)n, 1), 0, false, 0); }
+
+double ms_of(const std::function<void()> &f) {
+    const auto t0 = std::chrono::steady_clock::now();
+    f();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
 
 void wait_for(const char *what, const std::function<bool()> &ok) {
     const auto end = std::chrono::steady_clock::now() + 10s;
@@ -114,14 +125,26 @@ struct Slots {
     std::atomic<int> active{0};
     std::atomic<size_t> ran{0};
     std::atomic<bool> recording{false};
+    std::chrono::microseconds gap{0};            // host time between a queued thread's calls
+    std::chrono::microseconds snapshot_cost{0};  // what its snapshot saves take on the GPU
     Slots() {
         for (int k = 0; k < 8; ++k) s.push_back(std::make_unique<SeqBackend>(arb, k));
-        be.on_forward = [this](int seq) {
-            if (!recording) return;
-            std::lock_guard<std::mutex> lock(mu);
-            order.push_back(seq);
-            ++ran;
+        be.on_forward = [this](int seq) { record(seq); };
+        be.on_snapshot = [this](int seq) {
+            std::this_thread::sleep_for(snapshot_cost);
+            record(seq);
         };
+    }
+    void record(int seq) {
+        if (!recording) return;
+        std::lock_guard<std::mutex> lock(mu);
+        order.push_back(seq);
+        ++ran;
+    }
+    std::vector<int> finish() {
+        for (std::thread &t : threads) t.join();
+        threads.clear();
+        return order;
     }
     // The decode steps a prefill chunk waits for while seq 7 decodes (the default yield).
     void quantum() {
@@ -130,7 +153,8 @@ struct Slots {
             s[7]->keep_verify();
         }
     }
-    // Queues each seq's chunks (one thread a seq, in this order) behind a held GPU, then releases it.
+    // Queues each seq's chunks (one thread a seq, in this order) behind a held GPU, then releases it. A "chunk" of 0
+    // rows is a snapshot save.
     void queue(const std::vector<std::pair<int, std::vector<int64_t>>> &work) {
         if (arb.decoding_count()) quantum();
         std::atomic<bool> held{false}, release{false};
@@ -146,7 +170,11 @@ struct Slots {
             const int queued = arb.prefill_waiting_count();
             ++active;
             threads.emplace_back([this, seq = seq, chunks = chunks] {
-                for (int64_t n : chunks) prefill(*s[(size_t)seq], n);
+                for (size_t i = 0; i < chunks.size(); ++i) {
+                    if (i) std::this_thread::sleep_for(gap);
+                    if (chunks[i]) prefill(*s[(size_t)seq], chunks[i]);
+                    else s[(size_t)seq]->save_snapshot(0);
+                }
                 --active;
             });
             wait_for("a queued prefill", [&] { return arb.prefill_waiting_count() == queued + 1; });
@@ -165,9 +193,7 @@ struct Slots {
             quantum();
             wait_for("the next pick", [&] { return ran > before; });
         }
-        for (std::thread &t : threads) t.join();
-        threads.clear();
-        return order;
+        return finish();
     }
 };
 
@@ -274,7 +300,7 @@ void test_no_yield_to_a_gated_prefill() {
 // the ones that yielded to it (nothing else happens on the arbiter afterwards). On one CPU the reset is done before the
 // waiters look again.
 void test_refused_prefill_wakes_the_rest() {
-    const OneCpu pin;
+    [[maybe_unused]] const OneCpu pin;
     for (int round = 0; round < 200; ++round) {
         Slots t;
         prefill(*t.s[1], 4096);
@@ -292,6 +318,7 @@ void test_refused_prefill_wakes_the_rest() {
             }
         });
         wait_for("the held GPU", [&] { return held.load(); });
+        std::this_thread::sleep_for(3ms);  // seq 1's hold is over: its deadline would wake the waiters by itself
         std::vector<std::thread> waiters;
         for (int seq : {1, 2}) {  // seq 1 first: it wakes first, and yields to seq 2 (fewer rows)
             waiters.emplace_back([&t, seq] {
@@ -311,8 +338,202 @@ void test_refused_prefill_wakes_the_rest() {
     std::printf("  [PASS] test_refused_prefill_wakes_the_rest\n");
 }
 
+// Without decoders only the hold keeps a pick open for the slot that just ran: the short prompt runs through while the
+// long one waits. The scheduler can keep a thread away longer than the hold, hence a few tries; without a hold every
+// try fails (the long prompt takes the GPU during the 500 us host gap).
+void test_short_runs_back_to_back() {
+    const std::vector<int> want{1, 1, 1, 0};
+    std::vector<int> got;
+    for (int attempt = 0; attempt < 5 && got != want; ++attempt) {
+        Slots t;
+        prefill(*t.s[0], 4096), prefill(*t.s[0], 4096);
+        t.gap = 500us;
+        t.queue({{0, {4096}}, {1, {1024, 1024, 1024}}});
+        got = t.finish();
+    }
+    STRIX_CHECK(got == want, "back to back: ran ", str(got));
+    std::printf("  [PASS] test_short_runs_back_to_back\n");
+}
+
+// The holder never comes back (a request cancelled mid-prefill, or one that ends without decoding): nothing notifies,
+// the hold ends by the clock. Later rounds arrive in the hold's last microseconds, where deciding and sleeping on two
+// clock readings would sleep for good.
+void test_hold_expires_unsignalled() {
+    Slots t;
+    prefill(*t.s[0], 4096), prefill(*t.s[0], 4096);
+    double longest = 0;
+    within("a prefill held for a slot that is gone", 60s, [&] {
+        for (int i = 0; i < 3000; ++i) {
+            t.s[1]->begin_request();
+            prefill(*t.s[1], 256);  // seq 1 holds: seq 0 has more rows
+            if (i >= 20) {
+                const auto until = std::chrono::steady_clock::now() +
+                                   std::chrono::duration<double>(GpuArbiter::kPrefillHoldSeconds) -
+                                   std::chrono::nanoseconds(i % 600 * 50);
+                while (std::chrono::steady_clock::now() < until) {}
+            }
+            const double ms = ms_of([&] { prefill(*t.s[0], 1024); });
+            if (i < 20) longest = std::max(longest, ms);
+        }
+    });
+    STRIX_CHECK(longest > 1.0, "nothing was held: the longest wait was ", longest, " ms");
+    std::printf("  [PASS] test_hold_expires_unsignalled\n");
+}
+
+// What shows the holder is not coming back ends the hold at once, for a prefill already asleep on it. The quickest of
+// a few tries: one still held would sleep until the deadline every time.
+void test_hold_ends_early() {
+    const std::pair<const char *, void (*)(Slots &)> ends[] = {
+        {"set_decoding", [](Slots &t) { t.s[1]->set_decoding(true), t.s[1]->set_decoding(false); }},
+        {"begin_request", [](Slots &t) { t.s[1]->begin_request(); }},
+        {"reset", [](Slots &t) { t.s[1]->reset(); }},
+    };
+    for (const auto &[what, end] : ends) {
+        double quickest = 1e9;
+        for (int i = 0; i < 10; ++i) {
+            Slots t;
+            prefill(*t.s[0], 4096);
+            prefill(*t.s[1], 256);
+            std::atomic<bool> done{false};
+            std::thread held([&] { prefill(*t.s[0], 1024), done = true; });
+            wait_for("the held prefill", [&] { return done || t.arb.prefill_waiting_count() == 1; });
+            const bool lapsed = done;  // the hold ran out before this thread looked: this try shows nothing
+            const double ms = ms_of([&] { end(t), held.join(); });
+            if (!lapsed) quickest = std::min(quickest, ms);
+        }
+        STRIX_CHECK(quickest < 1.0, what, " leaves the hold on: ", quickest, " ms");
+    }
+    // A failed call ends it as well: no slot continues its prefill across a failure.
+    double quickest = 1e9;
+    for (int i = 0; i < 5; ++i) {
+        Slots t;
+        prefill(*t.s[0], 4096);
+        prefill(*t.s[1], 256);
+        try {
+            t.arb.run(2, GpuArbiter::Kind::Call, [&] {
+                t.be.broken = true;
+                throw std::runtime_error("injected");
+            });
+        } catch (const std::runtime_error &) {
+        }
+        t.s[0]->reset();  // the whole backend; seq 1 has not reset yet
+        quickest = std::min(quickest, ms_of([&] { prefill(*t.s[0], 1024); }));
+    }
+    STRIX_CHECK(quickest < 1.0, "a failed call leaves the hold on: ", quickest, " ms");
+    std::printf("  [PASS] test_hold_ends_early\n");
+}
+
+// While a hold is on, nothing but a prefill outside decode with more rows than the holder waits for it.
+void test_only_prefills_are_held() {
+    const std::pair<const char *, void (*)(Slots &)> others[] = {
+        {"the holder's next chunk", [](Slots &t) { prefill(*t.s[1], 1024); }},
+        {"a prefill with fewer rows", [](Slots &t) { prefill(*t.s[2], 1024); }},
+        {"a short forward", [](Slots &t) { prefill(*t.s[0], 64); }},
+        {"a snapshot", [](Slots &t) { t.s[0]->save_snapshot(0); }},
+        {"a hint", [](Slots &t) { t.arb.run(0, GpuArbiter::Kind::Hint, [] {}); }},
+        {"a draft", [](Slots &t) { t.s[0]->forward_mtp_top2(1, 0); }},
+        {"a verify and its resolution",
+         [](Slots &t) { t.s[0]->forward_verify_rows({1, 2}, 2, false, 0), t.s[0]->keep_verify(); }},
+        {"a decoding slot's long forward", [](Slots &t) {
+             t.s[0]->set_decoding(true);
+             prefill(*t.s[0], 1024);
+             t.s[0]->set_decoding(false);
+         }},
+    };
+    for (const auto &[what, call] : others) {
+        double quickest = 1e9;
+        for (int i = 0; i < 5; ++i) {
+            Slots t;
+            prefill(*t.s[0], 4096);
+            prefill(*t.s[1], 256);
+            quickest = std::min(quickest, ms_of([&] { call(t); }));
+        }
+        STRIX_CHECK(quickest < 1.0, what, " waited for the hold: ", quickest, " ms");
+    }
+    std::printf("  [PASS] test_only_prefills_are_held\n");
+}
+
+// Between two chunks the engine saves a snapshot, and a prompt's tail may be a short forward: the holder's own calls
+// stop the hold's clock, so one that outlasts the hold still does not let the long prompt in.
+void test_holder_calls_stop_the_hold_clock() {
+    const std::vector<int> want{1, 1, 1, 1, 0};
+    std::vector<int> got;
+    for (int attempt = 0; attempt < 5 && got != want; ++attempt) {
+        Slots t;
+        prefill(*t.s[0], 4096), prefill(*t.s[0], 4096);
+        t.gap = 200us, t.snapshot_cost = 5ms;
+        t.queue({{0, {4096}}, {1, {1024, 0, 64, 1024}}});
+        got = t.finish();
+    }
+    STRIX_CHECK(got == want, "the holder's snapshot and short forward: ran ", str(got));
+    std::printf("  [PASS] test_holder_calls_stop_the_hold_clock\n");
+}
+
+// ... but give it no new time: the host time between them adds up to kPrefillHoldSeconds and no more.
+void test_holder_calls_do_not_extend_the_hold() {
+    Slots t;
+    prefill(*t.s[0], 4096), prefill(*t.s[0], 4096);
+    t.gap = 500us;
+    std::vector<int64_t> calls(101, 64);
+    calls[0] = 1024;
+    t.queue({{0, {1024}}, {1, calls}});
+    const std::vector<int> got = t.finish();
+    const long at = (long)(std::find(got.begin(), got.end(), 0) - got.begin());
+    STRIX_CHECK(at <= 8, "seq 0 ran only after ", at, " of the holder's calls, 500 us apart");
+    std::printf("  [PASS] test_holder_calls_do_not_extend_the_hold\n");
+}
+
+void test_pass_bound_with_holds() {
+    long most = 0;
+    for (int attempt = 0; attempt < 5 && most < 4; ++attempt) {
+        Slots t;
+        for (int i = 0; i < 4; ++i) prefill(*t.s[0], 4096);
+        t.gap = 100us;
+        t.queue({{0, {1024}}, {1, std::vector<int64_t>(10, 256)}});
+        const std::vector<int> got = t.finish();
+        const long passes = (long)(std::find(got.begin(), got.end(), 0) - got.begin());
+        STRIX_CHECK(passes <= 4, "passed over ", passes, " times: ran ", str(got));
+        most = std::max(most, passes);
+    }
+    STRIX_CHECK(most == 4, "the holder got at most ", most, " turns in a row");
+    std::printf("  [PASS] test_pass_bound_with_holds\n");
+}
+
+// Five waiting at once have no turn to give away: the holder coming back would pass one of them a fifth time.
+void test_no_hold_when_a_turn_is_due() {
+    Slots t;
+    for (int k = 0; k < 5; ++k) prefill(*t.s[(size_t)k], 4096);
+    std::atomic<bool> held{false}, release{false};
+    t.be.on_snapshot = [&](int) {
+        held = true;
+        while (!release) std::this_thread::sleep_for(50us);
+    };
+    std::thread holder([&] {
+        prefill(*t.s[5], 256);     // seq 5 holds ...
+        t.s[5]->save_snapshot(0);  // ... and its hold is still on as this returns
+        for (int i = 0; i < 3; ++i) {
+            std::this_thread::sleep_for(500us);
+            prefill(*t.s[5], 256);
+        }
+    });
+    wait_for("the holder's snapshot", [&] { return held.load(); });
+    t.recording = true;
+    for (int k = 0; k < 5; ++k) {
+        t.threads.emplace_back([&t, k] { prefill(*t.s[(size_t)k], 1024); });
+        wait_for("a queued prefill", [&] { return t.arb.prefill_waiting_count() == k + 1; });
+    }
+    release = true;
+    holder.join();
+    const std::vector<int> got = t.finish();
+    for (int k = 0; k < 5; ++k) {
+        const long passes = (long)(std::find(got.begin(), got.end(), k) - got.begin());
+        STRIX_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
+    }
+    std::printf("  [PASS] test_no_hold_when_a_turn_is_due\n");
+}
+
 // Slots doing random requests at once - prefill chunks, decode steps with their own long forwards, failures and
-// resets, cancelled requests - under the watchdog.
+// resets, cancelled requests, host gaps on both sides of the hold - under the watchdog.
 void test_stress() {
     for (uint32_t seed = 1; seed <= 3; ++seed) {
         FakeBackend be;
@@ -339,7 +560,12 @@ void test_stress() {
                         try {
                             if (sb.stale()) sb.reset();
                             sb.begin_request();
-                            for (int c = 1 + (int)(rng() % 8); c > 0; --c, ++chunks) prefill(sb, sizes[rng() % 4]);
+                            for (int c = 1 + (int)(rng() % 8); c > 0; --c, ++chunks) {
+                                prefill(sb, sizes[rng() % 4]);
+                                if (rng() % 8 == 0) sb.save_snapshot(0);
+                                if (rng() % 4 == 0)
+                                    std::this_thread::sleep_for(std::chrono::microseconds(rng() % 3000));
+                            }
                             if (rng() % 2) continue;  // cancelled during prefill, or no decode
                             sb.set_decoding(true);
                             for (int step = 1 + (int)(rng() % 6); step > 0; --step) {
@@ -377,6 +603,14 @@ int main(int argc, char **argv) {
         {"new_request_starts_at_zero", test_new_request_starts_at_zero},
         {"no_yield_to_a_gated_prefill", test_no_yield_to_a_gated_prefill},
         {"refused_prefill_wakes_the_rest", test_refused_prefill_wakes_the_rest},
+        {"short_runs_back_to_back", test_short_runs_back_to_back},
+        {"hold_expires_unsignalled", test_hold_expires_unsignalled},
+        {"hold_ends_early", test_hold_ends_early},
+        {"only_prefills_are_held", test_only_prefills_are_held},
+        {"holder_calls_stop_the_hold_clock", test_holder_calls_stop_the_hold_clock},
+        {"holder_calls_do_not_extend_the_hold", test_holder_calls_do_not_extend_the_hold},
+        {"pass_bound_with_holds", test_pass_bound_with_holds},
+        {"no_hold_when_a_turn_is_due", test_no_hold_when_a_turn_is_due},
         {"stress", test_stress},
     };
     for (const auto &[name, test] : tests) {

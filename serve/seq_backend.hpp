@@ -102,6 +102,10 @@ public:
     static constexpr int64_t kDefaultPrefillYieldBatches = 2;
     static constexpr int kPrefillMaxPasses = 4;  // how often in a row other prefills may run past a waiting one
     void set_prefill_yield_batches(int64_t n);
+    // The hold: a slot between two prefill chunks is on the host, not in the queue. Prefills with more rows than it
+    // leave it the GPU for kPrefillHoldSeconds after its chunk. That is time of the slot's host work: the clock stops
+    // while a plain call of its own (the engine's snapshot saves, a prompt's short tail) is queued or running.
+    static constexpr double kPrefillHoldSeconds = 0.002;
     double batch_wait_locked() const;
 
     struct Stats {
@@ -143,12 +147,15 @@ private:
     PendingDraft draft_wait_locked(std::unique_lock<std::mutex> &lock, LmBackend::MtpDraftRun run, bool want_cands);
     bool poisoned_locked(int seq) const;  // a failure since seq's last reset (check_ok_locked's condition, inverted)
     void fail_locked();  // a call failed with the backend failed(): every seq refuses until its reset
-    bool can_run_locked(int seq, Kind kind) const;
+    bool can_run_locked(int seq, Kind kind, double now) const;
     bool has_pending_verifies_locked() const;
     bool others_decoding_locked(int seq) const;
-    // seq's waiting prefill is next among those waiting outside decode: the fewest rows run for its request (a short
-    // tool result goes before a long cold prompt), ties round-robin, none passed over more than kPrefillMaxPasses.
-    bool prefill_turn_locked(int seq) const;
+    // seq's waiting prefill may run: it is next among those waiting outside decode - the fewest rows run for its
+    // request (a short tool result goes before a long cold prompt), ties round-robin - and no slot with fewer rows
+    // holds the GPU (kPrefillHoldSeconds). While at most 5 wait at once none is passed over more than
+    // kPrefillMaxPasses times in a row (with 5 the order turns oldest-first after the first pick); with 6 or more that
+    // bound is not guaranteed.
+    bool prefill_turn_locked(int seq, double now) const;
     bool lead_ready_locked(double now) const;  // the pending verifies should run as a batch now
     void run_batch(std::unique_lock<std::mutex> &lock);
     bool draft_ready_locked(double now) const;  // the pending drafts should run as a batch now
@@ -178,6 +185,9 @@ private:
     int64_t prefill_yield_batches_ = kDefaultPrefillYieldBatches;
     int64_t last_prefill_batch_ = -kDefaultPrefillYieldBatches;  // stats_.verify_batches when the last prefill chunk ran
     int last_prefill_seq_ = -1;             // seq that ran the last prefill chunk (for round-robin)
+    // The hold (kPrefillHoldSeconds); set_decoding, begin_request, reset and a failed call end it early.
+    int hold_seq_ = -1;                     // seq whose prefill chunk ran last, outside decode
+    double hold_until_ = 0;                 // until when prefills with more rows leave it the GPU
     std::vector<int64_t> prefill_rows_;     // per seq: prefill rows run for its current request (begin_request)
     std::vector<int> prefill_passed_;       // per seq: prefill chunks run past its waiting one (0 when not waiting)
     std::vector<int> concurrent_;           // per-seq active run_concurrent calls (awaited by reset)
