@@ -27,6 +27,7 @@ Built-in C++ Defaults < --config file1 < --config file2 < ... < CLI Flags (--key
    ```
    If `--config` is omitted, the server operates on built-in defaults.
 3. **Command-Line Flags (`--key value`):** Possess the highest precedence and override all configuration file entries and defaults.
+4. **Home-Directory Tilde Expansion (`~/`):** Both `--config` and all `Path` / `PathOrOff` options (in config files and CLI flags) expand a leading `~` or `~/` using `$HOME` before absolute-path validation.
 
 ### 1.3 Strict Validation Invariant
 The engine **never silently ignores unknown or invalid configuration options**. Any configuration defect causes an immediate, fatal startup abort naming the offending file, line number, or CLI flag:
@@ -113,6 +114,7 @@ With `log-format = json`, each line is one JSON object (`<N>` still precedes it 
 | :--- | :---: | :---: | :---: | :--- |
 | `chunk` | `Int` | `1` to `16384` | `4096` | Solo prefill quantum in tokens. Matches the RDNA 3.5 compute saturation knee (40 CUs / 20 WGPs), maximizing GEMM bandwidth. |
 | `chunk-shared` | `Int` | `0` to `16384` | `1024` | Prefill quantum used when another slot is actively decoding. Prevents inter-token latency (ITL) freezes on active agent turns while maintaining high MoE expert saturation. `0` = always full chunk. |
+| `prefill-yield` | `Int` | `1` to `16` | `2` | Number of decode verify batches executed between exclusive `chunk-shared` prefill chunks while other slots are actively decoding (`1` = yield after every decode batch, `2` = higher prefill throughput with bounded ITL). |
 
 ---
 
