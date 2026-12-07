@@ -3245,9 +3245,16 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                                                        gp + (size_t)(r.base * D.gstride) * e,
                                                        (size_t)(r.Tr * D.gstride) * e, hipMemcpyDeviceToDevice, stream_),
                                         "Qwen4ExpSession::forward: the batched verify's in_proj rows");
-            const bool can_fuse_gdn = runs.size() == 1 && !probe && act == Act::BF16 && T <= 8 &&
-                                      (!wmma || T < kWmmaMinTokens) && (runs[0].sq->gdn_to_spare || runs[0].fresh);
+            bool can_fuse_gdn = !probe && act == Act::BF16 && runs.size() <= (size_t)kernels::kMaxFusedGdnBatch;
             if (can_fuse_gdn) {
+                for (const Run &r : runs) {
+                    if (r.Tr > 8 || (wmma && r.Tr >= kWmmaMinTokens) || !(r.sq->gdn_to_spare || r.fresh)) {
+                        can_fuse_gdn = false;
+                        break;
+                    }
+                }
+            }
+            if (can_fuse_gdn && runs.size() == 1) {
                 Run &r = runs[0];
                 Qwen4ExpSeqState &sq = *r.sq;
                 kernels::gdn_decode_fused(
@@ -3257,6 +3264,27 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                     sq.rec_state[(size_t)i].get(),
                     (sq.gdn_to_spare ? sq.rec_spare : sq.rec_state)[(size_t)i].get(), r.fresh, l.gdn_norm, D.eps,
                     gnorm_.get(), act, stream_);
+            } else if (can_fuse_gdn) {
+                kernels::FusedGdnRun bruns[kernels::kMaxFusedGdnBatch]{};
+                for (size_t ri = 0; ri < runs.size(); ++ri) {
+                    Run &r = runs[ri];
+                    Qwen4ExpSeqState &sq = *r.sq;
+                    bruns[ri] = {
+                        gp + (size_t)(r.base * D.gstride) * e,
+                        sq.conv_state[(size_t)i].get(),
+                        (sq.gdn_to_spare ? sq.conv_spare : sq.conv_state)[(size_t)i].get(),
+                        sq.rec_state[(size_t)i].get(),
+                        (sq.gdn_to_spare ? sq.rec_spare : sq.rec_state)[(size_t)i].get(),
+                        gnorm_.get() + (size_t)(r.base * D.gz) * e,
+                        r.Tr,
+                        r.fresh,
+                        r.fresh,
+                    };
+                }
+                kernels::gdn_decode_fused_batch(
+                    bruns, (int)runs.size(),
+                    {0, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
+                    D.conv_c, l.conv_w, l.A_log, l.dt_bias, l.gdn_norm, D.eps, act, stream_);
             } else {
                 for (Run &r : runs) {
                     Qwen4ExpSeqState &sq = *r.sq;
@@ -3877,6 +3905,153 @@ void Qwen4ExpSession::keep_verify(int seq, int64_t rows, int32_t carry) {
     sq.verify_carry = carry;
 }
 
+void Qwen4ExpSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
+    const char *fn = "Qwen4ExpSession::keep_verify_batch";
+    const Qwen4ExpDims &D = m_.dims();
+    const Act act = m_.act();
+    const size_t e = es(act);
+    const int64_t n4 = D.H * D.d;
+    const bool wmma = prefill_math_ == PrefillMath::WmmaBf16;
+
+    std::vector<KeepRun> prefix_batch;
+    prefix_batch.reserve(runs.size());
+    for (const KeepRun &r : runs) {
+        if (r.drop) {
+            drop_verify(r.seq);
+            continue;
+        }
+        STRIX_CHECK(r.seq >= 0 && r.seq < n_slots(), fn, ": seq ", r.seq, ", expected 0..", n_slots() - 1);
+        STRIX_CHECK(r.carry >= 0 && r.carry < D.vocab, fn, ": carried token ", r.carry, ", expected 0..",
+                    D.vocab - 1);
+        Qwen4ExpSeqState &sq = *seqs_[(size_t)r.seq];
+        STRIX_CHECK(sq.verify_pending, fn, ": seq ", r.seq, " has no pending verify");
+        const int64_t R = sq.verify_rows;
+        STRIX_CHECK(R >= 1, fn, ": seq ", r.seq, "'s pending verify recorded ", R, " rows (internal)");
+        STRIX_CHECK(r.rows >= 1 && r.rows <= R, fn, ": keep ", r.rows, " rows of seq ", r.seq, "'s ", R,
+                    "-row verify, expected 1..", R);
+        STRIX_CHECK(sq.pending3.empty(), fn, ": seq ", r.seq, "'s set_positions holds ", sq.pending3.size() / 3,
+                    " interleaved rows while a verify is pending - resolve the verify first");
+        if (r.rows == R) {
+            keep_verify_full(sq);
+            sq.verify_carry = r.carry;
+        } else if (sq.pos3_host.empty() && act == Act::BF16 && r.rows <= 8 && (!wmma || r.rows < kWmmaMinTokens)) {
+            prefix_batch.push_back(r);
+        } else {
+            keep_verify_prefix_seq(sq, r.rows);
+            sq.verify_carry = r.carry;
+        }
+    }
+    if (prefix_batch.empty()) return;
+    if (prefix_batch.size() == 1) {
+        Qwen4ExpSeqState &sq = *seqs_[(size_t)prefix_batch[0].seq];
+        keep_verify_prefix_seq(sq, prefix_batch[0].rows);
+        sq.verify_carry = prefix_batch[0].carry;
+        return;
+    }
+
+    try {
+        mk_block_ = {};
+        for (size_t off = 0; off < prefix_batch.size(); off += (size_t)kernels::kMaxFusedGdnBatch) {
+            const int cnt = (int)std::min<size_t>(prefix_batch.size() - off, (size_t)kernels::kMaxFusedGdnBatch);
+            if (mtp_) {
+                const Qwen4ExpModel::Layer &ml = m_.mtp().layer;
+                const int64_t mtp_row0 = D.hq * 2 * D.hd;
+                const int64_t mtp_qkv_stride = D.astride - mtp_row0;
+                const int64_t mtp_idx_k_offset = (D.idx_col + D.idx_h * D.idx_d) - mtp_row0;
+                STRIX_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0,
+                            "MTP keep_verify_batch offsets invalid");
+                for (int k = 0; k < cnt; ++k) {
+                    const KeepRun &r = prefix_batch[off + (size_t)k];
+                    Qwen4ExpSeqState &sq = *seqs_[(size_t)r.seq];
+                    const int64_t p0 = sq.verify_pos, rbase = sq.verify_row_base;
+                    kernels::qsa_block_keys(proj_.get() + (size_t)(rbase * mtp_qkv_stride + mtp_idx_k_offset) * e,
+                                            mtp_qkv_stride, r.rows, p0,
+                                            p0 % kernels::kQsaBlock ? sq.tail_mtp[sq.verify_mtp_tail_cur].get() : nullptr,
+                                            sq.tail_mtp[1 - sq.verify_mtp_tail_cur].get(), D.idx_d, ml.idx_k_norm, D.eps,
+                                            m_.inv_freq(), D.rot, sq.block_keys_mtp.get(), cap_blocks_, act, stream_,
+                                            m_.rope_scale(), mk_block_, sq.rope_delta);
+                    STRIX_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), x_.get() + (size_t)((rbase + r.rows - 1) * n4) * e,
+                                                   (size_t)n4 * e, hipMemcpyDeviceToDevice, stream_),
+                                    "Qwen4ExpSession::keep_verify_batch: MTP previous streams");
+                    if (sq.mtp_ws.verify_done_event)
+                        STRIX_HIP_CHECK(hipEventRecord(sq.mtp_ws.verify_done_event, stream_),
+                                        "record verify_done_event on keep_verify_batch");
+                }
+            }
+            for (int64_t i = 0; i < D.layers; ++i) {
+                const Qwen4ExpModel::Layer &l = m_.layer(i);
+                const size_t li = (size_t)i;
+                if (!D.is_attention[li]) {
+                    kernels::FusedGdnRun gbatch[kernels::kMaxFusedGdnBatch];
+                    for (int k = 0; k < cnt; ++k) {
+                        const KeepRun &r = prefix_batch[off + (size_t)k];
+                        Qwen4ExpSeqState &sq = *seqs_[(size_t)r.seq];
+                        gbatch[k] = {sq.verify_in[li].get(), sq.conv_state[li].get(), sq.conv_spare[li].get(),
+                                     sq.rec_state[li].get(), sq.rec_spare[li].get(), nullptr, r.rows, false, false};
+                    }
+                    kernels::gdn_decode_fused_batch(
+                        gbatch, cnt, {0, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
+                        D.conv_c, l.conv_w, l.A_log, l.dt_bias, l.gdn_norm, D.eps, act, stream_);
+                    for (int k = 0; k < cnt; ++k) {
+                        Qwen4ExpSeqState &sq = *seqs_[(size_t)prefix_batch[off + (size_t)k].seq];
+                        std::swap(sq.conv_state[li], sq.conv_spare[li]);
+                        std::swap(sq.rec_state[li], sq.rec_spare[li]);
+                    }
+                } else {
+                    for (int k = 0; k < cnt; ++k) {
+                        const KeepRun &r = prefix_batch[off + (size_t)k];
+                        Qwen4ExpSeqState &sq = *seqs_[(size_t)r.seq];
+                        const int64_t p0 = sq.verify_pos;
+                        kernels::qsa_block_keys(sq.verify_in[li].get(), D.idx_d, r.rows, p0,
+                                                p0 % kernels::kQsaBlock ? sq.tail[sq.verify_tail_cur][li].get() : nullptr,
+                                                sq.tail[1 - sq.verify_tail_cur][li].get(), D.idx_d, l.idx_k_norm, D.eps,
+                                                m_.inv_freq(), D.rot, sq.block_keys[li].get(), cap_blocks_, act, stream_,
+                                                m_.rope_scale(), mk_block_, sq.rope_delta);
+                        if (kv_format_ == KvFormat::Q8) {
+                            const int64_t W = D.hkv * D.hd;
+                            const uint8_t *rows_kv = sq.verify_in[li].get() + (size_t)(kMaxLogits * D.idx_d) * e;
+                            kernels::kv8_commit(rows_kv, rows_kv + (size_t)W * e, 2 * W, r.rows, p0,
+                                                p0 % kernels::kKv8Group ? sq.kv8_tail[sq.verify_tail_cur][li].get() : nullptr,
+                                                sq.kv8_tail[1 - sq.verify_tail_cur][li].get(), sq.kv8_store[li].get(),
+                                                kv8_cap_, W, act, kv8_err_.get() + li * 3, stream_);
+                        }
+                    }
+                }
+            }
+            for (int k = 0; k < cnt; ++k) {
+                const KeepRun &r = prefix_batch[off + (size_t)k];
+                Qwen4ExpSeqState &sq = *seqs_[(size_t)r.seq];
+                const int64_t p0 = sq.verify_pos;
+                if (D.ple_layer >= 0) {
+                    const int64_t S = (D.ple_taps - 1) * D.ple_dil;
+                    STRIX_HIP_CHECK(hipMemcpyAsync(sq.ple_state.get(),
+                                                   ple_hist_buf_.get() + (size_t)((sq.verify_ple_wbase + r.rows) * n4) * e,
+                                                   (size_t)(S * n4) * e, hipMemcpyDeviceToDevice, stream_),
+                                    "Qwen4ExpSession::keep_verify_batch: PLE state");
+                }
+                PleHistory h = sq.verify_hist;
+                if (D.ple_layer >= 0) {
+                    std::vector<int64_t> tok(sq.verify_ids.begin(), sq.verify_ids.begin() + r.rows),
+                        out((size_t)(r.rows * 16));
+                    ple_ngram_ids(m_.ngram_rows().hash_params(), tok.data(), r.rows, h, out.data());
+                }
+                sq.ple_hist = h;
+                sq.pos = p0 + r.rows;
+                sq.tail_cur = 1 - sq.verify_tail_cur;
+                sq.mtp_tail_cur = 1 - sq.verify_mtp_tail_cur;
+                sq.mtp_chain_step = -1;
+                sq.rewind_to.push_back(sq.pos);
+                sq.verify_pending = false;
+                sq.verify_rows = 0;
+                sq.verify_carry = r.carry;
+            }
+        }
+    } catch (...) {
+        broken_ = true;
+        throw;
+    }
+}
+
 void Qwen4ExpSession::keep_verify_prefix(int64_t rows) {
     STRIX_CHECK(st().verify_pending, "Qwen4ExpSession::keep_verify_prefix: no forward_verify pending");
     const int64_t T = (int64_t)st().verify_ids.size();
@@ -3927,17 +4102,27 @@ void Qwen4ExpSession::keep_verify_prefix_seq(Qwen4ExpSeqState &sq, int64_t rows)
         const size_t li = (size_t)i;
         if (!D.is_attention[li]) {
             // GDN: the verify wrote its states to the spare set, so sq.conv_state / sq.rec_state are still the ones
-            // before it - replay rows [0, rows) on them in place, with the verify's own path and precision, so
+            // before it - replay rows [0, rows) on them with the verify's own path and precision, so
             // the state is exactly the verify's after that row (split invariance).
-            kernels::gdn_front(sq.verify_in[li].get(),
-                               {rows, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
-                               l.conv_w, sq.conv_state[li].get(), sq.conv_state[li].get(), false, l.A_log, l.dt_bias,
-                               qkv_.get(), beta_.get(), g_.get(), act, stream_);
-            kernels::delta_rule(qkv_.get(), beta_.get(), g_.get(), {rows, D.gk, D.gv, D.conv_c}, sq.rec_state[li].get(),
-                                sq.rec_state[li].get(), false, core_.get(), act, stream_,
-                                wmma && rows >= kWmmaMinTokens ? kernels::DeltaRulePath::ChunkedWmma
-                                                               : kernels::DeltaRulePath::Auto,
-                                precision_.gdn);
+            if (act == Act::BF16 && rows <= 8 && (!wmma || rows < kWmmaMinTokens)) {
+                kernels::gdn_decode_fused(
+                    sq.verify_in[li].get(),
+                    {rows, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
+                    D.conv_c, l.conv_w, sq.conv_state[li].get(), sq.conv_spare[li].get(), false, l.A_log, l.dt_bias,
+                    sq.rec_state[li].get(), sq.rec_spare[li].get(), false, l.gdn_norm, D.eps, nullptr, act, stream_);
+                std::swap(sq.conv_state[li], sq.conv_spare[li]);
+                std::swap(sq.rec_state[li], sq.rec_spare[li]);
+            } else {
+                kernels::gdn_front(sq.verify_in[li].get(),
+                                   {rows, D.gk, kHD, D.gv, kHD, D.gstride, D.conv_c + D.gz, D.conv_c + D.gz + D.gv},
+                                   l.conv_w, sq.conv_state[li].get(), sq.conv_state[li].get(), false, l.A_log, l.dt_bias,
+                                   qkv_.get(), beta_.get(), g_.get(), act, stream_);
+                kernels::delta_rule(qkv_.get(), beta_.get(), g_.get(), {rows, D.gk, D.gv, D.conv_c}, sq.rec_state[li].get(),
+                                    sq.rec_state[li].get(), false, core_.get(), act, stream_,
+                                    wmma && rows >= kWmmaMinTokens ? kernels::DeltaRulePath::ChunkedWmma
+                                                                   : kernels::DeltaRulePath::Auto,
+                                    precision_.gdn);
+            }
         } else {
             // Attention: the tail (and any block completed within the kept rows - same keys the verify wrote) from
             // the tail before the verify, which it only read. Same block-window triples as the verify's forward.

@@ -800,6 +800,13 @@ public:
     // forwards and drafts may run again.
     void keep_verify(int seq, int64_t rows, int32_t carry = 0);
     void drop_verify(int seq);
+    struct KeepRun {
+        int seq = 0;
+        int64_t rows = 0;
+        int32_t carry = 0;
+        bool drop = false;
+    };
+    void keep_verify_batch(const std::vector<KeepRun> &runs);
     int64_t verify_rows(int seq) const { return seqs_[(size_t)seq]->verify_rows; }  // a pending verify's rows for keep_verify
     // The third way out of a verify: keep only its first `rows` (1 <= rows < its size) - the state as if forward()
     // had run just ids[0, rows), without running them again (an MTP rejection after rows - 1 accepted drafts; the

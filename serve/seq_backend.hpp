@@ -60,6 +60,8 @@ public:
     // Leviathan's draft through the batch: the same wait, the candidate rows back (PendingDraft::cands).
     LmBackend::MtpDraftCands draft_cands(int seq, int32_t token_id, int64_t step, float inv_T = 1.0f,
                                          int64_t n_valid = 0);
+    // Resolve seq's pending verify (batched across resolving seqs when multiple slots resolve together).
+    void resolve_verify(int seq, int64_t rows, int32_t carry, bool drop);
     // seq resets its state: after a failure the first one resets the whole backend; a pending resolution of seq's is
     // dropped first.
     void reset(int seq);
@@ -91,6 +93,7 @@ public:
     // within [kBatchWaitMinSeconds, kBatchWaitMaxSeconds].
     static constexpr double kBatchWaitMinSeconds = 0.002, kBatchWaitMaxSeconds = 0.020;
     static constexpr double kDraftWaitMaxSeconds = 0.0010;
+    static constexpr double kResolveWaitMaxSeconds = 0.0005;
     static constexpr int64_t kPrefillYieldBatches = 4;
     double batch_wait_locked() const;
 
@@ -122,6 +125,12 @@ private:
         LmBackend::MtpDraftCands cands;
         std::exception_ptr error;
     };
+    struct PendingResolve {
+        LmBackend::VerifyResolve req;
+        double since = 0;
+        bool done = false;
+        std::exception_ptr error;
+    };
     void check_ok_locked(int seq) const;
     // The draft_top2 / draft_cands wait: register the run, join the next batch, return the finished record.
     PendingDraft draft_wait_locked(std::unique_lock<std::mutex> &lock, LmBackend::MtpDraftRun run, bool want_cands);
@@ -141,6 +150,7 @@ private:
     bool busy_ = false;               // a call or a batch is on the GPU
     std::map<int, Pending> pending_;  // verifies waiting for their batch (and their results until taken)
     std::map<int, PendingDraft> pending_drafts_;  // drafts waiting for their batch
+    std::map<int, PendingResolve> pending_resolves_;  // keep/drop resolves waiting for their batch
     std::set<int> resolving_;         // seqs of the last batch that have not kept / dropped yet
     std::set<int> decoding_;
     bool failed_ = false;             // a failure since: every seq resets before its next call
