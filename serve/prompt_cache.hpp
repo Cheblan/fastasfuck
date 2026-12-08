@@ -77,6 +77,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -248,9 +249,16 @@ public:
     // a point over K/V that holds them - the slot's live state, or a longer entry of the same conversation it
     // loads first (donor()). The resume then starts at the last point before the edit.
     // Points live in RAM only: never written, not entries (best(), contains(), nearest() and delta_base() don't
-    // see them), at most Options::max_points, least recently used dropped first; under the RAM rule they leave
-    // before any entry (they are the cheapest thing to lose). A duplicate refreshes the one held. False (nothing
-    // kept): max_points 0, or no RAM tier.
+    // see them), at most Options::max_points; under the RAM rule they leave before any entry (they are the
+    // cheapest thing to lose). A duplicate refreshes the one held. False (nothing kept): max_points 0, or no RAM
+    // tier.
+    // Which point goes, over max_points and under the RAM rule alike: never the one put or used last while another is
+    // held. A point is stale when neither it nor a point it starts was put or used (with_point) in the last max_points
+    // puts and hits - an idle conversation, or a branch an edit left behind. Stale points go first, least recently used
+    // first. Else the smallest (next - prev) / (tip - prev) goes: prev is the longest point that starts it (0: none),
+    // next and tip the shortest and the longest point it starts; a point nothing extends scores 1; ties go least
+    // recently used. So a conversation keeps its points close near its end and ever further apart back to its start,
+    // and an edit deep in a long history still finds one (by age alone only the last max_points boundaries were held).
     bool put_point(std::vector<int32_t> tokens, HostBuffer small, int64_t saved_by = 0);
     // The point covering the longest prefix of prompt with at most max_n tokens; 0 if none.
     int64_t best_point(const std::vector<int32_t> &prompt, int64_t max_n) const;
@@ -402,10 +410,16 @@ private:
     struct Point {  // a resume point (put_point): tokens [0, n) and the state's small half at n
         std::vector<int32_t> tokens;
         std::shared_ptr<const HostBuffer> small;
-        uint64_t last_used = 0;
+        uint64_t last_used = 0;  // point_ops_ at its put or last hit
         int64_t saved_by = 0;
+        Point *prefix = nullptr;  // the longest other point whose tokens start these (kept by put and drop)
+        // drop_point_locked's working values: the shortest and the longest point these tokens start (0: none), and the
+        // last put or hit of this point or one of those.
+        int64_t next = 0, tip = 0;
+        uint64_t branch_used = 0;
     };
-    // Drops the least recently used point and returns its freed RAM bytes (0 if there is none).
+    void use_point_locked(Point &p) { ++clock_, p.last_used = ++point_ops_; }  // a put or a hit
+    // Drops the point "Resume points" names and returns its freed RAM bytes (0 if there is none).
     uint64_t drop_point_locked();
     struct Job {
         EntryPtr e;
@@ -472,7 +486,8 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_, idle_cv_;
     std::vector<EntryPtr> entries_;
-    std::vector<Point> points_;  // resume points, unordered (LRU by last_used)
+    std::list<Point> points_;  // resume points, unordered; a list, so Point::prefix stays valid
+    uint64_t point_ops_ = 0;   // point puts and hits (the stale rule counts these, not clock_)
     std::deque<Job> queue_;
     std::vector<HostBuffer> spares_;
     std::vector<HostBuffer> trash_;  // unmapped after the lock is released (~20 ms for 5 GiB of huge pages)

@@ -300,8 +300,17 @@ add_executable(test_lm_head_lora tools/test_lm_head_lora.cpp)
 target_link_libraries(test_lm_head_lora PRIVATE strix_serve)
 add_executable(test_prompt_cache tools/test_prompt_cache.cpp)
 target_link_libraries(test_prompt_cache PRIVATE strix_serve)
+# The resume points a history edit finds, on synthetic agent traces: bench_resume_points [--seeds N] [--threads N].
+add_executable(bench_resume_points tools/bench_resume_points.cpp)
+target_link_libraries(bench_resume_points PRIVATE strix_serve)
 add_executable(test_slot_lru tools/test_slot_lru.cpp)
 target_link_libraries(test_slot_lru PRIVATE strix_serve)
+# GpuArbiter's ordering of waiting prefills, host only (no model, no GPU), and its bench on a sleeping fake backend:
+# bench_arbiter_prefill [--scale F] [--trials N] [--gap-us N] [--only <letters>] [--continue-decoding].
+add_executable(test_arbiter_prefill tools/test_arbiter_prefill.cpp)
+target_link_libraries(test_arbiter_prefill PRIVATE strix_serve)
+add_executable(bench_arbiter_prefill tools/bench_arbiter_prefill.cpp)
+target_link_libraries(bench_arbiter_prefill PRIVATE strix_serve)
 add_executable(test_server_config tools/test_server_config.cpp)
 target_link_libraries(test_server_config PRIVATE strix_serve)
 # common/log.hpp, host only: level filter, text / journal / colour prefixes, req / slot context, json escaping.
@@ -377,6 +386,7 @@ add_custom_target(tests DEPENDS
     test_vocab_filter
     test_prompt_cache
     test_slot_lru
+    test_arbiter_prefill
     test_server_config
     test_think_nudge
     test_split_invariance

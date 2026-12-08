@@ -47,7 +47,8 @@ public:
     // A failed call poisons the shared backend until each seq resets it: Call / Draft / Resolve throw then (a real
     // call on suspect state must fail the request cleanly), a Hint - advisory reads and prefetches - skips f and
     // returns false: an advisory call must never be what takes a slot's worker down (serve/engine.cpp).
-    bool run(int seq, Kind kind, const std::function<void()> &f);
+    // rows: a Prefill's token count (the ordering of waiting prefills, prefill_turn_locked).
+    bool run(int seq, Kind kind, const std::function<void()> &f, int64_t rows = 0);
     // Runs a per-seq read or export (export_snapshot, export_small_snapshot, snapshot/pos metadata reads) without
     // acquiring or blocking on busy_, so concurrent forwards/verifies on other slots never stall or wait for it.
     // Whole-backend reset() waits until every concurrent call finishes; per-seq reset(seq) waits on seq's own.
@@ -65,6 +66,10 @@ public:
     // seq resets its state: after a failure the first one resets the whole backend; a pending resolution of seq's is
     // dropped first.
     void reset(int seq);
+    // seq starts a new request: nothing of its prefill is counted yet (a cancelled or failed request leaves no
+    // other trace here, so the engine says so before every request).
+    void begin_request(int seq);
+    int prefill_waiting_count() const;  // Prefill calls waiting for the GPU
     // The seq runs a request's decode (it will verify soon) / is done with it (its verifies are not waited for).
     void set_decoding(int seq, bool on);
     // A call failed midway since seq's last reset (its state is suspect: reset before using it).
@@ -95,7 +100,13 @@ public:
     static constexpr double kDraftWaitMaxSeconds = 0.0010;
     static constexpr double kResolveWaitMaxSeconds = 0.0005;
     static constexpr int64_t kDefaultPrefillYieldBatches = 2;
+    static constexpr int kPrefillMaxPasses = 4;  // how often in a row other prefills may run past a waiting one
     void set_prefill_yield_batches(int64_t n);
+    // The hold: a slot between two prefill chunks is on the host, not in the queue. Prefills with more rows than it
+    // leave it the GPU for kPrefillHoldSeconds after its chunk. A plain call of its own in between (the engine's
+    // snapshot saves, a prompt's short tail) does not use that up: what was left when the slot queued it is given back
+    // once it has run. Until then the old deadline stands - the clock does not stop while the call waits.
+    static constexpr double kPrefillHoldSeconds = 0.002;
     double batch_wait_locked() const;
 
     struct Stats {
@@ -137,9 +148,15 @@ private:
     PendingDraft draft_wait_locked(std::unique_lock<std::mutex> &lock, LmBackend::MtpDraftRun run, bool want_cands);
     bool poisoned_locked(int seq) const;  // a failure since seq's last reset (check_ok_locked's condition, inverted)
     void fail_locked();  // a call failed with the backend failed(): every seq refuses until its reset
-    bool can_run_locked(int seq, Kind kind) const;
+    bool can_run_locked(int seq, Kind kind, double now) const;
     bool has_pending_verifies_locked() const;
     bool others_decoding_locked(int seq) const;
+    // seq's waiting prefill may run: it is next among those waiting outside decode - the fewest rows run for its
+    // request (a short tool result goes before a long cold prompt), ties round-robin - and no slot with fewer rows
+    // holds the GPU (kPrefillHoldSeconds). While at most 5 wait at once none is passed over more than
+    // kPrefillMaxPasses times in a row (with 5 the order turns oldest-first after the first pick); with 6 or more that
+    // bound is not guaranteed.
+    bool prefill_turn_locked(int seq, double now) const;
     bool lead_ready_locked(double now) const;  // the pending verifies should run as a batch now
     void run_batch(std::unique_lock<std::mutex> &lock);
     bool draft_ready_locked(double now) const;  // the pending drafts should run as a batch now
@@ -169,6 +186,11 @@ private:
     int64_t prefill_yield_batches_ = kDefaultPrefillYieldBatches;
     int64_t last_prefill_batch_ = -kDefaultPrefillYieldBatches;  // stats_.verify_batches when the last prefill chunk ran
     int last_prefill_seq_ = -1;             // seq that ran the last prefill chunk (for round-robin)
+    // The hold (kPrefillHoldSeconds); set_decoding, begin_request, reset and a failed call end it early.
+    int hold_seq_ = -1;                     // seq whose prefill chunk ran last, outside decode
+    double hold_until_ = 0;                 // until when prefills with more rows leave it the GPU
+    std::vector<int64_t> prefill_rows_;     // per seq: prefill rows run for its current request (begin_request)
+    std::vector<int> prefill_passed_;       // per seq: prefill chunks run past its waiting one (0 when not waiting)
     std::vector<int> concurrent_;           // per-seq active run_concurrent calls (awaited by reset)
     int concurrent_total_ = 0;              // total active across all seqs (awaited by whole reset)
 
@@ -254,7 +276,8 @@ public:
     std::string state_fingerprint() const override { return be().state_fingerprint(); }
     std::string describe() const override { return be().describe() + ", seq " + std::to_string(seq_); }
 
-    // The engine marks a request's decode (GpuArbiter::set_decoding).
+    // The engine marks a request's start (GpuArbiter::begin_request) and its decode (GpuArbiter::set_decoding).
+    void begin_request() { arb_.begin_request(seq_); }
     void set_decoding(bool on) { arb_.set_decoding(seq_, on); }
     bool stale() const { return arb_.stale(seq_); }  // reset() before the next request (GpuArbiter::stale)
 

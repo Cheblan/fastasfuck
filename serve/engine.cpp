@@ -1268,6 +1268,7 @@ void Engine::run(Job &job, Slot &sl) {
     res.queue_ms = (t_start - job.enqueued) * 1e3;
     res.prompt_tokens = (int64_t)req.prompt.size();
     sl.be->reset_ple_wait_max();
+    if (sl.proxy) sl.proxy->begin_request();  // however the last one ended, its prefill rows are not this one's
     const BackendStats b0 = sl.be->backend_stats();
     // The request's log lines (common/log.hpp; this thread's lines carry req=<id> slot=<n>): the debug detail now -
     // the HTTP layer's "request" fields, why this slot - the info "start" line once the resume point is known
