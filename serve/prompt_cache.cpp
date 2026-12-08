@@ -1239,7 +1239,10 @@ uint64_t PromptCache::prefault_want_locked() const {
     for (const HostBuffer &b : spares_) ready += b.capacity() >= prefault_bytes_;
     if (ready >= opt_.max_spares) return 0;
     if (spare_bytes_ + prefault_bytes_ > spare_cap_locked()) return 0;
-    const uint64_t spare_headroom = std::min<uint64_t>(opt_.ram_margin, 4ull << 30);
+    // Stay strictly above watch_margin()'s spare-trim threshold (ram_watch_headroom + 2 GiB)
+    // with 1 GiB hysteresis for 2nd+ spares so prefault and watch_margin never oscillate when ram_margin < 3 GiB.
+    const uint64_t trim_guard = spares_.empty() ? 0 : opt_.ram_watch_headroom + (3ull << 30);
+    const uint64_t spare_headroom = std::max(trim_guard, std::min<uint64_t>(opt_.ram_margin, 4ull << 30));
     if (!gov_.room_now(prefault_bytes_ + spare_headroom)) return 0;  // leave room for Linux page cache (ngram table)
     return prefault_bytes_;
 }

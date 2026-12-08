@@ -219,7 +219,8 @@ void Engine::submit(GenerationRequest req, std::shared_ptr<GenerationSink> sink)
     STRIX_CHECK(req.thinking_budget_grace >= 0 && (req.thinking_budget_grace == 0 || req.thinking_budget >= 0),
                 "Engine::submit: thinking budget grace ", req.thinking_budget_grace, " (expected >= 0, and 0 without a budget: ",
                 req.thinking_budget, ")");
-    STRIX_CHECK(req.max_tokens >= 1 && (int64_t)req.prompt.size() + req.max_tokens <= capacity_,
+    STRIX_CHECK((req.prefill_only ? req.max_tokens == 0 : req.max_tokens >= 1) &&
+                    (int64_t)req.prompt.size() + req.max_tokens <= capacity_,
                 "Engine::submit: prompt ", req.prompt.size(), " + max_tokens ", req.max_tokens, " exceed the capacity ",
                 capacity_, " (the API layer clamps)");
     for (int32_t id : req.prompt)
@@ -1565,11 +1566,12 @@ void Engine::run(Job &job, Slot &sl) {
                 logits = sl.be->forward_image_prefill(
                     std::vector<int32_t>(req.prompt.begin() + pos, req.prompt.begin() + end), *im,
                     std::vector<int64_t>(req.image_pos3.begin() + 3 * pos, req.image_pos3.begin() + 3 * end),
-                    end == P ? 1 : 0, cands, n_valid, end == P ? masks_for({}) : nullptr);
+                    (end == P && !req.prefill_only) ? 1 : 0, cands, n_valid,
+                    (end == P && !req.prefill_only) ? masks_for({}) : nullptr);
             } else {
                 logits = sl.be->forward_rows(std::vector<int32_t>(req.prompt.begin() + pos, req.prompt.begin() + end),
-                                          end == P ? 1 : 0, cands, n_valid,
-                                          end == P ? masks_for({}) : nullptr);
+                                          (end == P && !req.prefill_only) ? 1 : 0, cands, n_valid,
+                                          (end == P && !req.prefill_only) ? masks_for({}) : nullptr);
             }
             sl.seq.insert(sl.seq.end(), prompt.begin() + pos, prompt.begin() + end);
             {  // per chunk, so /metrics' prefill counter moves during a long prefill (tools/strix_rate.py)
@@ -1587,25 +1589,7 @@ void Engine::run(Job &job, Slot &sl) {
                 return finish("cancelled");
             }
         }
-        // Decoding from here: with several slots the arbiter waits for this slot's verifies to batch them. Ended
-        // when the decode loop ends - not held through the response write and the prompt cache's export, where
-        // the other slots would still defer to it (shared prefill chunks) with the GPU free.
         const double t_first = now_s();
-        struct Decoding {
-            Engine &e;
-            Slot &sl;
-            SeqBackend *p;
-            explicit Decoding(Engine &e, Slot &sl, SeqBackend *q, double t) : e(e), sl(sl), p(q) {
-                if (p) p->set_decoding(true);
-                e.begin_decode(sl, t);
-            }
-            void end(double t) {
-                if (p) p->set_decoding(false);
-                p = nullptr;
-                e.end_decode(sl, t);
-            }
-            ~Decoding() { end(now_s()); }
-        } decoding{*this, sl, sl.proxy.get(), t_first};
         res.prompt_ms = (t_first - t_start) * 1e3;
         res.first_token_ms = (t_first - job.enqueued) * 1e3;
         // The prefill as it ends (debug: the done line carries the rate). The rate only for a real prefill: below ~1k
@@ -1634,6 +1618,40 @@ void Engine::run(Job &job, Slot &sl) {
                 sl.last_prefill_tps = (double)(P - start) / prefill_s;
             }
         }
+        if (req.prefill_only) {
+            finish("stop");
+            if (cache_) {
+                const double t0 = now_s();
+                const auto save = [&](int slot, int64_t n, PromptCache::Kind kind, const char *what) {
+                    save_state(sl, prompt.data(), slot, n, kind, what, req.one_shot, req.id, /*hold_turn=*/true);
+                };
+                if (save_sys) save(LmBackend::kSystemSlot, sys, PromptCache::Kind::System, "the system prompt's end");
+                if (ust >= 0) save(LmBackend::kUserSlot, ust, PromptCache::Kind::Checkpoint, "the last user message's start");
+                save(LmBackend::kTurnSlot, cut, PromptCache::Kind::Turn, "the prewarmed prompt");
+                drain_parked(sl);
+                std::lock_guard<std::mutex> lock(mu_);
+                stats_.export_seconds += now_s() - t0;
+            }
+            return;
+        }
+        // Decoding from here: with several slots the arbiter waits for this slot's verifies to batch them. Ended
+        // when the decode loop ends - not held through the response write and the prompt cache's export, where
+        // the other slots would still defer to it (shared prefill chunks) with the GPU free.
+        struct Decoding {
+            Engine &e;
+            Slot &sl;
+            SeqBackend *p;
+            explicit Decoding(Engine &e, Slot &sl, SeqBackend *q, double t) : e(e), sl(sl), p(q) {
+                if (p) p->set_decoding(true);
+                e.begin_decode(sl, t);
+            }
+            void end(double t) {
+                if (p) p->set_decoding(false);
+                p = nullptr;
+                e.end_decode(sl, t);
+            }
+            ~Decoding() { end(now_s()); }
+        } decoding{*this, sl, sl.proxy.get(), t_first};
 
         Sampler sampler(req.sampling, tok_.size());
         OutputParser::Config parser_cfg = req.parser;

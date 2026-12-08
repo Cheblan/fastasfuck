@@ -550,6 +550,7 @@ struct GenerationRequest {
     // and answer alike; null = none. Ids below the tokenizer's size (submit checks).
     std::shared_ptr<const LogitBias> logit_bias;
     bool capture_tokens = false;  // capture sl.seq into res.tokens
+    bool prefill_only = false;    // prefill + cache state only (max_tokens = 0, no decode/sampling)
     bool logprobs = false;        // compute exact logprobs on full logits rows for content tokens
     int top_logprobs = 0;         // 0..20 top alternatives per token when logprobs is true
     std::vector<int32_t> force_tool_prefix;  // forced <tool_call>\n<function=... prefix for tool_choice="required"/named

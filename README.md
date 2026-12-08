@@ -264,6 +264,9 @@ build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.con
 The default `prompt-cache = on` writes snapshots to `/models/prompt-cache` using `O_DIRECT`. Mount `/models` read-write, or mount `/models` read-only with a separate writable NVMe cache directory:
 
 ```sh
+# Pull the latest image first (`podman`/`docker run` defaults to `--pull=missing` and reuses cached `:latest`)
+podman pull ghcr.io/cheblan/fastasfuck:latest  # or: docker pull ghcr.io/cheblan/fastasfuck:latest
+
 # Option A: writable /models (simplest)
 podman run -d --name fastasfuck \
   --device /dev/kfd --device /dev/dri \
@@ -281,9 +284,20 @@ podman run -d --name fastasfuck \
   -v /path/to/prompt-cache:/cache:rw \
   ghcr.io/cheblan/fastasfuck:latest \
   --config /opt/fastasfuck/fastasfuck-server.conf --prompt-cache-dir /cache
+
+# Option C: custom config overlay (mount host config into container and pass the container path)
+podman run -d --name fastasfuck \
+  --device /dev/kfd --device /dev/dri \
+  --security-opt seccomp=unconfined \
+  -p 5300:5300 \
+  -v /path/to/models:/models:ro \
+  -v /path/to/prompt-cache:/cache:rw \
+  -v /path/to/my.conf:/etc/faf.conf:ro \
+  ghcr.io/cheblan/fastasfuck:latest \
+  --config /opt/fastasfuck/fastasfuck-server.conf --config /etc/faf.conf --prompt-cache-dir /cache
 ```
 
-> **Note:** On SELinux systems (Fedora/RHEL), add `,Z` to the volume flags (e.g. `/path/to/prompt-cache:/cache:rw,Z`). If you intentionally want zero disk writes, pass `--prompt-cache ram` (or `off`); otherwise a read-only `prompt-cache-dir` will fail fast at startup.
+> **Note:** On SELinux systems (Fedora/RHEL), add `,Z` to the volume flags (e.g. `/path/to/prompt-cache:/cache:rw,Z`). Arguments like `--config` refer to paths **inside** the container, not host paths. To auto-update `:latest` on start, pass `--pull=newer` (Podman) or `--pull=always` (Docker). If you intentionally want zero disk writes, pass `--prompt-cache ram` (or `off`); otherwise a read-only `prompt-cache-dir` will fail fast at startup.
 
 For a comprehensive guide to every configuration parameter, memory sizing, and production recommendations, see [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 

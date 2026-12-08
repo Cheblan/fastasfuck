@@ -557,6 +557,26 @@ void test_points_newest_is_kept() {
     std::printf("  [PASS] test_points_newest_is_kept\n");
 }
 
+void test_prefault_watch_margin_no_oscillation() {
+    PromptCache::Options opts;
+    opts.disk = false;
+    opts.ram_tier = true;
+    opts.ram_margin = 2ull << 30;
+    opts.ram_watch_seconds = 0.02;
+    opts.ram_watch_headroom = 1ull << 30;
+    opts.prefault = true;
+    opts.max_spares = 2;
+    opts.mem_available = [] { return 4500ull << 20; };
+
+    PromptCache cache("", 1ull << 30, "test-fp-osc", opts);
+    STRIX_CHECK(cache.put(make_tokens(100, 77), PromptCache::Kind::Turn, make_state(4 << 20, 0x44), true),
+                "put failed");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const int64_t pref = cache.stats().prefaulted;
+    STRIX_CHECK(pref <= 2, "prefault must not oscillate with watch_margin (prefaulted=", pref, ")");
+    std::printf("  [PASS] test_prefault_watch_margin_no_oscillation (prefaulted=%lld)\n", (long long)pref);
+}
+
 }  // namespace
 
 int main() {
@@ -576,6 +596,7 @@ int main() {
     test_ram_only_evicts_turn_before_system();
     test_write_fail_sets_no_room();
     test_readonly_dir_fails_fast();
+    test_prefault_watch_margin_no_oscillation();
     std::printf("All prompt cache & slot LRU tests passed!\n");
     return 0;
 }
