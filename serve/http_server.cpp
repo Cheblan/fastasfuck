@@ -13,6 +13,9 @@
 #ifndef CPPHTTPLIB_WEBSOCKET_MAX_PAYLOAD_LENGTH
 #define CPPHTTPLIB_WEBSOCKET_MAX_PAYLOAD_LENGTH 33554432
 #endif
+#ifndef CPPHTTPLIB_WEBSOCKET_SERVER_READ_TIMEOUT_SECOND
+#define CPPHTTPLIB_WEBSOCKET_SERVER_READ_TIMEOUT_SECOND 3600
+#endif
 #include <httplib.h>  // third_party/cpp-httplib (vendored, SYSTEM include)
 
 #include <algorithm>
@@ -289,7 +292,7 @@ HttpServer::HttpServer(Engine &engine, const Tokenizer &tok, ServerConfig cfg)
             const int current = active_ws_conns_.load();
             if (current >= kMaxActiveWsConns) {
                 res.status = 503;
-                res.set_content(error_body("Too many active WebSocket connections (" + std::to_string(current) + " >= " + std::to_string(kMaxActiveWsConns) + ")", "server_error", "", "server_busy"), "application/json");
+                res.set_content(error_body("Too many active WebSocket connections (" + std::to_string(current) + " >= " + std::to_string(kMaxActiveWsConns) + ")", "server_error", "", "websocket_connection_limit_reached"), "application/json");
                 return httplib::Server::HandlerResponse::Handled;
             }
         }
@@ -837,38 +840,40 @@ void HttpServer::routes() {
             gen.prompt = responses_vision(gen, rr, is_continuation, prefix_len, session_images);
             prompt_ids = gen.prompt;  // real ids for the store (gen moves into the engine)
             const bool has_tools = rr.tools.is_array() && !rr.tools.as_array("tools").empty();
-            if (rr.text_format != ResponsesRequest::TextFormat::Text && has_tools)
-                throw ApiError(400, "text.format json_object / json_schema together with tools is not supported",
-                               "text.format");
-            if (rr.tool_choice_required) {
-                if (!has_tools) throw ApiError(400, "'tool_choice' requires a non-empty 'tools' array", "tool_choice");
-                if (!rr.tool_choice_name.empty()) {
-                    bool found = false;
-                    for (const json::Value &el : rr.tools.as_array("tools")) {
-                        const json::Value *fn = el.find("function");
-                        if (fn && fn->find("name") && fn->find("name")->is_string() &&
-                            fn->find("name")->as_string("") == rr.tool_choice_name)
-                            found = true;
+            if (rr.generate) {
+                if (rr.text_format != ResponsesRequest::TextFormat::Text && has_tools)
+                    throw ApiError(400, "text.format json_object / json_schema together with tools is not supported",
+                                   "text.format");
+                if (rr.tool_choice_required) {
+                    if (!has_tools) throw ApiError(400, "'tool_choice' requires a non-empty 'tools' array", "tool_choice");
+                    if (!rr.tool_choice_name.empty()) {
+                        bool found = false;
+                        for (const json::Value &el : rr.tools.as_array("tools")) {
+                            const json::Value *fn = el.find("function");
+                            if (fn && fn->find("name") && fn->find("name")->is_string() &&
+                                fn->find("name")->as_string("") == rr.tool_choice_name)
+                                found = true;
+                        }
+                        if (!found)
+                            throw ApiError(400, "named tool '" + rr.tool_choice_name + "' was not found in 'tools'",
+                                           "tool_choice");
+                        const std::string p0 = "<tool_call>\n<function=";
+                        const std::string pref = p0 + rr.tool_choice_name + ">\n";
+                        gen.force_tool_prefix = tok_.encode(pref, {{p0.size(), p0.size() + rr.tool_choice_name.size()}});
+                    } else {
+                        gen.force_tool_prefix = tok_.encode("<tool_call>\n<function=");
                     }
-                    if (!found)
-                        throw ApiError(400, "named tool '" + rr.tool_choice_name + "' was not found in 'tools'",
-                                       "tool_choice");
-                    const std::string p0 = "<tool_call>\n<function=";
-                    const std::string pref = p0 + rr.tool_choice_name + ">\n";
-                    gen.force_tool_prefix = tok_.encode(pref, {{p0.size(), p0.size() + rr.tool_choice_name.size()}});
-                } else {
-                    gen.force_tool_prefix = tok_.encode("<tool_call>\n<function=");
                 }
-            }
-            if (rr.text_format != ResponsesRequest::TextFormat::Text) {
-                try {
-                    gen.grammar = rr.text_format == ResponsesRequest::TextFormat::JsonObject
-                                      ? grammars_.any_object()
-                                      : grammars_.schema(rr.text_schema, "text.format.schema");
-                } catch (const Error &e) {
-                    const std::string full = e.what();
-                    const size_t at = full.find("failed: ");
-                    throw ApiError(400, at == std::string::npos ? full : full.substr(at + 8), "text.format");
+                if (rr.text_format != ResponsesRequest::TextFormat::Text) {
+                    try {
+                        gen.grammar = rr.text_format == ResponsesRequest::TextFormat::JsonObject
+                                          ? grammars_.any_object()
+                                          : grammars_.schema(rr.text_schema, "text.format.schema");
+                    } catch (const Error &e) {
+                        const std::string full = e.what();
+                        const size_t at = full.find("failed: ");
+                        throw ApiError(400, at == std::string::npos ? full : full.substr(at + 8), "text.format");
+                    }
                 }
             }
             *tools = rr.tools;
@@ -876,8 +881,19 @@ void HttpServer::routes() {
             gen.stream = rr.stream;
             gen.id = id;
             gen.parallel_tool_calls = rr.parallel_tool_calls;
-            bool clamped = false;
-            gen.max_tokens = clamp_max_tokens(rr.max_output_tokens, (int64_t)gen.prompt.size(), engine_.capacity(), clamped);
+            if (!rr.generate) {
+                if ((int64_t)gen.prompt.size() > engine_.capacity()) {
+                    throw ApiError(400, "prompt length (" + std::to_string(gen.prompt.size()) +
+                                            " tokens) exceeds model context capacity (" +
+                                            std::to_string(engine_.capacity()) + ")",
+                                   "input");
+                }
+                gen.prefill_only = true;
+                gen.max_tokens = 0;
+            } else {
+                bool clamped = false;
+                gen.max_tokens = clamp_max_tokens(rr.max_output_tokens, (int64_t)gen.prompt.size(), engine_.capacity(), clamped);
+            }
 
             const bool thinking = !(rr.template_options.enable_thinking.has_value() && !*rr.template_options.enable_thinking);
             gen.parser.thinking = thinking;
@@ -909,6 +925,43 @@ void HttpServer::routes() {
         } catch (const std::exception &e) {
             log_error(id, req, 500, e.what());
             return send_error(res, 500, e.what(), "server_error");
+        }
+
+        if (!rr.generate && gen.prompt.empty()) {
+            GenerationResult empty_res;
+            empty_res.finish_reason = "stop";
+            json::Value output_items = json::Value::array();
+            std::string body_str = response_non_stream_body(resp_id, cfg_.model_id, created_at, output_items, empty_res, false);
+            response_store_.put({
+                resp_id,
+                {},
+                {},
+                {},
+                rr.instructions,
+                rr.tools,
+                compute_responses_config_hash(rr.instructions, rr.tools),
+                created_at,
+                rr.store ? body_str : std::string()
+            });
+            if (!rr.stream) {
+                res.set_content(std::move(body_str), "application/json");
+                return;
+            }
+            res.set_header("Content-Type", "text/event-stream");
+            res.set_header("Cache-Control", "no-cache");
+            res.set_chunked_content_provider("text/event-stream",
+                                             [this, resp_id, created_at, empty_res](size_t, httplib::DataSink &out) {
+                ResponsesStreamEmitter emitter(resp_id, cfg_.model_id, created_at,
+                                               [&](const std::string &ev_name, const std::string &json_data) {
+                    const std::string frame = "event: " + ev_name + "\ndata: " + json_data + "\n\n";
+                    return out.write(frame.data(), frame.size());
+                });
+                if (!emitter.start()) return false;
+                if (!emitter.finish(empty_res)) return false;
+                out.done();
+                return true;
+            });
+            return;
         }
 
         auto sink = std::make_shared<QueueSink>();
@@ -962,7 +1015,7 @@ void HttpServer::routes() {
                 rs.set("summary", json::Value::array());
                 output_items.push(std::move(rs));
             }
-            if (!content_text.empty() || calls.empty()) {
+            if (!content_text.empty() || (rr.generate && calls.empty())) {
                 json::Value msg = json::Value::object();
                 msg.set("id", json::Value::string("msg_" + random_id("")));
                 msg.set("type", json::Value::string("message"));
@@ -1018,27 +1071,17 @@ void HttpServer::routes() {
         res.set_chunked_content_provider("text/event-stream",
                                          [this, sink, resp_id, created_at, rr, tools, session_images,
                                           prompt_ids](size_t, httplib::DataSink &out) {
-            int64_t seq = 0;
-            const auto send_ev = [&](const std::string &ev_name, const std::string &json_data) {
+            ResponsesStreamEmitter emitter(resp_id, cfg_.model_id, created_at,
+                                           [&](const std::string &ev_name, const std::string &json_data) {
                 const std::string frame = "event: " + ev_name + "\ndata: " + json_data + "\n\n";
                 if (!out.write(frame.data(), frame.size())) {
                     sink->cancel();
                     return false;
                 }
                 return true;
-            };
+            });
 
-            if (!send_ev("response.created", response_created_event(seq++, resp_id, cfg_.model_id, created_at))) return false;
-            if (!send_ev("response.in_progress", response_in_progress_event(seq++, resp_id, cfg_.model_id, created_at))) return false;
-
-            int output_index = 0;
-            bool reasoning_started = false;
-            bool message_started = false;
-            std::string rs_id = "rs_" + random_id("");
-            std::string msg_id = "msg_" + random_id("");
-            std::string acc_reasoning;
-            std::string acc_content;
-            json::Value completed_output_items = json::Value::array();
+            if (!emitter.start()) return false;
 
             QueueSink::Item it;
             for (;;) {
@@ -1055,109 +1098,12 @@ void HttpServer::routes() {
                 case QueueSink::Item::Kind::Progress:
                     break;
                 case QueueSink::Item::Kind::Events:
-                    for (const auto &ev : it.events) {
-                        if (ev.kind == OutputEvent::Kind::Reasoning) {
-                            if (!reasoning_started) {
-                                json::Value item = json::Value::object();
-                                item.set("id", json::Value::string(rs_id));
-                                item.set("type", json::Value::string("reasoning"));
-                                item.set("status", json::Value::string("in_progress"));
-                                item.set("summary", json::Value::array());
-                                if (!send_ev("response.output_item.added", response_output_item_added_event(seq++, resp_id, output_index, item))) return false;
-                                reasoning_started = true;
-                            }
-                            if (!send_ev("response.reasoning_text.delta", response_reasoning_text_delta_event(seq++, resp_id, rs_id, output_index, ev.text))) return false;
-                            acc_reasoning += ev.text;
-                        } else if (ev.kind == OutputEvent::Kind::Content) {
-                            if (reasoning_started) {
-                                if (!send_ev("response.reasoning_text.done", response_reasoning_text_done_event(seq++, resp_id, rs_id, output_index, acc_reasoning))) return false;
-                                json::Value item = json::Value::object();
-                                item.set("id", json::Value::string(rs_id));
-                                item.set("type", json::Value::string("reasoning"));
-                                item.set("status", json::Value::string("completed"));
-                                item.set("summary", json::Value::array());
-                                if (!send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item))) return false;
-                                completed_output_items.push(std::move(item));
-                                reasoning_started = false;
-                                output_index++;
-                            }
-                            if (!message_started) {
-                                json::Value item = json::Value::object();
-                                item.set("id", json::Value::string(msg_id));
-                                item.set("type", json::Value::string("message"));
-                                item.set("status", json::Value::string("in_progress"));
-                                item.set("role", json::Value::string("assistant"));
-                                item.set("content", json::Value::array());
-                                if (!send_ev("response.output_item.added", response_output_item_added_event(seq++, resp_id, output_index, item))) return false;
-                                if (!send_ev("response.content_part.added", response_content_part_added_event(seq++, resp_id, msg_id, output_index, 0))) return false;
-                                message_started = true;
-                            }
-                            if (!send_ev("response.output_text.delta", response_output_text_delta_event(seq++, resp_id, msg_id, output_index, 0, ev.text))) return false;
-                            acc_content += ev.text;
-                        } else if (ev.kind == OutputEvent::Kind::ToolCall) {
-                            if (reasoning_started) {
-                                if (!send_ev("response.reasoning_text.done", response_reasoning_text_done_event(seq++, resp_id, rs_id, output_index, acc_reasoning))) return false;
-                                json::Value item = json::Value::object();
-                                item.set("id", json::Value::string(rs_id));
-                                item.set("type", json::Value::string("reasoning"));
-                                item.set("status", json::Value::string("completed"));
-                                item.set("summary", json::Value::array());
-                                if (!send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item))) return false;
-                                completed_output_items.push(std::move(item));
-                                reasoning_started = false;
-                                output_index++;
-                            }
-                            std::string fc_id = "fc_" + ev.call.id;
-                            json::Value item = json::Value::object();
-                            item.set("id", json::Value::string(fc_id));
-                            item.set("type", json::Value::string("function_call"));
-                            item.set("status", json::Value::string("in_progress"));
-                            item.set("call_id", json::Value::string(ev.call.id));
-                            item.set("name", json::Value::string(ev.call.name));
-                            item.set("arguments", json::Value::string(""));
-                            if (!send_ev("response.output_item.added", response_output_item_added_event(seq++, resp_id, output_index, item))) return false;
-                            std::string args_json = ev.call.arguments.dump();
-                            if (!send_ev("response.function_call_arguments.delta", response_function_call_args_delta_event(seq++, resp_id, fc_id, output_index, ev.call.id, args_json))) return false;
-                            if (!send_ev("response.function_call_arguments.done", response_function_call_args_done_event(seq++, resp_id, fc_id, output_index, ev.call.id, args_json))) return false;
-                            item.set("status", json::Value::string("completed"));
-                            item.set("arguments", json::Value::string(args_json));
-                            if (!send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item))) return false;
-                            completed_output_items.push(std::move(item));
-                            output_index++;
-                        }
-                    }
+                    if (!emitter.emit_events(it.events)) return false;
                     break;
                 case QueueSink::Item::Kind::Done: {
                     const GenerationResult &r = it.result;
-                    if (reasoning_started) {
-                        send_ev("response.reasoning_text.done", response_reasoning_text_done_event(seq++, resp_id, rs_id, output_index, acc_reasoning));
-                        json::Value item = json::Value::object();
-                        item.set("id", json::Value::string(rs_id));
-                        item.set("type", json::Value::string("reasoning"));
-                        item.set("status", json::Value::string("completed"));
-                        item.set("summary", json::Value::array());
-                        send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item));
-                        completed_output_items.push(std::move(item));
-                        output_index++;
-                    }
-                    if (message_started) {
-                        send_ev("response.output_text.done", response_output_text_done_event(seq++, resp_id, msg_id, output_index, 0, acc_content));
-                        send_ev("response.content_part.done", response_content_part_done_event(seq++, resp_id, msg_id, output_index, 0, acc_content));
-                        json::Value item = json::Value::object();
-                        item.set("id", json::Value::string(msg_id));
-                        item.set("type", json::Value::string("message"));
-                        item.set("status", json::Value::string("completed"));
-                        item.set("role", json::Value::string("assistant"));
-                        json::Value cparts = json::Value::array();
-                        json::Value p = json::Value::object();
-                        p.set("type", json::Value::string("output_text"));
-                        p.set("text", json::Value::string(acc_content));
-                        cparts.push(std::move(p));
-                        item.set("content", std::move(cparts));
-                        send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item));
-                        completed_output_items.push(std::move(item));
-                        output_index++;
-                    }
+                    emitter.close_active();
+                    const json::Value &completed_output_items = emitter.completed_output_items();
 
                     std::vector<int32_t> tokens_to_save = r.tokens;
                     std::vector<int32_t> real_to_save = prompt_ids;
@@ -1189,11 +1135,8 @@ void HttpServer::routes() {
                         });
                     }
 
-                    if (r.finish_reason == "error") {
-                        send_ev("error", error_body(r.error, engine_error_type(r), ""));
-                    } else if (r.finish_reason != "cancelled") {
-                        send_ev(r.finish_reason == "length" ? "response.incomplete" : "response.completed",
-                                response_completed_event(seq++, resp_id, cfg_.model_id, created_at, completed_output_items, r, r.finish_reason == "length"));
+                    if (r.finish_reason != "cancelled") {
+                        emitter.finish(r, engine_error_type(r), r.error_type);
                     }
                     out.done();
                     return true;
@@ -1236,9 +1179,17 @@ void HttpServer::routes() {
 
         struct SessionState {
             std::mutex mu;
+            std::mutex send_mu;
             std::shared_ptr<QueueSink> active_sink;
+            std::string active_resp_id;
             std::thread worker;
             std::atomic<bool> closed{false};
+
+            bool send_text(httplib::ws::WebSocket &ws, const std::string &s) {
+                std::lock_guard<std::mutex> lk(send_mu);
+                if (closed.load()) return false;
+                return ws.send(s);
+            }
 
             void stop_worker() {
                 {
@@ -1263,13 +1214,8 @@ void HttpServer::routes() {
             try {
                 body = json::Value::parse(msg);
             } catch (const Error &e) {
-                json::Value err = json::Value::object();
-                err.set("type", json::Value::string("error"));
-                json::Value ed = json::Value::object();
-                ed.set("message", json::Value::string("Invalid JSON frame: " + std::string(e.what())));
-                ed.set("type", json::Value::string("invalid_request_error"));
-                err.set("error", std::move(ed));
-                ws.send(err.dump());
+                state->send_text(ws, response_ws_error_event(400, "Invalid JSON frame: " + std::string(e.what()),
+                                                             "invalid_request_error"));
                 continue;
             }
 
@@ -1284,6 +1230,29 @@ void HttpServer::routes() {
                 if (state->active_sink) {
                     state->active_sink->cancel();
                 }
+                continue;
+            }
+
+            if (frame_type == "response.interrupt") {
+                std::string req_resp_id;
+                if (const json::Value *rid = body.find("response_id"); rid && rid->is_string()) {
+                    req_resp_id = rid->as_string("response_id");
+                }
+                bool accepted = false;
+                std::string target_id;
+                {
+                    std::lock_guard<std::mutex> lk(state->mu);
+                    if (state->active_sink && (req_resp_id.empty() || req_resp_id == state->active_resp_id)) {
+                        accepted = true;
+                        target_id = state->active_resp_id;
+                        state->active_sink->cancel();
+                    }
+                }
+                json::Value ack = json::Value::object();
+                ack.set("type", json::Value::string(accepted ? "response.interrupt.accepted"
+                                                             : "response.interrupt.failed"));
+                ack.set("response_id", json::Value::string(accepted ? target_id : req_resp_id));
+                state->send_text(ws, ack.dump());
                 continue;
             }
 
@@ -1323,39 +1292,41 @@ void HttpServer::routes() {
                 gen.prompt = responses_vision(gen, rr, is_continuation, prefix_len, session_images);
                 prompt_ids = gen.prompt;  // real ids for the store (gen moves into the engine)
                 const bool has_tools = rr.tools.is_array() && !rr.tools.as_array("tools").empty();
-                if (rr.text_format != ResponsesRequest::TextFormat::Text && has_tools)
-                    throw ApiError(400, "text.format json_object / json_schema together with tools is not supported",
-                                   "text.format");
-                if (rr.tool_choice_required) {
-                    if (!has_tools)
-                        throw ApiError(400, "'tool_choice' requires a non-empty 'tools' array", "tool_choice");
-                    if (!rr.tool_choice_name.empty()) {
-                        bool found = false;
-                        for (const json::Value &el : rr.tools.as_array("tools")) {
-                            const json::Value *fn = el.find("function");
-                            if (fn && fn->find("name") && fn->find("name")->is_string() &&
-                                fn->find("name")->as_string("") == rr.tool_choice_name)
-                                found = true;
+                if (rr.generate) {
+                    if (rr.text_format != ResponsesRequest::TextFormat::Text && has_tools)
+                        throw ApiError(400, "text.format json_object / json_schema together with tools is not supported",
+                                       "text.format");
+                    if (rr.tool_choice_required) {
+                        if (!has_tools)
+                            throw ApiError(400, "'tool_choice' requires a non-empty 'tools' array", "tool_choice");
+                        if (!rr.tool_choice_name.empty()) {
+                            bool found = false;
+                            for (const json::Value &el : rr.tools.as_array("tools")) {
+                                const json::Value *fn = el.find("function");
+                                if (fn && fn->find("name") && fn->find("name")->is_string() &&
+                                    fn->find("name")->as_string("") == rr.tool_choice_name)
+                                    found = true;
+                            }
+                            if (!found)
+                                throw ApiError(400, "named tool '" + rr.tool_choice_name + "' was not found in 'tools'",
+                                               "tool_choice");
+                            const std::string p0 = "<tool_call>\n<function=";
+                            const std::string pref = p0 + rr.tool_choice_name + ">\n";
+                            gen.force_tool_prefix = tok_.encode(pref, {{p0.size(), p0.size() + rr.tool_choice_name.size()}});
+                        } else {
+                            gen.force_tool_prefix = tok_.encode("<tool_call>\n<function=");
                         }
-                        if (!found)
-                            throw ApiError(400, "named tool '" + rr.tool_choice_name + "' was not found in 'tools'",
-                                           "tool_choice");
-                        const std::string p0 = "<tool_call>\n<function=";
-                        const std::string pref = p0 + rr.tool_choice_name + ">\n";
-                        gen.force_tool_prefix = tok_.encode(pref, {{p0.size(), p0.size() + rr.tool_choice_name.size()}});
-                    } else {
-                        gen.force_tool_prefix = tok_.encode("<tool_call>\n<function=");
                     }
-                }
-                if (rr.text_format != ResponsesRequest::TextFormat::Text) {
-                    try {
-                        gen.grammar = rr.text_format == ResponsesRequest::TextFormat::JsonObject
-                                          ? grammars_.any_object()
-                                          : grammars_.schema(rr.text_schema, "text.format.schema");
-                    } catch (const Error &e) {
-                        const std::string full = e.what();
-                        const size_t at = full.find("failed: ");
-                        throw ApiError(400, at == std::string::npos ? full : full.substr(at + 8), "text.format");
+                    if (rr.text_format != ResponsesRequest::TextFormat::Text) {
+                        try {
+                            gen.grammar = rr.text_format == ResponsesRequest::TextFormat::JsonObject
+                                              ? grammars_.any_object()
+                                              : grammars_.schema(rr.text_schema, "text.format.schema");
+                        } catch (const Error &e) {
+                            const std::string full = e.what();
+                            const size_t at = full.find("failed: ");
+                            throw ApiError(400, at == std::string::npos ? full : full.substr(at + 8), "text.format");
+                        }
                     }
                 }
                 *tools = rr.tools;
@@ -1363,8 +1334,19 @@ void HttpServer::routes() {
                 gen.stream = true;
                 gen.id = id;
                 gen.parallel_tool_calls = rr.parallel_tool_calls;
-                bool clamped = false;
-                gen.max_tokens = clamp_max_tokens(rr.max_output_tokens, (int64_t)gen.prompt.size(), engine_.capacity(), clamped);
+                if (!rr.generate) {
+                    if ((int64_t)gen.prompt.size() > engine_.capacity()) {
+                        throw ApiError(400, "prompt length (" + std::to_string(gen.prompt.size()) +
+                                                " tokens) exceeds model context capacity (" +
+                                                std::to_string(engine_.capacity()) + ")",
+                                       "input");
+                    }
+                    gen.prefill_only = true;
+                    gen.max_tokens = 0;
+                } else {
+                    bool clamped = false;
+                    gen.max_tokens = clamp_max_tokens(rr.max_output_tokens, (int64_t)gen.prompt.size(), engine_.capacity(), clamped);
+                }
 
                 const bool thinking = !(rr.template_options.enable_thinking.has_value() && !*rr.template_options.enable_thinking);
                 gen.parser.thinking = thinking;
@@ -1391,23 +1373,34 @@ void HttpServer::routes() {
                     gen.log.detail.insert(gen.log.detail.begin(), d.begin(), d.end());  // before responses_vision's
                 }
             } catch (const ApiError &e) {
-                json::Value err = json::Value::object();
-                err.set("type", json::Value::string("error"));
-                json::Value ed = json::Value::object();
-                ed.set("message", json::Value::string(e.what()));
-                ed.set("type", json::Value::string(e.type));
-                if (!e.code.empty()) ed.set("code", json::Value::string(e.code));
-                err.set("error", std::move(ed));
-                ws.send(err.dump());
+                state->send_text(ws, response_ws_error_event(e.status, e.what(), e.type, e.code, e.param));
                 continue;
             } catch (const std::exception &e) {
-                json::Value err = json::Value::object();
-                err.set("type", json::Value::string("error"));
-                json::Value ed = json::Value::object();
-                ed.set("message", json::Value::string(e.what()));
-                ed.set("type", json::Value::string("server_error"));
-                err.set("error", std::move(ed));
-                ws.send(err.dump());
+                state->send_text(ws, response_ws_error_event(500, e.what(), "server_error"));
+                continue;
+            }
+
+            if (!rr.generate && gen.prompt.empty()) {
+                GenerationResult empty_res;
+                empty_res.finish_reason = "stop";
+                ResponsesStreamEmitter emitter(resp_id, cfg_.model_id, created_at,
+                                               [&](const std::string &, const std::string &json_data) {
+                    return state->send_text(ws, json_data);
+                });
+                response_store_.put({
+                    resp_id,
+                    {},
+                    {},
+                    {},
+                    rr.instructions,
+                    rr.tools,
+                    compute_responses_config_hash(rr.instructions, rr.tools),
+                    created_at,
+                    rr.store ? response_non_stream_body(resp_id, cfg_.model_id, created_at,
+                                                        json::Value::array(), empty_res, false)
+                             : std::string()
+                });
+                if (!emitter.start() || !emitter.finish(empty_res)) break;
                 continue;
             }
 
@@ -1415,6 +1408,7 @@ void HttpServer::routes() {
             {
                 std::lock_guard<std::mutex> lk(state->mu);
                 state->active_sink = sink;
+                state->active_resp_id = resp_id;
             }
 
             try {
@@ -1423,244 +1417,98 @@ void HttpServer::routes() {
                 {
                     std::lock_guard<std::mutex> lk(state->mu);
                     state->active_sink = nullptr;
+                    state->active_resp_id.clear();
                 }
-                json::Value err = json::Value::object();
-                err.set("type", json::Value::string("error"));
-                json::Value ed = json::Value::object();
-                ed.set("message", json::Value::string(e.what()));
-                ed.set("type", json::Value::string("server_error"));
-                err.set("error", std::move(ed));
-                ws.send(err.dump());
+                state->send_text(ws, response_ws_error_event(503, e.what(), "server_error"));
                 continue;
             }
 
             // Spawn streamer worker for this turn
             state->worker = std::thread([this, &ws, state, sink, tools, resp_id, created_at, rr, session_images,
                                          prompt_ids]() mutable {
-                int64_t seq = 0;
-                const auto send_ev = [&](const std::string &, const std::string &json_data) {
-                    if (state->closed.load() || !ws.send(json_data)) {
+                ResponsesStreamEmitter emitter(resp_id, cfg_.model_id, created_at,
+                                               [&](const std::string &, const std::string &json_data) {
+                    if (!state->send_text(ws, json_data)) {
                         sink->cancel();
                         return false;
                     }
                     return true;
-                };
+                });
 
-                if (!send_ev("response.created", response_created_event(seq++, resp_id, cfg_.model_id, created_at))) return;
-                if (!send_ev("response.in_progress", response_in_progress_event(seq++, resp_id, cfg_.model_id, created_at))) return;
+                if (emitter.start()) {
+                    QueueSink::Item it;
+                    bool client_disconnected = false;
+                    for (;;) {
+                        if (!sink->pop(it, cfg_.keepalive_s)) {
+                            if (!ws.is_open() || state->closed.load()) {
+                                sink->cancel();
+                                client_disconnected = true;
+                                break;
+                            }
+                            continue;
+                        }
 
-                int output_index = 0;
-                bool reasoning_started = false;
-                bool message_started = false;
-                std::string rs_id = "rs_" + random_id("");
-                std::string msg_id = "msg_" + random_id("");
-                std::string acc_reasoning;
-                std::string acc_content;
-                json::Value completed_output_items = json::Value::array();
+                        switch (it.kind) {
+                        case QueueSink::Item::Kind::Start:
+                        case QueueSink::Item::Kind::Progress:
+                            break;
+                        case QueueSink::Item::Kind::Events:
+                            if (!emitter.emit_events(it.events)) {
+                                client_disconnected = true;
+                            }
+                            break;
+                        case QueueSink::Item::Kind::Done: {
+                            const GenerationResult &r = it.result;
+                            if (!client_disconnected && !state->closed.load()) {
+                                if (!emitter.close_active()) client_disconnected = true;
+                            }
+                            const json::Value &completed_output_items = emitter.completed_output_items();
 
-                QueueSink::Item it;
-                bool client_disconnected = false;
-                for (;;) {
-                    if (!sink->pop(it, cfg_.keepalive_s)) {
-                        if (!ws.is_open() || state->closed.load()) {
-                            sink->cancel();
-                            client_disconnected = true;
+                            std::vector<int32_t> tokens_to_save = r.tokens;
+                            std::vector<int32_t> real_to_save = prompt_ids;
+                            if (r.tokens.size() > prompt_ids.size())
+                                real_to_save.insert(real_to_save.end(),
+                                                    r.tokens.begin() + (int64_t)prompt_ids.size(), r.tokens.end());
+                            std::vector<StoredImage> images_to_save = session_images;
+                            if (tokens_to_save.empty() && !rr.previous_response_id.empty()) {
+                                if (auto prev = response_store_.get(rr.previous_response_id)) {
+                                    tokens_to_save = prev->tokens;
+                                    real_to_save = prev->prompt_tokens;
+                                    images_to_save = prev->images;  // the delta (its images too) never made the tokens
+                                }
+                            }
+                            const bool incomplete = (r.finish_reason == "length" || r.finish_reason == "cancelled");
+                            if (!tokens_to_save.empty() && r.finish_reason != "error" && r.finish_reason != "cancelled") {
+                                response_store_.put({
+                                    resp_id,
+                                    std::move(tokens_to_save),
+                                    std::move(real_to_save),
+                                    std::move(images_to_save),
+                                    rr.instructions,
+                                    rr.tools,
+                                    compute_responses_config_hash(rr.instructions, rr.tools),
+                                    created_at,
+                                    rr.store ? response_non_stream_body(resp_id, cfg_.model_id, created_at,
+                                                                        completed_output_items, r, incomplete)
+                                             : std::string()
+                                });
+                            }
+
+                            if (!client_disconnected && !state->closed.load()) {
+                                emitter.finish(r, engine_error_type(r), r.error_type);
+                            }
                             break;
                         }
-                        continue;
+                        }
+
+                        if (client_disconnected || it.kind == QueueSink::Item::Kind::Done) break;
                     }
-
-                    switch (it.kind) {
-                    case QueueSink::Item::Kind::Start:
-                    case QueueSink::Item::Kind::Progress:
-                        break;
-                    case QueueSink::Item::Kind::Events:
-                        for (const auto &ev : it.events) {
-                            if (ev.kind == OutputEvent::Kind::Reasoning) {
-                                if (!reasoning_started) {
-                                    json::Value item = json::Value::object();
-                                    item.set("id", json::Value::string(rs_id));
-                                    item.set("type", json::Value::string("reasoning"));
-                                    item.set("status", json::Value::string("in_progress"));
-                                    item.set("summary", json::Value::array());
-                                    if (!send_ev("response.output_item.added", response_output_item_added_event(seq++, resp_id, output_index, item))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    reasoning_started = true;
-                                }
-                                if (!send_ev("response.reasoning_text.delta", response_reasoning_text_delta_event(seq++, resp_id, rs_id, output_index, ev.text))) {
-                                    client_disconnected = true;
-                                    break;
-                                }
-                                acc_reasoning += ev.text;
-                            } else if (ev.kind == OutputEvent::Kind::Content) {
-                                if (reasoning_started) {
-                                    if (!send_ev("response.reasoning_text.done", response_reasoning_text_done_event(seq++, resp_id, rs_id, output_index, acc_reasoning))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    json::Value item = json::Value::object();
-                                    item.set("id", json::Value::string(rs_id));
-                                    item.set("type", json::Value::string("reasoning"));
-                                    item.set("status", json::Value::string("completed"));
-                                    item.set("summary", json::Value::array());
-                                    if (!send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    completed_output_items.push(std::move(item));
-                                    reasoning_started = false;
-                                    output_index++;
-                                }
-                                if (!message_started) {
-                                    json::Value item = json::Value::object();
-                                    item.set("id", json::Value::string(msg_id));
-                                    item.set("type", json::Value::string("message"));
-                                    item.set("status", json::Value::string("in_progress"));
-                                    item.set("role", json::Value::string("assistant"));
-                                    item.set("content", json::Value::array());
-                                    if (!send_ev("response.output_item.added", response_output_item_added_event(seq++, resp_id, output_index, item))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    if (!send_ev("response.content_part.added", response_content_part_added_event(seq++, resp_id, msg_id, output_index, 0))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    message_started = true;
-                                }
-                                if (!send_ev("response.output_text.delta", response_output_text_delta_event(seq++, resp_id, msg_id, output_index, 0, ev.text))) {
-                                    client_disconnected = true;
-                                    break;
-                                }
-                                acc_content += ev.text;
-                            } else if (ev.kind == OutputEvent::Kind::ToolCall) {
-                                if (reasoning_started) {
-                                    if (!send_ev("response.reasoning_text.done", response_reasoning_text_done_event(seq++, resp_id, rs_id, output_index, acc_reasoning))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    json::Value item = json::Value::object();
-                                    item.set("id", json::Value::string(rs_id));
-                                    item.set("type", json::Value::string("reasoning"));
-                                    item.set("status", json::Value::string("completed"));
-                                    item.set("summary", json::Value::array());
-                                    if (!send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item))) {
-                                        client_disconnected = true;
-                                        break;
-                                    }
-                                    completed_output_items.push(std::move(item));
-                                    reasoning_started = false;
-                                    output_index++;
-                                }
-                                std::string fc_id = "fc_" + ev.call.id;
-                                json::Value item = json::Value::object();
-                                item.set("id", json::Value::string(fc_id));
-                                item.set("type", json::Value::string("function_call"));
-                                item.set("status", json::Value::string("in_progress"));
-                                item.set("call_id", json::Value::string(ev.call.id));
-                                item.set("name", json::Value::string(ev.call.name));
-                                item.set("arguments", json::Value::string(""));
-                                if (!send_ev("response.output_item.added", response_output_item_added_event(seq++, resp_id, output_index, item))) {
-                                    client_disconnected = true;
-                                    break;
-                                }
-                                std::string args_json = ev.call.arguments.dump();
-                                if (!send_ev("response.function_call_arguments.delta", response_function_call_args_delta_event(seq++, resp_id, fc_id, output_index, ev.call.id, args_json))) {
-                                    client_disconnected = true;
-                                    break;
-                                }
-                                if (!send_ev("response.function_call_arguments.done", response_function_call_args_done_event(seq++, resp_id, fc_id, output_index, ev.call.id, args_json))) {
-                                    client_disconnected = true;
-                                    break;
-                                }
-                                item.set("status", json::Value::string("completed"));
-                                item.set("arguments", json::Value::string(args_json));
-                                if (!send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item))) {
-                                    client_disconnected = true;
-                                    break;
-                                }
-                                completed_output_items.push(std::move(item));
-                                output_index++;
-                            }
-                        }
-                        break;
-                    case QueueSink::Item::Kind::Done: {
-                        const GenerationResult &r = it.result;
-                        if (reasoning_started) {
-                            send_ev("response.reasoning_text.done", response_reasoning_text_done_event(seq++, resp_id, rs_id, output_index, acc_reasoning));
-                            json::Value item = json::Value::object();
-                            item.set("id", json::Value::string(rs_id));
-                            item.set("type", json::Value::string("reasoning"));
-                            item.set("status", json::Value::string("completed"));
-                            item.set("summary", json::Value::array());
-                            send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item));
-                            completed_output_items.push(std::move(item));
-                            output_index++;
-                        }
-                        if (message_started) {
-                            send_ev("response.output_text.done", response_output_text_done_event(seq++, resp_id, msg_id, output_index, 0, acc_content));
-                            send_ev("response.content_part.done", response_content_part_done_event(seq++, resp_id, msg_id, output_index, 0, acc_content));
-                            json::Value item = json::Value::object();
-                            item.set("id", json::Value::string(msg_id));
-                            item.set("type", json::Value::string("message"));
-                            item.set("status", json::Value::string("completed"));
-                            item.set("role", json::Value::string("assistant"));
-                            json::Value cparts = json::Value::array();
-                            json::Value p = json::Value::object();
-                            p.set("type", json::Value::string("output_text"));
-                            p.set("text", json::Value::string(acc_content));
-                            cparts.push(std::move(p));
-                            item.set("content", std::move(cparts));
-                            send_ev("response.output_item.done", response_output_item_done_event(seq++, resp_id, output_index, item));
-                            completed_output_items.push(std::move(item));
-                            output_index++;
-                        }
-
-                        std::vector<int32_t> tokens_to_save = r.tokens;
-                        std::vector<int32_t> real_to_save = prompt_ids;
-                        if (r.tokens.size() > prompt_ids.size())
-                            real_to_save.insert(real_to_save.end(),
-                                                r.tokens.begin() + (int64_t)prompt_ids.size(), r.tokens.end());
-                        std::vector<StoredImage> images_to_save = session_images;
-                        if (tokens_to_save.empty() && !rr.previous_response_id.empty()) {
-                            if (auto prev = response_store_.get(rr.previous_response_id)) {
-                                tokens_to_save = prev->tokens;
-                                real_to_save = prev->prompt_tokens;
-                                images_to_save = prev->images;  // the delta (its images too) never made the tokens
-                            }
-                        }
-                        const bool incomplete = (r.finish_reason == "length" || r.finish_reason == "cancelled");
-                        if (!tokens_to_save.empty() && r.finish_reason != "error" && r.finish_reason != "cancelled") {
-                            response_store_.put({
-                                resp_id,
-                                std::move(tokens_to_save),
-                                std::move(real_to_save),
-                                std::move(images_to_save),
-                                rr.instructions,
-                                rr.tools,
-                                compute_responses_config_hash(rr.instructions, rr.tools),
-                                created_at,
-                                rr.store ? response_non_stream_body(resp_id, cfg_.model_id, created_at,
-                                                                    completed_output_items, r, incomplete)
-                                         : std::string()
-                            });
-                        }
-
-                        const std::string term_ev = (r.finish_reason == "error") ? "response.failed"
-                                                  : incomplete ? "response.incomplete" : "response.completed";
-                        send_ev(term_ev, response_completed_event(seq++, resp_id, cfg_.model_id, created_at, completed_output_items, r, incomplete));
-                        break;
-                    }
-                    }
-
-                    if (client_disconnected || it.kind == QueueSink::Item::Kind::Done) break;
                 }
 
                 {
                     std::lock_guard<std::mutex> lk(state->mu);
                     state->active_sink = nullptr;
+                    state->active_resp_id.clear();
                 }
             });
         }

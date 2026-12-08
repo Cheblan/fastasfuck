@@ -324,6 +324,10 @@ target_link_libraries(test_suffix_draft PRIVATE strix_serve)
 add_executable(test_suffix_engine tools/test_suffix_engine.cpp)
 target_link_libraries(test_suffix_engine PRIVATE strix_serve)
 
+add_executable(test_responses_api tools/test_responses_api.cpp)
+target_link_libraries(test_responses_api PRIVATE strix_serve)
+target_include_directories(test_responses_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
+
 add_executable(fastasfuck_server tools/fastasfuck_server.cpp)
 target_link_libraries(fastasfuck_server PRIVATE strix_serve_model)
 
@@ -389,6 +393,7 @@ add_custom_target(tests DEPENDS
     test_arbiter_prefill
     test_server_config
     test_think_nudge
+    test_responses_api
     test_split_invariance
     test_vision_batchable_edge_cases
     test_linear_q6

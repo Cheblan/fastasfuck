@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <sstream>
 
 namespace strix {
@@ -146,6 +147,7 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
     if (const json::Value *ins = find_field(body, "instructions")) r.instructions = get_str(*ins, "instructions");
     if (const json::Value *prev = find_field(body, "previous_response_id")) r.previous_response_id = get_str(*prev, "previous_response_id");
     if (const json::Value *st = find_field(body, "stream")) r.stream = get_boolean(*st, "stream");
+    if (const json::Value *gen = find_field(body, "generate")) r.generate = get_boolean(*gen, "generate");
     // store: false in Responses API does NOT disable in-memory continuation; we always allow ResponseStore chaining
     if (const json::Value *store = find_field(body, "store")) r.store = get_boolean(*store, "store");
 
@@ -337,9 +339,12 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
     if (r.text_format != ResponsesRequest::TextFormat::Text && has_tools)
         bad_req("text.format", "text.format json_object / json_schema together with tools is not supported");
 
-    // Input parsing: string or array of items
+    // Input parsing: string or array of items (optional when generate=false or continuing previous_response_id)
     const json::Value *inp = find_field(body, "input");
-    if (!inp) bad_req("input", "'input' is required");
+    if (!inp) {
+        if (r.generate && r.previous_response_id.empty()) bad_req("input", "'input' is required");
+        return r;
+    }
     if (inp->is_string()) {
         ResponsesInputItem item;
         item.kind = ResponsesInputItem::Kind::Message;
@@ -516,10 +521,16 @@ std::vector<int32_t> build_responses_prompt(
         }
 
         const json::Value *tools_ptr = req.tools.is_array() && !req.tools.as_array("tools").empty() ? &req.tools : nullptr;
+        ChatTemplateOptions tpl = req.template_options;
+        if (!req.generate) {
+            tpl.add_generation_prompt = false;
+            tpl.allow_no_user = true;
+        }
         std::string rendered =
-            render_chat(messages, tools_ptr, req.template_options, &plain_spans, !new_merged_counts.empty());
+            render_chat(messages, tools_ptr, tpl, &plain_spans, !new_merged_counts.empty());
         is_continuation = false;
         prefix_len = 0;
+        if (rendered.empty()) return {};
         std::vector<int32_t> ids = tok.encode(rendered, plain_spans);
         // A cold turn: every image of the prompt is new, so the counts cover the whole prompt.
         if (!new_merged_counts.empty()) ids = vision::expand_image_pads(ids, image_pad_id, new_merged_counts);
@@ -548,8 +559,12 @@ std::vector<int32_t> build_responses_prompt(
     // prompt_tokens existed falls back to it.
     std::string delta_str;
     const int32_t im_end_id = tok.id_of("<|im_end|>");
+    const std::vector<int32_t> nl_tokens = tok.encode("\n");
     const std::vector<int32_t> &base = prev->prompt_tokens.empty() ? prev->tokens : prev->prompt_tokens;
-    if (base.empty() || base.back() != im_end_id) {
+    const bool ends_with_im_end_nl =
+        nl_tokens.size() == 1 && base.size() >= 2 &&
+        base[base.size() - 2] == im_end_id && base.back() == nl_tokens[0];
+    if (!base.empty() && !ends_with_im_end_nl && base.back() != im_end_id) {
         delta_str += "<|im_end|>\n";
     }
 
@@ -597,10 +612,12 @@ std::vector<int32_t> build_responses_prompt(
     }
 
     // Assistant generation prompt with thinking flag
-    delta_str += "<|im_start|>assistant\n";
-    const bool thinking = req.template_options.enable_thinking.value_or(true);
-    if (thinking) delta_str += "<think>\n";
-    else delta_str += "<think>\n\n</think>\n\n";
+    if (req.generate) {
+        delta_str += "<|im_start|>assistant\n";
+        const bool thinking = req.template_options.enable_thinking.value_or(true);
+        if (thinking) delta_str += "<think>\n";
+        else delta_str += "<think>\n\n</think>\n\n";
+    }
 
     std::vector<int32_t> delta_tokens = tok.encode(delta_str, plain_spans);
     // Expand only the delta: the stored turn's pads sit expanded in prev->tokens already.
@@ -750,11 +767,9 @@ std::string response_function_call_args_done_event(int64_t seq, const std::strin
     return response_event_frame(seq, "response.function_call_arguments.done", std::move(b));
 }
 
-std::string response_completed_event(
-    int64_t seq, const std::string &resp_id, const std::string &model, int64_t created_at,
-    const json::Value &output_items, const GenerationResult &res,
-    bool incomplete
-) {
+namespace {
+
+json::Value build_responses_usage(const GenerationResult &res) {
     json::Value u = json::Value::object();
     u.set("input_tokens", json::Value::integer(res.prompt_tokens));
     u.set("output_tokens", json::Value::integer(res.completion_tokens));
@@ -762,7 +777,28 @@ std::string response_completed_event(
     json::Value itd = json::Value::object();
     itd.set("cached_tokens", json::Value::integer(res.cached_tokens));
     u.set("input_tokens_details", std::move(itd));
+    json::Value otd = json::Value::object();
+    otd.set("reasoning_tokens", json::Value::integer(res.reasoning_tokens));
+    u.set("output_tokens_details", std::move(otd));
+    return u;
+}
 
+std::string random_item_id() {
+    static thread_local std::mt19937_64 rng(std::random_device{}());
+    static const char *kAlnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    std::string s;
+    s.reserve(24);
+    for (int k = 0; k < 24; ++k) s += kAlnum[rng() % 62];
+    return s;
+}
+
+}  // namespace
+
+std::string response_completed_event(
+    int64_t seq, const std::string &resp_id, const std::string &model, int64_t created_at,
+    const json::Value &output_items, const GenerationResult &res,
+    bool incomplete
+) {
     json::Value r = json::Value::object();
     r.set("id", json::Value::string(resp_id));
     r.set("object", json::Value::string("response"));
@@ -770,7 +806,7 @@ std::string response_completed_event(
     r.set("model", json::Value::string(model));
     r.set("created_at", json::Value::integer(created_at));
     r.set("output", output_items);
-    r.set("usage", std::move(u));
+    r.set("usage", build_responses_usage(res));
     r.set("error", json::Value::null());
     if (incomplete) {
         json::Value inc = json::Value::object();
@@ -786,19 +822,53 @@ std::string response_completed_event(
     return response_event_frame(seq, incomplete ? "response.incomplete" : "response.completed", std::move(b));
 }
 
+std::string response_failed_event(
+    int64_t seq, const std::string &resp_id, const std::string &model, int64_t created_at,
+    const json::Value &output_items, const GenerationResult &res,
+    const std::string &err_type, const std::string &err_code
+) {
+    json::Value err = json::Value::object();
+    err.set("type", json::Value::string(err_type.empty() ? "server_error" : err_type));
+    err.set("message", json::Value::string(res.error));
+    if (!err_code.empty()) err.set("code", json::Value::string(err_code));
+
+    json::Value r = json::Value::object();
+    r.set("id", json::Value::string(resp_id));
+    r.set("object", json::Value::string("response"));
+    r.set("status", json::Value::string("failed"));
+    r.set("model", json::Value::string(model));
+    r.set("created_at", json::Value::integer(created_at));
+    r.set("output", output_items);
+    r.set("usage", build_responses_usage(res));
+    r.set("error", std::move(err));
+    r.set("incomplete_details", json::Value::null());
+
+    json::Value b = json::Value::object();
+    b.set("response", std::move(r));
+    return response_event_frame(seq, "response.failed", std::move(b));
+}
+
+std::string response_ws_error_event(
+    int status, const std::string &msg, const std::string &type,
+    const std::string &code, const std::string &param
+) {
+    json::Value err = json::Value::object();
+    err.set("type", json::Value::string("error"));
+    err.set("status", json::Value::integer(status));
+    json::Value ed = json::Value::object();
+    ed.set("type", json::Value::string(type.empty() ? "server_error" : type));
+    ed.set("message", json::Value::string(msg));
+    if (!code.empty()) ed.set("code", json::Value::string(code));
+    if (!param.empty()) ed.set("param", json::Value::string(param));
+    err.set("error", std::move(ed));
+    return err.dump();
+}
+
 std::string response_non_stream_body(
     const std::string &resp_id, const std::string &model, int64_t created_at,
     const json::Value &output_items, const GenerationResult &res,
     bool incomplete
 ) {
-    json::Value u = json::Value::object();
-    u.set("input_tokens", json::Value::integer(res.prompt_tokens));
-    u.set("output_tokens", json::Value::integer(res.completion_tokens));
-    u.set("total_tokens", json::Value::integer(res.prompt_tokens + res.completion_tokens));
-    json::Value itd = json::Value::object();
-    itd.set("cached_tokens", json::Value::integer(res.cached_tokens));
-    u.set("input_tokens_details", std::move(itd));
-
     json::Value r = json::Value::object();
     r.set("id", json::Value::string(resp_id));
     r.set("object", json::Value::string("response"));
@@ -806,7 +876,7 @@ std::string response_non_stream_body(
     r.set("model", json::Value::string(model));
     r.set("created_at", json::Value::integer(created_at));
     r.set("output", output_items);
-    r.set("usage", std::move(u));
+    r.set("usage", build_responses_usage(res));
     r.set("error", json::Value::null());
     if (incomplete) {
         json::Value inc = json::Value::object();
@@ -817,6 +887,214 @@ std::string response_non_stream_body(
         r.set("incomplete_details", json::Value::null());
     }
     return r.dump();
+}
+
+ResponsesStreamEmitter::ResponsesStreamEmitter(std::string resp_id, std::string model, int64_t created_at, SendFn send)
+    : resp_id_(std::move(resp_id)), model_(std::move(model)), created_at_(created_at), send_(std::move(send)) {}
+
+bool ResponsesStreamEmitter::send_ev(const std::string &ev_name, const std::string &json_data) {
+    return send_ ? send_(ev_name, json_data) : false;
+}
+
+bool ResponsesStreamEmitter::start() {
+    if (!send_ev("response.created", response_created_event(seq_++, resp_id_, model_, created_at_))) return false;
+    if (!send_ev("response.in_progress", response_in_progress_event(seq_++, resp_id_, model_, created_at_))) return false;
+    return true;
+}
+
+bool ResponsesStreamEmitter::close_active() {
+    switch (active_) {
+    case ActiveItem::None:
+        return true;
+    case ActiveItem::Reasoning: {
+        if (!send_ev("response.reasoning_text.done",
+                     response_reasoning_text_done_event(seq_++, resp_id_, rs_id_, output_index_, acc_reasoning_)))
+            return false;
+        json::Value item = json::Value::object();
+        item.set("id", json::Value::string(rs_id_));
+        item.set("type", json::Value::string("reasoning"));
+        item.set("status", json::Value::string("completed"));
+        item.set("summary", json::Value::array());
+        if (!send_ev("response.output_item.done",
+                     response_output_item_done_event(seq_++, resp_id_, output_index_, item)))
+            return false;
+        completed_output_items_.push(std::move(item));
+        output_index_++;
+        active_ = ActiveItem::None;
+        acc_reasoning_.clear();
+        return true;
+    }
+    case ActiveItem::Message: {
+        if (!send_ev("response.output_text.done",
+                     response_output_text_done_event(seq_++, resp_id_, msg_id_, output_index_, 0, acc_content_)))
+            return false;
+        if (!send_ev("response.content_part.done",
+                     response_content_part_done_event(seq_++, resp_id_, msg_id_, output_index_, 0, acc_content_)))
+            return false;
+        json::Value item = json::Value::object();
+        item.set("id", json::Value::string(msg_id_));
+        item.set("type", json::Value::string("message"));
+        item.set("status", json::Value::string("completed"));
+        item.set("role", json::Value::string("assistant"));
+        json::Value cparts = json::Value::array();
+        json::Value p = json::Value::object();
+        p.set("type", json::Value::string("output_text"));
+        p.set("text", json::Value::string(acc_content_));
+        cparts.push(std::move(p));
+        item.set("content", std::move(cparts));
+        if (!send_ev("response.output_item.done",
+                     response_output_item_done_event(seq_++, resp_id_, output_index_, item)))
+            return false;
+        completed_output_items_.push(std::move(item));
+        output_index_++;
+        active_ = ActiveItem::None;
+        acc_content_.clear();
+        return true;
+    }
+    case ActiveItem::FunctionCall: {
+        if (!send_ev("response.function_call_arguments.done",
+                     response_function_call_args_done_event(seq_++, resp_id_, fc_id_, output_index_, fc_call_id_, acc_args_)))
+            return false;
+        json::Value item = json::Value::object();
+        item.set("id", json::Value::string(fc_id_));
+        item.set("type", json::Value::string("function_call"));
+        item.set("status", json::Value::string("completed"));
+        item.set("call_id", json::Value::string(fc_call_id_));
+        item.set("name", json::Value::string(fc_name_));
+        item.set("arguments", json::Value::string(acc_args_));
+        if (!send_ev("response.output_item.done",
+                     response_output_item_done_event(seq_++, resp_id_, output_index_, item)))
+            return false;
+        completed_output_items_.push(std::move(item));
+        output_index_++;
+        active_ = ActiveItem::None;
+        acc_args_.clear();
+        return true;
+    }
+    }
+    return true;
+}
+
+bool ResponsesStreamEmitter::emit_events(const std::vector<OutputEvent> &events) {
+    for (size_t i = 0; i < events.size(); ++i) {
+        const OutputEvent &ev = events[i];
+        if (ev.kind == OutputEvent::Kind::Reasoning) {
+            if (active_ != ActiveItem::Reasoning) {
+                if (!close_active()) return false;
+                rs_id_ = "rs_" + random_item_id();
+                acc_reasoning_.clear();
+                json::Value item = json::Value::object();
+                item.set("id", json::Value::string(rs_id_));
+                item.set("type", json::Value::string("reasoning"));
+                item.set("status", json::Value::string("in_progress"));
+                item.set("summary", json::Value::array());
+                if (!send_ev("response.output_item.added",
+                             response_output_item_added_event(seq_++, resp_id_, output_index_, item)))
+                    return false;
+                active_ = ActiveItem::Reasoning;
+            }
+            if (!send_ev("response.reasoning_text.delta",
+                         response_reasoning_text_delta_event(seq_++, resp_id_, rs_id_, output_index_, ev.text)))
+                return false;
+            acc_reasoning_ += ev.text;
+        } else if (ev.kind == OutputEvent::Kind::Content) {
+            if (active_ != ActiveItem::Message) {
+                if (!close_active()) return false;
+                msg_id_ = "msg_" + random_item_id();
+                acc_content_.clear();
+                json::Value item = json::Value::object();
+                item.set("id", json::Value::string(msg_id_));
+                item.set("type", json::Value::string("message"));
+                item.set("status", json::Value::string("in_progress"));
+                item.set("role", json::Value::string("assistant"));
+                item.set("content", json::Value::array());
+                if (!send_ev("response.output_item.added",
+                             response_output_item_added_event(seq_++, resp_id_, output_index_, item)))
+                    return false;
+                if (!send_ev("response.content_part.added",
+                             response_content_part_added_event(seq_++, resp_id_, msg_id_, output_index_, 0)))
+                    return false;
+                active_ = ActiveItem::Message;
+            }
+            if (!send_ev("response.output_text.delta",
+                         response_output_text_delta_event(seq_++, resp_id_, msg_id_, output_index_, 0, ev.text)))
+                return false;
+            acc_content_ += ev.text;
+        } else if (ev.kind == OutputEvent::Kind::ToolCallStart) {
+            if (!close_active()) return false;
+            fc_call_id_ = ev.call.id;
+            fc_id_ = "fc_" + ev.call.id;
+            fc_name_ = ev.call.name;
+            acc_args_.clear();
+            json::Value item = json::Value::object();
+            item.set("id", json::Value::string(fc_id_));
+            item.set("type", json::Value::string("function_call"));
+            item.set("status", json::Value::string("in_progress"));
+            item.set("call_id", json::Value::string(fc_call_id_));
+            item.set("name", json::Value::string(fc_name_));
+            item.set("arguments", json::Value::string(""));
+            if (!send_ev("response.output_item.added",
+                         response_output_item_added_event(seq_++, resp_id_, output_index_, item)))
+                return false;
+            active_ = ActiveItem::FunctionCall;
+        } else if (ev.kind == OutputEvent::Kind::ToolCallArgs) {
+            std::string delta = ev.text;
+            while (i + 1 < events.size() && events[i + 1].kind == OutputEvent::Kind::ToolCallArgs) {
+                delta += events[++i].text;
+            }
+            if (active_ == ActiveItem::FunctionCall && !delta.empty()) {
+                acc_args_ += delta;
+                if (!send_ev("response.function_call_arguments.delta",
+                             response_function_call_args_delta_event(seq_++, resp_id_, fc_id_, output_index_,
+                                                                     fc_call_id_, delta)))
+                    return false;
+            }
+        } else if (ev.kind == OutputEvent::Kind::ToolCall) {
+            if (!close_active()) return false;
+            std::string fc_id = "fc_" + ev.call.id;
+            json::Value item = json::Value::object();
+            item.set("id", json::Value::string(fc_id));
+            item.set("type", json::Value::string("function_call"));
+            item.set("status", json::Value::string("in_progress"));
+            item.set("call_id", json::Value::string(ev.call.id));
+            item.set("name", json::Value::string(ev.call.name));
+            item.set("arguments", json::Value::string(""));
+            if (!send_ev("response.output_item.added",
+                         response_output_item_added_event(seq_++, resp_id_, output_index_, item)))
+                return false;
+            std::string args_json = ev.call.arguments.dump();
+            if (!send_ev("response.function_call_arguments.delta",
+                         response_function_call_args_delta_event(seq_++, resp_id_, fc_id, output_index_,
+                                                                 ev.call.id, args_json)))
+                return false;
+            if (!send_ev("response.function_call_arguments.done",
+                         response_function_call_args_done_event(seq_++, resp_id_, fc_id, output_index_,
+                                                                ev.call.id, args_json)))
+                return false;
+            item.set("status", json::Value::string("completed"));
+            item.set("arguments", json::Value::string(args_json));
+            if (!send_ev("response.output_item.done",
+                         response_output_item_done_event(seq_++, resp_id_, output_index_, item)))
+                return false;
+            completed_output_items_.push(std::move(item));
+            output_index_++;
+        }
+    }
+    return true;
+}
+
+bool ResponsesStreamEmitter::finish(const GenerationResult &res, const std::string &err_type,
+                                    const std::string &err_code) {
+    if (!close_active()) return false;
+    if (res.finish_reason == "error") {
+        return send_ev("response.failed",
+                       response_failed_event(seq_++, resp_id_, model_, created_at_, completed_output_items_, res,
+                                             err_type, err_code));
+    }
+    const bool incomplete = (res.finish_reason == "length" || res.finish_reason == "cancelled");
+    return send_ev(incomplete ? "response.incomplete" : "response.completed",
+                   response_completed_event(seq_++, resp_id_, model_, created_at_, completed_output_items_, res,
+                                            incomplete));
 }
 
 }  // namespace strix

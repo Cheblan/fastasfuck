@@ -29,6 +29,7 @@ inline constexpr const char *kVisionTriplet = "<|vision_start|><|image_pad|><|vi
 
 struct ChatTemplateOptions {
     bool add_generation_prompt = true;
+    bool allow_no_user = false;
     std::optional<bool> enable_thinking;          // unset = the template's default (thinking on)
     std::optional<bool> preserve_thinking;        // unset = on (earlier assistant turns keep their reasoning)
     std::optional<std::string> reasoning_effort;  // "xhigh" | "medium" | "low"; unset = xhigh

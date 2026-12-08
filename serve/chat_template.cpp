@@ -157,7 +157,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
                         std::vector<std::pair<size_t, size_t>> *plain_spans, bool vision) {
     if (plain_spans) plain_spans->clear();
     const auto &msgs = messages.as_array("messages");
-    STRIX_CHECK(!msgs.empty(), "chat template: No messages provided.");
+    STRIX_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
     std::vector<std::string> roles;
     for (size_t k = 0; k < msgs.size(); ++k) {
         std::string r = role_of(msgs[k], "messages[" + std::to_string(k) + "]");
@@ -197,6 +197,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
         }
     };
     const bool have_tools = tools && tools->is_array() && !tools->as_array("tools").empty();
+    const bool first_is_system = !roles.empty() && roles[0] == "system";
     if (have_tools) {
         out += "<|im_start|>system\n";
         if (!reasoning.empty()) out += reasoning + "\n\n";
@@ -204,12 +205,12 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
         for (const json::Value &tool : tools->as_array("tools")) out += "\n", plain(tool.dump_python());
         out += "\n</tools>";
         out += kToolsFormat;
-        if (roles[0] == "system") {
+        if (first_is_system) {
             const std::string c = content_of(msgs[0], "messages[0].content", true, vision).text;
             if (!c.empty()) out += "\n\n", plain(c);
         }
         out += "<|im_end|>\n";
-    } else if (roles[0] == "system") {
+    } else if (first_is_system) {
         const std::string c = content_of(msgs[0], "messages[0].content", true, vision).text;
         if (!c.empty()) {
             out += "<|im_start|>system\n" + (reasoning.empty() ? "" : reasoning + "\n\n");
@@ -231,7 +232,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
             break;
         }
     }
-    STRIX_CHECK(last_query >= 0, "chat template: No user query found in messages.");
+    STRIX_CHECK(opt.allow_no_user || last_query >= 0, "chat template: No user query found in messages.");
 
     for (size_t k = 0; k < msgs.size(); ++k) {
         const std::string path = "messages[" + std::to_string(k) + "]";
