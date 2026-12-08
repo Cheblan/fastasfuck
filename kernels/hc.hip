@@ -215,22 +215,39 @@ __global__ void __launch_bounds__(kThreads)
         const float sc = nsc, mn = nmn;
         if (c + warpSize < nc) fetch_w(c + warpSize);
 
-        float w_f[kChunk];
-#pragma unroll
-        for (int i = 0; i < kChunk; ++i) w_f[i] = code<BITS>(words, i);
-
         const int g = (int)(c * kChunk / d);
 #pragma unroll
         for (int tt = 0; tt < MT; ++tt) {
             if (tt >= nt) break;
-            float xv[kChunk];
-            load_x32(x + (t0 + tt) * K, c * kChunk, xv);
             float xsum = 0.f, sq = 0.f, dot = 0.f;
+            if constexpr (std::is_same_v<T, uint16_t>) {
+                const uint4 *xp = reinterpret_cast<const uint4 *>(x + (t0 + tt) * K + c * kChunk);
 #pragma unroll
-            for (int i = 0; i < kChunk; ++i) {
-                xsum += xv[i];
-                sq = fmaf(xv[i], xv[i], sq);
-                dot = fmaf(xv[i], w_f[i], dot);
+                for (int u = 0; u < 4; ++u) {
+                    const uint4 xu = xp[u];
+                    const uint32_t xw[4] = {xu.x, xu.y, xu.z, xu.w};
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const float x0 = __uint_as_float(xw[j] << 16);
+                        const float x1 = __uint_as_float(xw[j] & 0xffff0000u);
+                        const int i0 = u * 8 + j * 2;
+                        xsum += x0;
+                        sq = fmaf(x0, x0, sq);
+                        dot = fmaf(x0, code<BITS>(words, i0), dot);
+                        xsum += x1;
+                        sq = fmaf(x1, x1, sq);
+                        dot = fmaf(x1, code<BITS>(words, i0 + 1), dot);
+                    }
+                }
+            } else {
+                float xv[kChunk];
+                load_x32(x + (t0 + tt) * K, c * kChunk, xv);
+#pragma unroll
+                for (int i = 0; i < kChunk; ++i) {
+                    xsum += xv[i];
+                    sq = fmaf(xv[i], xv[i], sq);
+                    dot = fmaf(xv[i], code<BITS>(words, i), dot);
+                }
             }
             const float pv = fmaf(sc, dot, mn * xsum);
 #pragma unroll
@@ -408,10 +425,10 @@ __global__ void __launch_bounds__(kThreads)
 int split_k(int64_t T) { return T == 1 ? 2 : 1; }
 int rows_per_wave(int64_t T) { return T == 1 ? 1 : 2; }
 
-// Tokens per block (MT) for hc_mix_up: every token of a block shares each weight load. Instantiated for 1..8.
+// Tokens per block (MT) for hc_mix_up: cap at 2 so grid.y scales on 20 WGPs with minimal VGPR/LDS.
 int tokens_per_block(int64_t T) {
-    if (T <= 8) return (int)T;
-    return 8;
+    if (T <= 2) return (int)T;
+    return 2;
 }
 
 // A weight's arrays whichever format it's in (the kernels take raw pointers + BITS).
@@ -462,19 +479,15 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
     const int waves = kThreads / device_warp_size(kThreads);
     if (ks_override <= 0 && T >= 2 && T <= 8 && device_warp_size(kThreads) == 32) {
-        dim3 grid_mt((unsigned)((R + waves - 1) / waves), 1), block_mt(kThreads);
+        const int MT_down = (T <= 4) ? 2 : 4;
+        dim3 grid_mt((unsigned)((R + waves - 1) / waves), (unsigned)((T + MT_down - 1) / MT_down)), block_mt(kThreads);
 #define STRIX_HC_DOWN_MT_CALL(TT, G, MTV, P16V)                                                                   \
     hc_down_mt_kernel<TT, G, BITS, MTV, P16V><<<grid_mt, block_mt, 0, stream>>>(                                 \
         static_cast<const TT *>(x), w.q, w.scale, w.minv, R, w.K, d, (int)r, eps, T, h, w_in, inv)
 #define STRIX_HC_DOWN_MT(TT, G, P16V)                                                                             \
-    switch ((int)T) {                                                                                             \
+    switch (MT_down) {                                                                                            \
         case 2: STRIX_HC_DOWN_MT_CALL(TT, G, 2, P16V); break;                                                     \
-        case 3: STRIX_HC_DOWN_MT_CALL(TT, G, 3, P16V); break;                                                     \
-        case 4: STRIX_HC_DOWN_MT_CALL(TT, G, 4, P16V); break;                                                     \
-        case 5: STRIX_HC_DOWN_MT_CALL(TT, G, 5, P16V); break;                                                     \
-        case 6: STRIX_HC_DOWN_MT_CALL(TT, G, 6, P16V); break;                                                     \
-        case 7: STRIX_HC_DOWN_MT_CALL(TT, G, 7, P16V); break;                                                     \
-        default: STRIX_HC_DOWN_MT_CALL(TT, G, 8, P16V); break;                                                    \
+        default: STRIX_HC_DOWN_MT_CALL(TT, G, 4, P16V); break;                                                    \
     }
 #define STRIX_HC_DOWN_MT_G(TT, P16V)                                                                              \
     switch (w.G) {                                                                                                \
