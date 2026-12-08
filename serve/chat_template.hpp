@@ -27,12 +27,26 @@ namespace strix {
 // plain spans.
 inline constexpr const char *kVisionTriplet = "<|vision_start|><|image_pad|><|vision_end|>";
 
+// Which chat template render_chat renders (config chat-template). FlashNext, the default, is the template
+// described above. Qwen4 is Qwen4-35B-A3B's own chat_template.jinja (the pack ships it; a GGUF carries it as
+// tokenizer.chat_template) - a different template, not a setting of the first: the effort levels are
+// xhigh | high | low (default high; "off" = thinking off) and each renders as the one line
+// "Reasoning effort is set to <effort>." in a system block of its own, the tools preamble and format block are
+// its own (no <IMPORTANT> reminder), a request's system message is a second system block after that first one,
+// tool results go on the `tool` channel (no <tool_response> wrapper inside a user turn), and a finished
+// assistant turn renders as <think>reasoning</think>content with no newlines of the template's own.
+enum class ChatTemplate { FlashNext, Qwen4 };
+
+// "flash-next" | "qwen4"; any other value fails startup.
+ChatTemplate parse_chat_template(const std::string &name);
+
 struct ChatTemplateOptions {
+    ChatTemplate variant = ChatTemplate::FlashNext;
     bool add_generation_prompt = true;
     bool allow_no_user = false;
     std::optional<bool> enable_thinking;          // unset = the template's default (thinking on)
     std::optional<bool> preserve_thinking;        // unset = on (earlier assistant turns keep their reasoning)
-    std::optional<std::string> reasoning_effort;  // "xhigh" | "medium" | "low"; unset = xhigh
+    std::optional<std::string> reasoning_effort;  // "xhigh" | "medium" | "low" (Qwen4: "xhigh" | "high" | "low"); unset = the template's default (xhigh; Qwen4: high)
 };
 
 // tools: nullptr or the request's `tools` array (rendered only when it's a non-empty array).

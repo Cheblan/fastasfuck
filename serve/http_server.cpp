@@ -458,7 +458,7 @@ void HttpServer::prepare_chat(const json::Value &body, ChatPrep &p) {
     GenerationRequest &gen = p.gen;
     bool &thinking_skipped = p.thinking_skipped, &thinking_defaulted_off = p.thinking_defaulted_off, &clamped = p.clamped;
     std::string &format_row = p.format_row, &vision_note = p.vision_note;
-    cr = parse_chat_request(body, cfg_.defaults, /*vision_enabled=*/cfg_.vision != nullptr);
+    cr = parse_chat_request(body, cfg_.defaults, /*vision_enabled=*/cfg_.vision != nullptr, cfg_.chat_template);
     gen.logit_bias = checked_logit_bias(cr.logit_bias, tok_.size());
     // The server's thinking default (config `thinking`) for a request that doesn't say either way.
     if (!cfg_.thinking_default && !cr.template_options.enable_thinking.has_value() && !thinking_requested(cr)) {
@@ -1003,7 +1003,7 @@ void HttpServer::routes() {
                 throw ApiError(400, std::string("request body: ") + e.what());
             }
 
-            rr = parse_responses_request(body, cfg_.defaults, cfg_.vision != nullptr);
+            rr = parse_responses_request(body, cfg_.defaults, cfg_.vision != nullptr, cfg_.chat_template);
             if (!cfg_.thinking_default && !rr.template_options.enable_thinking.has_value()) {
                 rr.template_options.enable_thinking = false;
             }
@@ -1455,7 +1455,7 @@ void HttpServer::routes() {
             std::vector<int32_t> prompt_ids;          // the real-id prompt, for the store's prompt_tokens
             auto tools = std::make_shared<json::Value>();
             try {
-                rr = parse_responses_request(req_obj, cfg_.defaults, cfg_.vision != nullptr);
+                rr = parse_responses_request(req_obj, cfg_.defaults, cfg_.vision != nullptr, cfg_.chat_template);
                 if (!cfg_.thinking_default && !rr.template_options.enable_thinking.has_value()) {
                     rr.template_options.enable_thinking = false;
                 }

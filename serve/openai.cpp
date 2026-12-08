@@ -41,7 +41,12 @@ const std::string &get_string(const json::Value &v, const char *name) {
     return v.as_string(name);
 }
 
-std::string effort_of(const std::string &e, const char *param) {
+// The level the template renders. Qwen4's has high of its own; Flash-Next's does not, and high is its xhigh.
+std::string effort_of(const std::string &e, const char *param, ChatTemplate variant) {
+    if (variant == ChatTemplate::Qwen4) {
+        if (e == "xhigh" || e == "high" || e == "low") return e;
+        bad(param, "'" + std::string(param) + "' is '" + e + "'; supported: xhigh, high, low, off (thinking off), none (thinking off)");
+    }
     if (e == "xhigh" || e == "high") return "xhigh";
     if (e == "medium") return "medium";
     if (e == "low" || e == "minimal") return "low";
@@ -243,10 +248,12 @@ std::string error_body(const std::string &message, const std::string &type, cons
     return b.dump();
 }
 
-ChatRequest parse_chat_request(const json::Value &body, const SamplingParams &defaults, bool vision_enabled) {
+ChatRequest parse_chat_request(const json::Value &body, const SamplingParams &defaults, bool vision_enabled,
+                               ChatTemplate variant) {
     if (!body.is_object()) bad("", std::string("the request body must be a JSON object, got ") + json::type_name(body.type()));
     ChatRequest r;
     r.sampling = defaults;
+    r.template_options.variant = variant;
     const json::Value *messages = field(body, "messages");
     if (!messages || !messages->is_array() || messages->as_array("messages").empty())
         bad("messages", "'messages' must be a non-empty array");
@@ -414,8 +421,8 @@ ChatRequest parse_chat_request(const json::Value &body, const SamplingParams &de
     // Reasoning effort: a level, or "none" = thinking off.
     const auto effort = [&](const json::Value &v, const char *param) {
         const std::string e = get_string(v, param);
-        if (e == "none") on_off.emplace_back(param, false);
-        else r.template_options.reasoning_effort = effort_of(e, param);
+        if (e == "none" || (variant == ChatTemplate::Qwen4 && e == "off")) on_off.emplace_back(param, false);
+        else r.template_options.reasoning_effort = effort_of(e, param, variant);
     };
     if (const json::Value *v = field(body, "reasoning_effort")) effort(*v, "reasoning_effort");
     if (const json::Value *v = field(body, "enable_thinking"); v && !v->is_null())

@@ -450,6 +450,10 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"thinking", K::OnOff, 0, 0, "on",
          "thinking for requests that don't say (enable_thinking / thinking.type / reasoning_effort / a budget); off = "
          "rendered without the think block unless the request asks"},
+        {"chat-template", K::Text, 0, 0, "flash-next",
+         "the chat template requests render with: flash-next (Qwen3.8-Flash-Next's chat_template.jinja: effort xhigh / "
+         "medium / low, default xhigh, high = xhigh) or qwen4 (Qwen4-35B-A3B's chat_template.jinja: effort xhigh / high / "
+         "low, default high, tool results on the tool channel)"},
         {"uncensor", K::OnOff, 0, 0, "off",
          "runtime refusal-direction projection (no weight edits): loads uncensor_spec.json from the model directory "
          "or presets/qwen-uncensor-think/ (Flash Next) / presets/qwen4-35b-a3b-uncensor/ (Qwen4-35B-A3B)"},

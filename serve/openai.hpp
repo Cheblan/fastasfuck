@@ -105,8 +105,9 @@ constexpr int64_t kExplicitAnswerRoom = 64;
 // Validates body (already parsed JSON) against the contract. defaults: generation_config's sampling
 // values. vision_enabled (the server's tower): image_url / image parts are parsed into r.images instead of
 // the (unchanged) 400; remote URLs and other media types are 400s either way.
+// variant (config chat-template): which template the request's options are read for and rendered with.
 ChatRequest parse_chat_request(const json::Value &body, const SamplingParams &defaults,
-                               bool vision_enabled = false);
+                               bool vision_enabled = false, ChatTemplate variant = ChatTemplate::FlashNext);
 
 // max_tokens against the room the prompt leaves: returns the tokens to allow and sets clamped when the request
 // asked for more (or for nothing, meaning "all the room"). Throws ApiError 400 when the prompt alone fills the

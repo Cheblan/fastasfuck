@@ -138,9 +138,10 @@ uint64_t compute_responses_config_hash(const std::optional<std::string> &instruc
 }
 
 ResponsesRequest parse_responses_request(const json::Value &body, const SamplingParams &defaults,
-                                          bool vision_enabled) {
+                                          bool vision_enabled, ChatTemplate variant) {
     if (!body.is_object()) bad_req("", "Request body must be a JSON object");
     ResponsesRequest r;
+    r.template_options.variant = variant;
     r.sampling = defaults;
 
     if (const json::Value *m = find_field(body, "model")) r.model = get_str(*m, "model");
@@ -204,7 +205,7 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
                     r.template_options.enable_thinking = false;
                 } else if (effort_str == "low" || effort_str == "medium" || effort_str == "high" || effort_str == "xhigh") {
                     r.template_options.enable_thinking = true;
-                    r.template_options.reasoning_effort = (effort_str == "high") ? "xhigh" : effort_str;
+                    r.template_options.reasoning_effort = (effort_str == "high" && variant != ChatTemplate::Qwen4) ? "xhigh" : effort_str;
                 }
             }
         }

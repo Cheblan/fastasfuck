@@ -176,6 +176,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     precision.gdn = parse_gdn_precision(settings.text("gdn-precision"));  // an unknown value fails startup
     precision.attention = parse_attention_precision(settings.text("attention-precision"));
     const KvFormat kv_format = parse_kv_format(settings.text("kv-cache"));  // an unknown value fails startup
+    cfg.chat_template = parse_chat_template(settings.text("chat-template"));
     const bool use_mtp = settings.on("mtp");
     const bool draft_head_q4 = settings.on("draft-head-q4");
     const bool draft_head_2stage = settings.on("draft-head-2stage");

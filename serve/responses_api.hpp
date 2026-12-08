@@ -64,7 +64,8 @@ uint64_t compute_responses_config_hash(const std::optional<std::string> &instruc
 // parts, a FunctionCallOutput's output parts) decode into the item's images; without, an image part is a 400
 // (the chat path's word). file / file_id parts and remote http(s) URLs are 400s either way - never a silent drop.
 ResponsesRequest parse_responses_request(const json::Value &body, const SamplingParams &defaults,
-                                          bool vision_enabled = false);
+                                          bool vision_enabled = false,
+                                          ChatTemplate variant = ChatTemplate::FlashNext);
 
 // Build tokens: either whole prompt (first turn), or spliced delta on top of previous_response_id.
 // Inherits instructions and tools from previous response if omitted in the new request.
