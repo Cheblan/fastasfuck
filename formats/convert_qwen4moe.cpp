@@ -491,7 +491,7 @@ std::string layout_str(const std::map<std::string, QFmt> &by) {
 class Planner {
 public:
     Planner(const Source &src, std::map<std::string, QFmt> layout, const PrebuiltStore *prebuilt = nullptr)
-        : src_(src), layout_(std::move(layout)), prebuilt_(prebuilt) {}
+        : prebuilt_(prebuilt), src_(src), layout_(std::move(layout)) {}
     ConvertPlan plan;
     std::set<std::string> used;
     const PrebuiltStore *prebuilt_ = nullptr;
