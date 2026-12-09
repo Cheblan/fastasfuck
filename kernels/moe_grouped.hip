@@ -106,22 +106,33 @@ inline RouteLayout route_layout(int64_t M, int64_t A, int64_t E) {
     return route_layout(M * A, E);
 }
 
-// Exclusive scan of v over the block's kRouteThreads threads (Hillis-Steele in LDS); returns the prefix, *total
-// the sum.
+// Exclusive scan of v over the block's kRouteThreads (1024 = 32 x Wave32) threads using __shfl_up;
+// 2 barriers instead of 22, 100% identical exclusive prefix sums and total.
 __device__ int block_exclusive_scan(int v, int *buf, int *total) {
     const int t = threadIdx.x;
-    buf[t] = v;
-    __syncthreads();
-    for (int off = 1; off < kRouteThreads; off <<= 1) {
-        const int add = t >= off ? buf[t - off] : 0;
-        __syncthreads();
-        buf[t] += add;
-        __syncthreads();
+    const int lane = t & 31, wave = t >> 5;
+    int incl = v;
+#pragma unroll
+    for (int off = 1; off < 32; off <<= 1) {
+        const int add = __shfl_up(incl, off, 32);
+        if (lane >= off) incl += add;
     }
-    const int incl = buf[t];
-    *total = buf[kRouteThreads - 1];
+    if (lane == 31) buf[wave] = incl;
     __syncthreads();
-    return incl - v;
+    if (wave == 0) {
+        int wv = buf[lane];
+        const int orig = wv;
+#pragma unroll
+        for (int off = 1; off < 32; off <<= 1) {
+            const int add = __shfl_up(wv, off, 32);
+            if (lane >= off) wv += add;
+        }
+        buf[lane] = wv - orig;
+        if (lane == 31) buf[32] = wv;
+    }
+    __syncthreads();
+    *total = buf[32];
+    return buf[wave] + (incl - v);
 }
 
 // One block. Counting sort by bucket (expert b, or b == E: invalid ids) with LDS atomics, each thread taking
@@ -374,7 +385,7 @@ template <typename T, int G, bool COMBINE, int TR, bool SWI = false, bool XH = f
 __global__ void __launch_bounds__(kWmmaThreads)
     grouped_wmma_f16_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                             const int32_t *ws, int64_t A, int64_t N, int64_t K, T *y, float *partial, bool pbf16) {
-    static_assert(TR == RW, "the route kernel's WMMA tile size");
+    static_assert(TR == RW || TR == 16, "WMMA tile rows: 64 or 16");
     static_assert(!(SWI && COMBINE), "SwiGLU fuses into the gather only");
     static_assert(!XH || ((COMBINE || SWI) && sizeof(T) == 2), "XH: the down's x / the SwiGLU gather's h, BF16 path");
     static_assert(HB == 0 || HB == 1, "grouped_wmma_f16_kernel: Q4 (HB=0) or Q5 (HB=1)");
@@ -410,13 +421,7 @@ __global__ void __launch_bounds__(kWmmaThreads)
     const int32_t *offsets = ws + 4, *slots = offsets + E + 2;
     const int32_t *tile_bucket = slots + S + 2 * L.Tmax, *tile_start = tile_bucket + L.WTmax;
     const int32_t bucket = tile_bucket[tile], st = tile_start[tile];
-    const int rows = min(TR, offsets[bucket + 1] - st), tm = (rows + 15) / 16;
-    if ((int)threadIdx.x < rows) {
-        const int64_t slot = slots[st + threadIdx.x];
-        xoff[threadIdx.x] = (COMBINE ? slot : slot / A) * K;
-        ooff[threadIdx.x] = slot * (SWI ? N / 2 : N);
-    }
-    __syncthreads();
+    const int total_rows = min(RW, offsets[bucket + 1] - st);
     // SWI: n0 is the block's first h column j0 and rows_w its h columns; otherwise its first and count of output columns.
     constexpr int kCols = SWI ? kHalf : kWmmaBN;
     const int64_t n0 = (int64_t)blockIdx.x * kCols, Nh = SWI ? N / 2 : N;
@@ -431,14 +436,6 @@ __global__ void __launch_bounds__(kWmmaThreads)
             return n0 + (r < rows_w ? r : 0);
         }
     };
-    if (bucket == E) {  // invalid ids: NaN outputs (err was set by moe_group_routes)
-        for (int i = threadIdx.x; i < rows * rows_w; i += kWmmaThreads) {
-            const int r = i / rows_w, c = i % rows_w;
-            if (COMBINE) put_partial(partial, ooff[r] + n0 + c, __int_as_float(0x7fc00000), pbf16);
-            else store_h<XH>(y, ooff[r] + n0 + c, __int_as_float(0x7fc00000));
-        }
-        return;
-    }
     const int64_t row0 = (int64_t)bucket * N, n_groups = K / G, KT = K / 32;
     // Global fetch (prefetched a step ahead): thread t, code row t / 2 (clamped to a valid row), 16-byte half t % 2;
     // at a window start, kWin (scale, min) of kWmmaBN * kWin / kWmmaThreads rows - consecutive threads read
@@ -483,9 +480,26 @@ __global__ void __launch_bounds__(kWmmaThreads)
     WmmaXTile<T, TR, G, false> xt;
     constexpr int kSegs = kWmmaKC / 8, kPasses = (TR * kSegs + kWmmaThreads - 1) / kWmmaThreads;
     const int wr = wave * 16 + (int)threadIdx.x % 16;  // this lane's weight row (B column); lanes l, l + 16 the same
-    // The K loop for TMA active 16-row tiles, chosen once per block: a per-tile `if` inside the loop made the compiler
-    // copy all the accumulators at every join (913 register moves, 241 VGPRs in the ISA).
-    auto k_loop = [&](auto tma_c) {
+    auto run_subtile = [&](int r_base) {
+        const int rows = min(TR, total_rows - r_base);
+        const int tm = (rows + 15) / 16;
+        if ((int)threadIdx.x < rows) {
+            const int64_t slot = slots[st + r_base + threadIdx.x];
+            xoff[threadIdx.x] = (COMBINE ? slot : slot / A) * K;
+            ooff[threadIdx.x] = slot * (SWI ? N / 2 : N);
+        }
+        __syncthreads();
+        if (bucket == E) {  // invalid ids: NaN outputs (err was set by moe_group_routes)
+            for (int i = threadIdx.x; i < rows * rows_w; i += kWmmaThreads) {
+                const int r = i / rows_w, c = i % rows_w;
+                if (COMBINE) put_partial(partial, ooff[r] + n0 + c, __int_as_float(0x7fc00000), pbf16);
+                else store_h<XH>(y, ooff[r] + n0 + c, __int_as_float(0x7fc00000));
+            }
+            return;
+        }
+        // The K loop for TMA active 16-row tiles, chosen once per block: a per-tile `if` inside the loop made the compiler
+        // copy all the accumulators at every join (913 register moves, 241 VGPRs in the ISA).
+        auto k_loop = [&](auto tma_c) {
         constexpr int TMA = decltype(tma_c)::value;
         wmma_f32x8 acc[TMA] = {};
         xt.fetch(x, xoff, rows, 0);
@@ -573,12 +587,25 @@ __global__ void __launch_bounds__(kWmmaThreads)
                 }
         }
     };
-    static_assert(TM == 4, "the dispatch below covers 1..4 active tiles");
-    switch (tm) {  // uniform per block
-        case 1: k_loop(std::integral_constant<int, 1>{}); break;
-        case 2: k_loop(std::integral_constant<int, 2>{}); break;
-        case 3: k_loop(std::integral_constant<int, 3>{}); break;
-        default: k_loop(std::integral_constant<int, 4>{}); break;
+        if constexpr (TM == 1) {
+            k_loop(std::integral_constant<int, 1>{});
+        } else {
+            static_assert(TM == 4, "the dispatch below covers 1..4 active tiles");
+            switch (tm) {  // uniform per block
+                case 1: k_loop(std::integral_constant<int, 1>{}); break;
+                case 2: k_loop(std::integral_constant<int, 2>{}); break;
+                case 3: k_loop(std::integral_constant<int, 3>{}); break;
+                default: k_loop(std::integral_constant<int, 4>{}); break;
+            }
+        }
+    };
+    if constexpr (TM == 1) {
+        for (int r_base = 0; r_base < total_rows; r_base += TR) {
+            run_subtile(r_base);
+            if (r_base + TR < total_rows) __syncthreads();
+        }
+    } else {
+        run_subtile(0);
     }
 }
 
@@ -1293,16 +1320,22 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
         STRIX_CHECK(tiles <= 65535, "moe grouped (WMMA F16): ", tiles, " tile slots exceed the grid");
         const int64_t cols = SWI ? N / 2 : N, per_block = SWI ? kWmmaBN / 2 : kWmmaBN;  // SWI: h columns
         dim3 grid((unsigned)((cols + per_block - 1) / per_block), (unsigned)tiles), block(kWmmaThreads);
-        auto go = [&](auto p16_c) {
+        auto go = [&](auto tr_c, auto p16_c) {
+            constexpr int TR_V = decltype(tr_c)::value;
             constexpr bool P16 = decltype(p16_c)::value;
             switch (w.G) {
-                case 32: grouped_wmma_f16_kernel<T, 32, COMBINE, RW, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
-                case 64: grouped_wmma_f16_kernel<T, 64, COMBINE, RW, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
-                default: grouped_wmma_f16_kernel<T, 128, COMBINE, RW, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+                case 32: grouped_wmma_f16_kernel<T, 32, COMBINE, TR_V, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+                case 64: grouped_wmma_f16_kernel<T, 64, COMBINE, TR_V, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+                default: grouped_wmma_f16_kernel<T, 128, COMBINE, TR_V, SWI, XH, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
             }
         };
-        if (p16) go(std::true_type{});
-        else go(std::false_type{});
+        if (M <= 16 && HB == 0) {
+            if (p16) go(std::integral_constant<int, 16>{}, std::true_type{});
+            else go(std::integral_constant<int, 16>{}, std::false_type{});
+        } else {
+            if (p16) go(std::integral_constant<int, RW>{}, std::true_type{});
+            else go(std::integral_constant<int, RW>{}, std::false_type{});
+        }
         return;
     }
     if (math == MoeMath::WmmaBf16) {
@@ -1341,12 +1374,8 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
             default: grouped_kernel<T, 128, COMBINE, HB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, KS, y, partial); break;
         }
     };
-    if constexpr (HB == 1) {
-        if (p16) go(std::true_type{});
-        else go(std::false_type{});
-    } else {
-        go(std::false_type{});
-    }
+    if (p16) go(std::true_type{});
+    else go(std::false_type{});
 }
 
 }  // namespace
