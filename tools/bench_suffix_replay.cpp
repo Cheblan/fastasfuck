@@ -14,10 +14,14 @@
 //
 // Usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [--profile 35b|125b] [--head preset,k=v,...] [--seed N]
 //            [--variant name:k=v,...]... [--kinds a,b] [--limit N] [--threads N] [--json out.json]
-//            [--cases 1] [--trace <id substring>]
+//            [--cases 1] [--trace <id substring>] [--clock decode|stream]
 //   variant keys: suffix=on|off  max=<suffix-draft-max>  min=<suffix-min-match>  draft=<mtp-draft>
 //   --head: a preset (weak | mid | strong) and / or fields, e.g. --head strong,follow=0.3
 //   --cases 1: one line per turn as well; --trace: the decode forwards of the turns whose id holds the substring
+//   --clock: what a turn's time is - decode (default): all its decode forwards; stream: those between its first and
+//            its last streamed chunk, which is what a client times (tools/bench_agentic_tools.py: tok/s = completion
+//            tokens over that time). A tool call's first chunk is its name, its last the arguments' close: the
+//            forward that reaches the name is not in the time, its tokens are in the count.
 
 #include "common/check.hpp"
 #include "common/log.hpp"
@@ -326,13 +330,26 @@ private:
     std::map<int, std::pair<std::vector<int32_t>, int64_t>> snaps_;
 };
 
+// Notes the decode forwards done when the turn's first and last chunks go out (a streamed response's deltas: text
+// that is not empty, a tool call's name, pieces of its arguments).
 class Sink : public GenerationSink {
 public:
+    explicit Sink(const std::vector<Forward> &forwards) : forwards_(forwards) {}
     void on_start() override {}
-    void on_events(std::vector<OutputEvent> &) override {}
+    void on_events(std::vector<OutputEvent> &events) override {
+        for (const OutputEvent &e : events) {
+            if (e.is_text() && e.text.empty()) continue;
+            if (first < 0) first = (int64_t)forwards_.size();
+            last = (int64_t)forwards_.size();
+        }
+    }
     void on_done(const GenerationResult &r) override { done.set_value(r); }
     bool cancelled() override { return false; }
     std::promise<GenerationResult> done;
+    int64_t first = -1, last = -1;  // -1: no chunk
+
+private:
+    const std::vector<Forward> &forwards_;  // the backend's, appended on the thread that calls on_events
 };
 
 struct Variant {
@@ -370,7 +387,8 @@ Engine::Options options_of(const Variant &v, const Profile &p) {
 
 struct Outcome {
     int64_t tokens = 0, forwards = 0, rows = 0, suffix_rounds = 0, suffix_drafted = 0, suffix_accepted = 0;
-    double ms = 0;
+    double ms = 0;  // by --clock
+    int64_t first_chunk = 0, last_chunk = 0;  // decode forwards done at the turn's first / last streamed chunk
     std::vector<Forward> trace;  // --trace: the first pass's decode forwards
     void operator+=(const Outcome &o) {
         tokens += o.tokens, forwards += o.forwards, rows += o.rows, suffix_rounds += o.suffix_rounds;
@@ -378,7 +396,8 @@ struct Outcome {
     }
 };
 
-Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Profile &p, uint64_t seed, bool trace) {
+Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Profile &p, uint64_t seed, bool trace,
+               bool stream_clock) {
     ReplayBackend be(c, p.head, seed, tok);
     const Engine::Options opts = options_of(v, p);
     Counts first;
@@ -391,9 +410,9 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
         req.prompt = c.prompt, req.suffix_lookup_tokens = c.lookup;
         req.max_tokens = (int64_t)c.answer.size() + 8;
         req.sampling.temperature = 0.0, req.sampling.top_k = 1, req.sampling.top_p = 1.0;
-        req.parser.thinking = false;
+        req.parser.thinking = false, req.parser.stream_calls = true;  // a streamed chat request with thinking off
         req.capture_tokens = true;
-        auto sink = std::make_shared<Sink>();
+        auto sink = std::make_shared<Sink>(be.forwards);
         std::future<GenerationResult> f = sink->done.get_future();
         engine.submit(req, sink);
         const GenerationResult res = f.get();
@@ -416,6 +435,14 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
                 out.ms += (double)first.verifies[rows] * (double)p.cost(rows);
             }
             out.ms += (double)first.draft_steps * (double)p.draft_ms;
+            out.first_chunk = std::max<int64_t>(sink->first, 0), out.last_chunk = std::max<int64_t>(sink->last, 0);
+            if (stream_clock) {
+                out.ms = 0;
+                for (int64_t i = out.first_chunk; i < out.last_chunk; ++i) {
+                    const Forward &fw = be.forwards[(size_t)i];
+                    out.ms += (double)p.cost(std::min(fw.rows, kRowsMax)) + (double)fw.drafts * (double)p.draft_ms;
+                }
+            }
         } else {
             STRIX_CHECK(first == be.counts, c.id, " [", v.name, "]: the second pass verified in different shapes");
         }
@@ -428,7 +455,7 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
 int main(int argc, char **argv) {
     STRIX_CHECK(argc >= 3, "usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [options] (see the file's head)");
     std::string profile_name = "35b", head_set, json_out, trace_id;
-    bool per_case = false;
+    bool per_case = false, stream_clock = false;
     std::vector<Variant> variants;
     std::vector<std::string> kinds;
     int64_t limit = 0;
@@ -447,6 +474,10 @@ int main(int argc, char **argv) {
         else if (a == "--json") json_out = val;
         else if (a == "--cases") per_case = val != "0";
         else if (a == "--trace") trace_id = val;
+        else if (a == "--clock") {
+            STRIX_CHECK(val == "decode" || val == "stream", "--clock ", val, ": expected decode or stream");
+            stream_clock = val == "stream";
+        }
         else if (a == "--kinds") {
             for (size_t at = 0; at < val.size();) {
                 const size_t end = std::min(val.find(',', at), val.size());
@@ -489,7 +520,7 @@ int main(int argc, char **argv) {
                 const size_t vi = job % variants.size(), ci = job / variants.size();
                 try {
                     const bool trace = !trace_id.empty() && cases[ci].id.find(trace_id) != std::string::npos;
-                    got[vi][ci] = replay(tok, cases[ci], variants[vi], profile, seed, trace);
+                    got[vi][ci] = replay(tok, cases[ci], variants[vi], profile, seed, trace, stream_clock);
                 } catch (const std::exception &e) {
                     errors[job] = e.what();
                 }
@@ -506,8 +537,10 @@ int main(int argc, char **argv) {
             const Outcome &o = got[vi][ci];
             if (o.trace.empty()) continue;
             const Case &c = cases[ci];
-            std::printf("trace %s [%s]: %lld tokens, %lld forwards, %.1f ms\n", c.id.c_str(), variants[vi].name.c_str(),
-                        (long long)o.tokens, (long long)o.forwards, o.ms);
+            std::printf("trace %s [%s]: %lld tokens, %lld forwards, %.1f ms; the first chunk after forward %lld, the "
+                        "last after %lld\n",
+                        c.id.c_str(), variants[vi].name.c_str(), (long long)o.tokens, (long long)o.forwards, o.ms,
+                        (long long)o.first_chunk, (long long)o.last_chunk);
             for (const Forward &f : o.trace) {
                 std::string text;
                 for (int64_t r = 0; r < f.rows; ++r) {
@@ -532,7 +565,8 @@ int main(int argc, char **argv) {
         for (size_t ci = 0; ci < cases.size(); ++ci) {
             std::printf("%-40s %-8s %6lld", cases[ci].id.c_str(), cases[ci].kind.c_str(), (long long)got[0][ci].tokens);
             for (size_t vi = 0; vi < variants.size(); ++vi)
-                std::printf(" %9.1f %4lld", 1000.0 * (double)got[vi][ci].tokens / got[vi][ci].ms, (long long)got[vi][ci].forwards);
+                std::printf(" %9.1f %4lld", 1000.0 * (double)got[vi][ci].tokens / std::max(got[vi][ci].ms, 1e-3),
+                            (long long)got[vi][ci].forwards);  // --clock stream: one chunk is no time, as for a client
             std::printf("\n");
         }
     }
@@ -558,7 +592,7 @@ int main(int argc, char **argv) {
             for (size_t ci = 0; ci < cases.size(); ++ci) {
                 if (kind == "all" || cases[ci].kind == kind) sum += got[vi][ci], ++turns;
             }
-            const double tps = 1000.0 * (double)sum.tokens / sum.ms;
+            const double tps = 1000.0 * (double)sum.tokens / std::max(sum.ms, 1e-3);
             if (vi == 0) base = tps;
             char head_cols[64] = "", delta[32] = "-", acc[32] = "-";
             if (vi == 0) std::snprintf(head_cols, sizeof head_cols, "%-8s %5lld %8lld", kind.c_str(), (long long)turns, (long long)sum.tokens);
