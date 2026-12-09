@@ -697,6 +697,7 @@ struct EngineStats {
     int64_t requests_ok = 0, requests_error = 0, requests_cancelled = 0;
     int64_t prompt_tokens = 0, cached_tokens = 0, prefill_tokens = 0, generated_tokens = 0;
     int64_t mtp_drafted_tokens = 0, mtp_accepted_tokens = 0, mtp_verify_steps = 0;
+    int64_t arbiter_verify_batches = 0, arbiter_verify_runs = 0;
     int64_t think_nudges = 0;  // thinking nudges fed
     int64_t think_end_blocked = 0;  // GenerationResult::think_end_blocked, summed
     int64_t think_closed_for_call = 0;  // GenerationResult::think_closed_for_call, summed

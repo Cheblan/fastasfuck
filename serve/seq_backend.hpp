@@ -161,11 +161,13 @@ private:
     void run_batch(std::unique_lock<std::mutex> &lock);
     bool draft_ready_locked(double now) const;  // the pending drafts should run as a batch now
     void run_draft_batch(std::unique_lock<std::mutex> &lock);
+    void mark_gpu_free_locked();
 
     LmBackend &be_;
     mutable std::mutex mu_;
     std::condition_variable cv_;
     bool busy_ = false;               // a call or a batch is on the GPU
+    double gpu_free_since_ = 0.0;     // when the GPU last became idle (!busy_ && resolving_.empty())
     std::map<int, Pending> pending_;  // verifies waiting for their batch (and their results until taken)
     std::map<int, PendingDraft> pending_drafts_;  // drafts waiting for their batch
     std::map<int, PendingResolve> pending_resolves_;  // keep/drop resolves waiting for their batch

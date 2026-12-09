@@ -457,6 +457,11 @@ EngineStats Engine::stats() const {
             s.win_verify_steps += b.verify_steps, s.win_reqs += b.reqs;
         }
     }
+    if (arbiter_) {
+        const GpuArbiter::Stats as = arbiter_->stats();
+        s.arbiter_verify_batches = as.verify_batches;
+        s.arbiter_verify_runs = as.verify_runs;
+    }
     return s;
 }
 
@@ -1962,6 +1967,7 @@ void Engine::run(Job &job, Slot &sl) {
                 sl.decode_tokens += step_gen;
                 generated_counted = res.completion_tokens;
             }
+            bool ple_prefetched = false;
             if (sl.be->has_mtp() && !stop_due() && (tool_prefix_fed || parser.in_reasoning())) {
                 const int64_t room = req.max_tokens - res.completion_tokens;  // >= 1 here
                 // Several slots decoding: at most as many drafts as let every slot's verify run fit one batched
@@ -1977,6 +1983,7 @@ void Engine::run(Job &job, Slot &sl) {
                 // Each token's PLE rows start loading as soon as it is known, while the next draft runs - so the
                 // verify (or id's own forward, when no draft passes) finds them in the row cache.
                 sl.be->prefetch_ple(ids, 0);
+                ple_prefetched = true;
                 StructuredOutput::Cursor draft_at = so ? so->cursor() : StructuredOutput::Cursor{};
 
                 // Under Renewal-Reward theory, each slot evaluates its marginal throughput trade-off:
@@ -2331,9 +2338,10 @@ void Engine::run(Job &job, Slot &sl) {
                 }
             }
             ++res.decode_forwards;
-            if (arbiter_ && sl.be->has_mtp()) {
-                // Step with no draft is a 1-token verify: joins batched verify across active slots and updates
-                // GpuArbiter bucket timing + 1-token acceptance cleanly for k == 0 as well.
+            if (arbiter_) {
+                if (!ple_prefetched) sl.be->prefetch_ple({id}, 0);
+                // Step with no draft (or --mtp off AR) is a 1-token verify: joins batched verify across active slots,
+                // increments verify_batches for DRR prefill yield, and uses fused GDN decode consistently with MTP.
                 const auto t_v0 = std::chrono::steady_clock::now();
                 LogitRows ml = sl.be->forward_verify_rows({id}, 1, cands, n_valid, masks_for({}));
                 const auto t_v1 = std::chrono::steady_clock::now();

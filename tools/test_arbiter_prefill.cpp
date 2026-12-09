@@ -661,6 +661,46 @@ void test_stress() {
     }
 }
 
+void test_staggered_verifies_coalesce() {
+    struct CoalesceBackend : public FakeBackend {
+        std::mutex mu;
+        std::vector<size_t> batch_sizes;
+        std::vector<LogitRows> verify_batch(const std::vector<VerifyRun> &runs, bool, int64_t) override {
+            std::this_thread::sleep_for(5ms);
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                batch_sizes.push_back(runs.size());
+            }
+            return std::vector<LogitRows>(runs.size());
+        }
+    } be;
+    GpuArbiter arb(be);
+    std::vector<std::thread> ths;
+    for (int s = 0; s < 4; ++s) {
+        ths.emplace_back([&, s] {
+            SeqBackend sb(arb, s);
+            sb.set_decoding(true);
+            if (s >= 2) std::this_thread::sleep_for(2ms);
+            for (int step = 0; step < 6; ++step) {
+                (void)sb.forward_verify_rows({1}, 1, false, 0);
+                std::this_thread::sleep_for(200us);
+                sb.keep_verify();
+            }
+            sb.set_decoding(false);
+        });
+    }
+    for (auto &t : ths) t.join();
+    bool saw_full_4 = false;
+    {
+        std::lock_guard<std::mutex> lk(be.mu);
+        for (size_t i = 1; i < be.batch_sizes.size(); ++i) {
+            if (be.batch_sizes[i] == 4) saw_full_4 = true;
+        }
+        STRIX_CHECK(saw_full_4, "staggered 2+2 decoding slots must coalesce to batch_size=4");
+    }
+    std::printf("  [PASS] test_staggered_verifies_coalesce (batches=%zu)\n", be.batch_sizes.size());
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -685,6 +725,7 @@ int main(int argc, char **argv) {
         {"no_hold_when_a_turn_is_due", test_no_hold_when_a_turn_is_due},
         {"batched_resolve_wakes_a_prefill", test_batched_resolve_wakes_a_prefill},
         {"stress", test_stress},
+        {"staggered_verifies_coalesce", test_staggered_verifies_coalesce},
     };
     for (const auto &[name, test] : tests) {
         if (argc > 1 && name != argv[1]) continue;

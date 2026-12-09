@@ -50,6 +50,10 @@ void GpuArbiter::fail_locked() {
                                          "GpuArbiter: the batched resolve was abandoned - another slot's call failed"));
 }
 
+void GpuArbiter::mark_gpu_free_locked() {
+    if (!busy_ && resolving_.empty()) gpu_free_since_ = now_s();
+}
+
 bool GpuArbiter::has_pending_verifies_locked() const {
     for (const auto &[s, p] : pending_)
         if (!p.done) return true;
@@ -166,6 +170,7 @@ bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f, int64_t
         lock.lock();
         busy_ = false;
         if (be_.failed()) fail_locked();
+        mark_gpu_free_locked();
         lock.unlock();
         cv_.notify_all();
         throw;
@@ -177,6 +182,7 @@ bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f, int64_t
         hold_seq_ = seq, hold_until_ = now_s() + kPrefillHoldSeconds;
     else if (hold_left > 0 && seq == hold_seq_)
         hold_until_ = now_s() + hold_left;
+    mark_gpu_free_locked();
     lock.unlock();
     cv_.notify_all();
     return true;  // f ran
@@ -222,7 +228,7 @@ bool GpuArbiter::lead_ready_locked(double now) const {
     if (waiting == 0) return false;
     if (first_alone) return true;
 
-    const bool timed_out = (now - first >= batch_wait_locked());
+    const bool timed_out = (now - std::max(first, gpu_free_since_) >= batch_wait_locked());
 
     // If not timed out, let active drafters run on GPU first
     if (!timed_out && !pending_drafts_.empty()) {
@@ -339,6 +345,7 @@ void GpuArbiter::run_batch(std::unique_lock<std::mutex> &lock) {
             stats_.max_runs = std::max(stats_.max_runs, (int64_t)members.size());
         }
     }
+    mark_gpu_free_locked();
     cv_.notify_all();
 }
 
@@ -362,7 +369,8 @@ bool GpuArbiter::draft_ready_locked(double now) const {
         all_in = false;
         break;
     }
-    return all_in || (now - first >= kDraftWaitMaxSeconds);
+    const double wait_start = std::max(first, gpu_free_since_);
+    return all_in || (now - wait_start >= kDraftWaitMaxSeconds);
 }
 
 void GpuArbiter::run_draft_batch(std::unique_lock<std::mutex> &lock) {
@@ -459,6 +467,7 @@ void GpuArbiter::run_draft_batch(std::unique_lock<std::mutex> &lock) {
             }
         }
     }
+    mark_gpu_free_locked();
     cv_.notify_all();
 }
 
@@ -568,6 +577,7 @@ void GpuArbiter::reset(int seq) {
     } else if (be_.failed()) {
         fail_locked();
     }
+    mark_gpu_free_locked();
     lock.unlock();
     cv_.notify_all();
     if (err) std::rethrow_exception(err);
@@ -591,6 +601,7 @@ void GpuArbiter::resolve_verify(int seq, int64_t rows, int32_t carry, bool drop)
         busy_ = false;
         if (err && be_.failed()) fail_locked();
         else if (!err) resolving_.erase(seq);
+        mark_gpu_free_locked();
         lock.unlock();
         cv_.notify_all();
         if (err) std::rethrow_exception(err);
@@ -648,6 +659,7 @@ void GpuArbiter::resolve_verify(int seq, int64_t rows, int32_t carry, bool drop)
                     if (!err) resolving_.erase(m);
                 }
             }
+            mark_gpu_free_locked();
             cv_.notify_all();
             break;
         }

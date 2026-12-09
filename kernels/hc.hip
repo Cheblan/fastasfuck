@@ -450,7 +450,7 @@ __global__ void __launch_bounds__(kThreads)
 // Q4 G64; RW 1/2/4 x KS 1/2/4/8): T = 1 best at RW 1, KS 2
 // (13.2 us, 62% of read peak - the ~1.9 MB matrix is latency-bound like linear_q4's of that size); T = 4 at
 // RW 2, KS 1 (21.3 us), where sharing each X load across rows starts to pay. Sharing X didn't help at T = 1.
-int split_k(int64_t T) { return T == 1 ? 2 : 1; }
+int split_k(int64_t) { return 1; }
 int rows_per_wave(int64_t T) { return T == 1 ? 1 : 2; }
 
 // Tokens per block (MT) for hc_mix_up: cap at 2 so grid.y scales on 20 WGPs with minimal VGPR/LDS.
@@ -506,17 +506,20 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned");
     STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
     const int waves = kThreads / device_warp_size(kThreads);
-    if (ks_override <= 0 && T >= 2 && T <= 8 && device_warp_size(kThreads) == 32) {
-        constexpr int MT_down = 2;
+    if (ks_override <= 0 && T >= 1 && T <= 8 && device_warp_size(kThreads) == 32) {
+        const int MT_down = (T == 1) ? 1 : 2;
         dim3 grid_mt((unsigned)((R + waves - 1) / waves), (unsigned)((T + MT_down - 1) / MT_down)), block_mt(kThreads);
 #define STRIX_HC_DOWN_MT_CALL(TT, G, MTV, P16V)                                                                   \
     hc_down_mt_kernel<TT, G, BITS, MTV, P16V><<<grid_mt, block_mt, 0, stream>>>(                                 \
         static_cast<const TT *>(x), w.q, w.scale, w.minv, R, w.K, d, (int)r, eps, T, h, w_in, inv)
+#define STRIX_HC_DOWN_MT_DISPATCH(TT, G, P16V)                                                                    \
+    if (T == 1) STRIX_HC_DOWN_MT_CALL(TT, G, 1, P16V);                                                            \
+    else STRIX_HC_DOWN_MT_CALL(TT, G, 2, P16V)
 #define STRIX_HC_DOWN_MT_G(TT, P16V)                                                                              \
     switch (w.G) {                                                                                                \
-        case 32: STRIX_HC_DOWN_MT_CALL(TT, 32, 2, P16V); break;                                                   \
-        case 64: STRIX_HC_DOWN_MT_CALL(TT, 64, 2, P16V); break;                                                   \
-        default: STRIX_HC_DOWN_MT_CALL(TT, 128, 2, P16V); break;                                                  \
+        case 32: STRIX_HC_DOWN_MT_DISPATCH(TT, 32, P16V); break;                                                  \
+        case 64: STRIX_HC_DOWN_MT_DISPATCH(TT, 64, P16V); break;                                                  \
+        default: STRIX_HC_DOWN_MT_DISPATCH(TT, 128, P16V); break;                                                 \
     }
         if (w.layout == WeightLayout::Panel16) {
             if (act == Act::F32) STRIX_HC_DOWN_MT_G(float, true) else STRIX_HC_DOWN_MT_G(uint16_t, true)
@@ -524,6 +527,7 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
             if (act == Act::F32) STRIX_HC_DOWN_MT_G(float, false) else STRIX_HC_DOWN_MT_G(uint16_t, false)
         }
 #undef STRIX_HC_DOWN_MT_G
+#undef STRIX_HC_DOWN_MT_DISPATCH
 #undef STRIX_HC_DOWN_MT_CALL
         STRIX_HIP_CHECK_LAUNCH(fn, " mt Q", BITS, " ", act_name(act), " T=", T, " R=", R, " K=", w.K, " G=", w.G);
         return;

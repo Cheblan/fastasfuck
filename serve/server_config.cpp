@@ -391,9 +391,10 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"mtp-bias", K::Number, -100.0, 100.0, "0.0", "MTP cost-gating sigmoid bias shift"},
         {"mtp-lut-step-penalty", K::Number, 0.0, 1.0, "0.015", "MTP cost-gating LUT step penalty deduction"},
         {"mtp-ema-decay", K::Number, 0.01, 1.0, "0.15", "MTP cost-gating Renewal-Reward EMA smoothing factor"},
-        {"mtp-vocab-filter", K::Text, 0, 0, "all",
-         "MTP draft vocabulary filter: 'all' (full vocab, slower drafting), 'en' (mandatory core + English/code), "
-         "or '+'-separated blocks with 'en' (eu, ru/cyrillic, zh/cn, ja/jp, ko/kr, ar/fa, other; e.g. en+ru, en+eu, en+ja)"},
+        {"mtp-vocab-filter", K::Text, 0, 0, "en",
+         "MTP draft vocabulary filter: 'en' (default, mandatory core + English/code, lossless), "
+         "'+'-separated blocks with 'en' (eu, ru/cyrillic, zh/cn, ja/jp, ko/kr, ar/fa, other; e.g. en+ru, en+eu, en+ja), "
+         "or 'all' (full vocab, slower drafting)"},
         {"draft-head-q4", K::OnOff, 0, 0, "on",
          "MTP draft head: quantize a Q4 copy of the draft vocabulary's LM head rows at load for faster drafting; "
          "off uses the loaded Q8 LM head directly"},

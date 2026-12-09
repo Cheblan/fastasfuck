@@ -3257,7 +3257,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             lin(u_.get(), l.in_proj, gp, T, act);
             if (!direct_verify_rows)
                 for (Run &r : runs)
-                    if (r.sq->gdn_to_spare)
+                    if (r.sq->gdn_to_spare && r.Tr > 1)
                         STRIX_HIP_CHECK(hipMemcpyAsync(r.sq->verify_in[(size_t)i].get(),
                                                        gp + (size_t)(r.base * D.gstride) * e,
                                                        (size_t)(r.Tr * D.gstride) * e, hipMemcpyDeviceToDevice, stream_),
@@ -3368,7 +3368,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 int njobs = 3;
                 if (qsa_layer) ++njobs;
                 else nr[3] = {};
-                if (sq.gdn_to_spare)
+                if (sq.gdn_to_spare && r.Tr > 1)
                     nr[njobs++] = {at(proj_, r.base * D.astride + D.idx_col + D.idx_h * D.idx_d), D.astride, D.idx_d,
                                    sq.verify_in[(size_t)i].get(), D.idx_d, D.idx_d, 1, D.idx_d, nullptr};
                 kernels::qk_norm_rope_jobs(nr, njobs, r.Tr, D.eps, D.rot, r.rope0, m_.inv_freq(), act, stream_,
