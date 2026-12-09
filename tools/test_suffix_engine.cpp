@@ -2,7 +2,8 @@
 // target that copies earlier spans of its context (and leaves them at deterministic points), with a fake MTP head
 // that is right most of the time. Greedy output must be the same token for token with suffix drafting on and off,
 // and suffix rounds must replace forwards. A second target writes a scripted unified diff of a file in the prompt:
-// every line starts with a mark of its own, so the chains there are source lines under a line prefix.
+// every line starts with a mark of its own, so the chains there are source lines under a line prefix. A third writes a
+// scripted tool call after an earlier one, with a head that is always right: short repeats must not take its rounds.
 //
 // Usage: test_suffix_engine <tokenizer.json>   (any Qwen tokenizer.json: <think>, </think>, <tool_call>, <|im_end|>)
 
@@ -49,7 +50,9 @@ int32_t target_next(const std::vector<int32_t> &ctx) {
 class FakeBackend : public LmBackend {
 public:
     // script: the whole session (prompt + answer) the target writes out, token for token; empty: the copying target.
-    explicit FakeBackend(int64_t vocab, std::vector<int32_t> script = {}) : vocab_(vocab), script_(std::move(script)) {}
+    // exact_head: the head is never wrong.
+    explicit FakeBackend(int64_t vocab, std::vector<int32_t> script = {}, bool exact_head = false)
+        : vocab_(vocab), script_(std::move(script)), exact_head_(exact_head) {}
     int64_t capacity() const override { return 1 << 16; }
     int64_t max_chunk() const override { return 512; }
     int64_t logits_row() const override { return vocab_; }
@@ -75,7 +78,8 @@ public:
         if (step == 0) chain_ = ctx_;
         chain_.push_back(token_id);
         int32_t t = next(chain_);
-        if (mix((uint64_t)chain_.size() * 31 + (uint64_t)t) % 4 == 0) t = kPool0 + (int32_t)((uint32_t)(t + 7) % kPoolN);
+        if (!exact_head_ && mix((uint64_t)chain_.size() * 31 + (uint64_t)t) % 4 == 0)
+            t = kPool0 + (int32_t)((uint32_t)(t + 7) % kPoolN);
         std::vector<float> row((size_t)vocab_, 0.0f);
         put(row.data(), t);
         return row;
@@ -108,6 +112,7 @@ private:
     }
     int64_t vocab_;
     std::vector<int32_t> script_;
+    bool exact_head_;
     std::vector<int32_t> ctx_, chain_;
     std::map<int, std::vector<int32_t>> snaps_;
 };
@@ -132,8 +137,8 @@ struct Run {
 };
 
 Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prompt, int64_t max_tokens,
-             const std::vector<int32_t> &script = {}) {
-    FakeBackend be(tok.size(), script);
+             const std::vector<int32_t> &script = {}, bool exact_head = false) {
+    FakeBackend be(tok.size(), script, exact_head);
     Engine::Options o;
     o.mtp_draft = 7;
     o.suffix_draft = suffix;
@@ -234,6 +239,42 @@ int main(int argc, char **argv) {
                 (long long)d_on.res.suffix_line_rounds);
     STRIX_CHECK(d_on.res.suffix_line_rounds >= 20, "diff: chains under a line prefix (", d_on.res.suffix_line_rounds, ")");
     STRIX_CHECK(d_on.res.decode_forwards < d_off.res.decode_forwards, "diff: suffix drafting saves forwards");
+
+    // A tool call after an earlier one on the same file: it repeats the earlier call's start and a line of the file,
+    // a few tokens each time, and leaves both. A head that is always right writes 8 tokens a forward there; a chain
+    // of such a repeat promises less (SuffixAcceptance's priors), so it must not take the head's round.
+    const std::string path = "<parameter=filePath>\nsrc/demo.cpp\n</parameter>\n";
+    const std::string old_line = "    result_74 = combine(left_74, right_74) + offset_74;\n";
+    const std::vector<int32_t> c_prompt = tok.encode(
+        "<|im_start|>user\nScale result_74 in src/demo.cpp.<|im_end|>\n<|im_start|>assistant\n<tool_call>\n"
+        "<function=read_file>\n" + path + "</function>\n</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n" +
+        source + "</tool_response><|im_end|>\n<|im_start|>assistant\n");
+    std::vector<int32_t> c_script = c_prompt;
+    const std::vector<int32_t> c_answer = tok.encode(
+        "<tool_call>\n<function=edit>\n" + path + "<parameter=oldString>\n" + old_line + "</parameter>\n"
+        "<parameter=newString>\n" + old_line.substr(0, old_line.size() - 2) + " * scale;\n</parameter>\n</function>\n"
+        "</tool_call><|im_end|>");
+    c_script.insert(c_script.end(), c_answer.begin(), c_answer.end());
+    const int64_t c_max = (int64_t)c_answer.size() + 8;
+    const Run c_off = generate(tok, false, c_prompt, c_max, c_script, true);
+    const Run c_on = generate(tok, true, c_prompt, c_max, c_script, true);
+    STRIX_CHECK(c_off.res.finish_reason == "tool_calls" && c_on.res.finish_reason == "tool_calls" &&
+                    c_off.res.completion_tokens == (int64_t)c_answer.size() &&
+                    c_on.res.completion_tokens == (int64_t)c_answer.size(),
+                "call: both runs write the whole call (", c_off.res.completion_tokens, ", ", c_on.res.completion_tokens,
+                " of ", c_answer.size(), " tokens)");
+    const size_t c_common = std::min(c_off.tokens.size(), c_on.tokens.size());
+    STRIX_CHECK(c_common + 1 >= c_script.size() - 1 &&
+                    std::equal(c_on.tokens.begin(), c_on.tokens.begin() + (std::ptrdiff_t)c_common, c_script.begin()) &&
+                    std::equal(c_off.tokens.begin(), c_off.tokens.begin() + (std::ptrdiff_t)c_common, c_script.begin()) &&
+                    c_off.text == c_on.text && !c_on.text.empty(),
+                "call: suffix drafting changed the greedy output");
+    std::printf("call: output identical (%lld tokens); decode forwards %lld -> %lld, %lld suffix rounds\n",
+                (long long)c_on.res.completion_tokens, (long long)c_off.res.decode_forwards,
+                (long long)c_on.res.decode_forwards, (long long)c_on.res.suffix_rounds);
+    STRIX_CHECK(c_on.res.decode_forwards <= c_off.res.decode_forwards,
+                "call: short repeats took rounds from a head that is always right (", c_off.res.decode_forwards, " -> ",
+                c_on.res.decode_forwards, " forwards, ", c_on.res.suffix_rounds, " suffix rounds)");
     std::printf("test_suffix_engine: all tests passed\n");
     return 0;
 }
