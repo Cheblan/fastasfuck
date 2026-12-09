@@ -59,15 +59,6 @@ __device__ inline void load_x8(const float *x, int64_t off, float (&v)[8]) {
     v[0] = f0.x, v[1] = f0.y, v[2] = f0.z, v[3] = f0.w;
     v[4] = f1.x, v[5] = f1.y, v[6] = f1.z, v[7] = f1.w;
 }
-__device__ inline void load_x8(const uint16_t *x, int64_t off, float (&v)[8]) {
-    const uint4 u = *reinterpret_cast<const uint4 *>(x + off);
-    const uint32_t w4[4] = {u.x, u.y, u.z, u.w};
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        v[2 * j] = __uint_as_float(w4[j] << 16);
-        v[2 * j + 1] = __uint_as_float(w4[j] & 0xffff0000u);
-    }
-}
 
 // BF16 activations: the products go through v_dot2_f32_bf16, as linear_q8_kernel (kernels/linear_q8.hip): the codes
 // (0..15, exact in BF16) are converted to packed BF16 pairs once per chunk and shared by every row, x stays in its
@@ -282,6 +273,20 @@ __device__ inline bool expert_id_ok(int32_t id, int64_t E, uint32_t *err, int64_
     return false;
 }
 
+template <int HB>
+__device__ __forceinline__ uint32_t code_pair_q45(uint32_t wi, uint32_t hbw, int g8, int p) {
+    const uint32_t b = (wi >> (8 * p)) & 0xFFu;
+    uint32_t c0 = b & 0xFu;
+    uint32_t c1 = b >> 4;
+    if constexpr (HB == 1) {
+        const uint32_t hn = (hbw >> (8 * g8 + 2 * p)) & 0x3u;
+        c0 |= (hn & 1u) << 4;
+        c1 |= (hn >> 1) << 4;
+    }
+    const float f0 = (float)c0, f1 = (float)c1;
+    return (__float_as_uint(f0) >> 16) | (__float_as_uint(f1) & 0xffff0000u);
+}
+
 // Lane partial of dot(W row, x) over the chunks c = ks*warp + lane (mod
 // KS*warp) of chunk range [0, chunks); chunk c covers codes 32c..32c+31.
 // HB: the row's high-bit plane (kernels/qsplit.hpp) - 0 for Q4, 1 for Q5.
@@ -310,13 +315,28 @@ __device__ inline float q4_row_partial(const uint8_t *qrow, const uint16_t *srow
         }
         uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
         const QHigh32<HB> hb = P16 ? QHigh32<HB>{hi_p16} : QHigh32<HB>::load(qrow, K, c * kChunk);
-        float xv[kChunk];
-        load_x32(xrow, c * kChunk, xv);
         float dot = 0.f, xsum = 0.f;
+        if constexpr (std::is_same_v<T, uint16_t>) {
+            const uint4 *xp = reinterpret_cast<const uint4 *>(xrow + c * kChunk);
 #pragma unroll
-        for (int i = 0; i < kChunk; ++i) {
-            dot = fmaf(xv[i], (float)(((words[i / 8] >> (4 * (i % 8))) & 0xFu) | hb.at(i)), dot);
-            xsum += xv[i];
+            for (int g8 = 0; g8 < 4; ++g8) {
+                const uint4 xu = xp[g8];
+                const uint32_t xw[4] = {xu.x, xu.y, xu.z, xu.w};
+                const uint32_t wi = words[g8];
+#pragma unroll
+                for (int pp = 0; pp < 4; ++pp) {
+                    dot = dot2(xw[pp], code_pair_q45<HB>(wi, hb.w, g8, pp), dot);
+                    xsum = dot2(xw[pp], kOnePair, xsum);
+                }
+            }
+        } else {
+            float xv[kChunk];
+            load_x32(xrow, c * kChunk, xv);
+#pragma unroll
+            for (int i = 0; i < kChunk; ++i) {
+                dot = fmaf(xv[i], (float)(((words[i / 8] >> (4 * (i % 8))) & 0xFu) | hb.at(i)), dot);
+                xsum += xv[i];
+            }
         }
         acc = fmaf(s, dot, fmaf(mn, xsum, acc));
     }
@@ -419,17 +439,33 @@ __global__ void __launch_bounds__(kThreads)
             load_q4_chunk<G, HB, P16>(q, scale, minv, K, chunks, groups, rg, c, wg, hbg, sg, mng);
             load_q4_chunk<G, HB, P16>(q, scale, minv, K, chunks, groups, ru, c, wu, hbu, su, mnu);
             float dot_g = 0.f, dot_u = 0.f, xsum = 0.f;
+            if constexpr (std::is_same_v<T, uint16_t>) {
+                const uint4 *xp = reinterpret_cast<const uint4 *>(xr + c * kChunk);
 #pragma unroll
-            for (int g8 = 0; g8 < 4; ++g8) {
-                float xv[8];
-                load_x8(xr, c * kChunk + g8 * 8, xv);
-                const uint32_t wgi = wg[g8], wui = wu[g8];
+                for (int g8 = 0; g8 < 4; ++g8) {
+                    const uint4 xu = xp[g8];
+                    const uint32_t xw[4] = {xu.x, xu.y, xu.z, xu.w};
+                    const uint32_t wgi = wg[g8], wui = wu[g8];
 #pragma unroll
-                for (int k = 0; k < 8; ++k) {
-                    const float xval = xv[k];
-                    dot_g = fmaf(xval, (float)(((wgi >> (4 * k)) & 0xFu) | hbg.at(g8 * 8 + k)), dot_g);
-                    dot_u = fmaf(xval, (float)(((wui >> (4 * k)) & 0xFu) | hbu.at(g8 * 8 + k)), dot_u);
-                    xsum += xval;
+                    for (int p = 0; p < 4; ++p) {
+                        dot_g = dot2(xw[p], code_pair_q45<HB>(wgi, hbg.w, g8, p), dot_g);
+                        dot_u = dot2(xw[p], code_pair_q45<HB>(wui, hbu.w, g8, p), dot_u);
+                        xsum = dot2(xw[p], kOnePair, xsum);
+                    }
+                }
+            } else {
+#pragma unroll
+                for (int g8 = 0; g8 < 4; ++g8) {
+                    float xv[8];
+                    load_x8(xr, c * kChunk + g8 * 8, xv);
+                    const uint32_t wgi = wg[g8], wui = wu[g8];
+#pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const float xval = xv[k];
+                        dot_g = fmaf(xval, (float)(((wgi >> (4 * k)) & 0xFu) | hbg.at(g8 * 8 + k)), dot_g);
+                        dot_u = fmaf(xval, (float)(((wui >> (4 * k)) & 0xFu) | hbu.at(g8 * 8 + k)), dot_u);
+                        xsum += xval;
+                    }
                 }
             }
             vg = fmaf(sg, dot_g, fmaf(mng, xsum, vg));
@@ -507,16 +543,31 @@ __global__ void __launch_bounds__(kThreads)
             const QHigh32<HB> hb = P16 ? QHigh32<HB>{hi_p16} : QHigh32<HB>::load(qrow, K, (int64_t)cc * kChunk);
             float dot = 0.f, xsum = 0.f;
             const int64_t hoff = (m * A + a) * K + (int64_t)cc * kChunk;
+            if constexpr (std::is_same_v<T, uint16_t>) {
+                const uint4 *hp = reinterpret_cast<const uint4 *>(h + hoff);
 #pragma unroll
-            for (int g8 = 0; g8 < 4; ++g8) {
-                float xv[8];
-                load_x8(h, hoff + g8 * 8, xv);
-                const uint32_t wi = words[g8];
+                for (int g8 = 0; g8 < 4; ++g8) {
+                    const uint4 xu = hp[g8];
+                    const uint32_t xw[4] = {xu.x, xu.y, xu.z, xu.w};
+                    const uint32_t wi = words[g8];
 #pragma unroll
-                for (int k = 0; k < 8; ++k) {
-                    const float xval = xv[k];
-                    dot = fmaf(xval, (float)(((wi >> (4 * k)) & 0xFu) | hb.at(g8 * 8 + k)), dot);
-                    xsum += xval;
+                    for (int p = 0; p < 4; ++p) {
+                        dot = dot2(xw[p], code_pair_q45<HB>(wi, hb.w, g8, p), dot);
+                        xsum = dot2(xw[p], kOnePair, xsum);
+                    }
+                }
+            } else {
+#pragma unroll
+                for (int g8 = 0; g8 < 4; ++g8) {
+                    float xv[8];
+                    load_x8(h, hoff + g8 * 8, xv);
+                    const uint32_t wi = words[g8];
+#pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const float xval = xv[k];
+                        dot = fmaf(xval, (float)(((wi >> (4 * k)) & 0xFu) | hb.at(g8 * 8 + k)), dot);
+                        xsum += xval;
+                    }
                 }
             }
             acc = fmaf(s_coef[a], fmaf(s, dot, mn * xsum), acc);

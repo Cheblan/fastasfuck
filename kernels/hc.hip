@@ -38,19 +38,6 @@ __device__ inline void load_x32(const float *x, int64_t off, float (&v)[kChunk])
         v[4 * i] = f.x, v[4 * i + 1] = f.y, v[4 * i + 2] = f.z, v[4 * i + 3] = f.w;
     }
 }
-__device__ inline void load_x32(const uint16_t *x, int64_t off, float (&v)[kChunk]) {
-    const uint4 *p = reinterpret_cast<const uint4 *>(x + off);
-#pragma unroll
-    for (int i = 0; i < kChunk / 8; ++i) {
-        const uint4 u = p[i];
-        const uint32_t w4[4] = {u.x, u.y, u.z, u.w};
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            v[8 * i + 2 * j] = __uint_as_float(w4[j] << 16);
-            v[8 * i + 2 * j + 1] = __uint_as_float(w4[j] & 0xffff0000u);
-        }
-    }
-}
 
 // A 32-code chunk's BITS words (4 at Q4, 8 at Q8): 16-byte loads from p (16-byte aligned), code i out of them.
 template <int BITS> __device__ inline void load_chunk(const uint8_t *p, uint32_t (&w)[BITS]) {
@@ -64,6 +51,27 @@ template <int BITS> __device__ inline void load_chunk(const uint8_t *p, uint32_t
 template <int BITS> __device__ inline float code(const uint32_t (&w)[BITS], int i) {
     constexpr int per = 32 / BITS;
     return (float)((w[i / per] >> (BITS * (i % per))) & ((1u << BITS) - 1u));
+}
+
+typedef __bf16 bf16x2 __attribute__((ext_vector_type(2)));
+__device__ inline float dot2(uint32_t a, uint32_t b, float c) {
+    return __builtin_amdgcn_fdot2_f32_bf16(__builtin_bit_cast(bf16x2, a), __builtin_bit_cast(bf16x2, b), c, false);
+}
+constexpr uint32_t kOnePair = 0x3F803F80u;  // BF16 (1, 1)
+
+template <int BITS> __device__ __forceinline__ uint32_t code_pair_hc(const uint32_t (&w)[BITS], int p) {
+    static_assert(BITS == 4 || BITS == 8, "hc_down supports Q4 and Q8");
+    float c0, c1;
+    if constexpr (BITS == 4) {
+        const uint32_t b = (w[p / 4] >> (8 * (p % 4))) & 0xFFu;
+        c0 = (float)(b & 0xFu);
+        c1 = (float)(b >> 4);
+    } else {
+        const uint32_t word = w[p / 2], sh = 16 * (p % 2);
+        c0 = (float)((word >> sh) & 0xFFu);
+        c1 = (float)((word >> (sh + 8)) & 0xFFu);
+    }
+    return (__float_as_uint(c0) >> 16) | (__float_as_uint(c1) & 0xffff0000u);
 }
 
 // hc_mix_down: RW weight rows per wave sharing each X load, KS waves per row group (split-K over the H*d
@@ -91,11 +99,26 @@ __global__ void __launch_bounds__(kThreads)
     for (int i = 0; i < kV; ++i) v[i] = 0.f;
     if (n0 < R) {  // no early return: every wave reaches the barrier below
         for (int64_t c = (int64_t)ks * warpSize + lane; c < nc; c += (int64_t)KS * warpSize) {
-            float xv[kChunk];
-            load_x32(xr, c * kChunk, xv);
             float xsum = 0.f, sq = 0.f;
+            float xv[std::is_same_v<T, uint16_t> ? 1 : kChunk];
+            uint32_t xw[std::is_same_v<T, uint16_t> ? 16 : 1];
+            if constexpr (std::is_same_v<T, uint16_t>) {
+                const uint4 *xp = reinterpret_cast<const uint4 *>(xr + c * kChunk);
 #pragma unroll
-            for (int i = 0; i < kChunk; ++i) xsum += xv[i], sq = fmaf(xv[i], xv[i], sq);
+                for (int u = 0; u < 4; ++u) {
+                    const uint4 xu = xp[u];
+                    xw[u * 4 + 0] = xu.x, xw[u * 4 + 1] = xu.y, xw[u * 4 + 2] = xu.z, xw[u * 4 + 3] = xu.w;
+                }
+#pragma unroll
+                for (int p = 0; p < 16; ++p) {
+                    xsum = dot2(xw[p], kOnePair, xsum);
+                    sq = dot2(xw[p], xw[p], sq);
+                }
+            } else {
+                load_x32(xr, c * kChunk, xv);
+#pragma unroll
+                for (int i = 0; i < kChunk; ++i) xsum += xv[i], sq = fmaf(xv[i], xv[i], sq);
+            }
             const int g = (int)(c * kChunk / d);
 #pragma unroll
             for (int rw = 0; rw < RW; ++rw) {
@@ -119,8 +142,13 @@ __global__ void __launch_bounds__(kThreads)
                     mn = bf16_bits_to_f32(minv[n * groups + c * kChunk / G]);
                 }
                 float dot = 0.f;
+                if constexpr (std::is_same_v<T, uint16_t>) {
 #pragma unroll
-                for (int i = 0; i < kChunk; ++i) dot = fmaf(xv[i], code<BITS>(words, i), dot);
+                    for (int p = 0; p < 16; ++p) dot = dot2(xw[p], code_pair_hc<BITS>(words, p), dot);
+                } else {
+#pragma unroll
+                    for (int i = 0; i < kChunk; ++i) dot = fmaf(xv[i], code<BITS>(words, i), dot);
+                }
                 const float pv = fmaf(sc, dot, mn * xsum);
 #pragma unroll
                 for (int s = 0; s < kH; ++s)  // static indices keep v in registers
@@ -209,9 +237,15 @@ __global__ void __launch_bounds__(kThreads)
 
     if (lane < nc) fetch_w(lane);
     for (int64_t c = lane; c < nc; c += warpSize) {
-        uint32_t words[BITS];
+        uint32_t cp[std::is_same_v<T, uint16_t> ? 16 : 1];
+        uint32_t words[std::is_same_v<T, uint16_t> ? 1 : BITS];
+        if constexpr (std::is_same_v<T, uint16_t>) {
 #pragma unroll
-        for (int i = 0; i < BITS; ++i) words[i] = nwords[i];
+            for (int p = 0; p < 16; ++p) cp[p] = code_pair_hc<BITS>(nwords, p);
+        } else {
+#pragma unroll
+            for (int i = 0; i < BITS; ++i) words[i] = nwords[i];
+        }
         const float sc = nsc, mn = nmn;
         if (c + warpSize < nc) fetch_w(c + warpSize);
 
@@ -228,15 +262,9 @@ __global__ void __launch_bounds__(kThreads)
                     const uint32_t xw[4] = {xu.x, xu.y, xu.z, xu.w};
 #pragma unroll
                     for (int j = 0; j < 4; ++j) {
-                        const float x0 = __uint_as_float(xw[j] << 16);
-                        const float x1 = __uint_as_float(xw[j] & 0xffff0000u);
-                        const int i0 = u * 8 + j * 2;
-                        xsum += x0;
-                        sq = fmaf(x0, x0, sq);
-                        dot = fmaf(x0, code<BITS>(words, i0), dot);
-                        xsum += x1;
-                        sq = fmaf(x1, x1, sq);
-                        dot = fmaf(x1, code<BITS>(words, i0 + 1), dot);
+                        xsum = dot2(xw[j], kOnePair, xsum);
+                        sq = dot2(xw[j], xw[j], sq);
+                        dot = dot2(xw[j], cp[u * 4 + j], dot);
                     }
                 }
             } else {
