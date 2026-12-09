@@ -303,6 +303,8 @@ def stream_chat(base_url: str, model: str, messages: list[dict], max_tokens: int
     think_chunks = content_chunks = tool_chunks = 0
     t_think_start = t_think_end = t_tool_start = t_tool_end = None
     usage = {}
+    timings = {}  # the server's own clock and counters, in the usage chunk
+    strix = {}
 
     with urllib.request.urlopen(req, timeout=600) as resp:
         for raw_line in resp:
@@ -316,6 +318,8 @@ def stream_chat(base_url: str, model: str, messages: list[dict], max_tokens: int
             ev = json.loads(data_str)
             if ev.get("usage"):
                 usage = ev["usage"]
+            timings = ev.get("timings") or timings
+            strix = ev.get("strix") or strix
             choices = ev.get("choices") or []
             if not choices:
                 continue
@@ -383,6 +387,15 @@ def stream_chat(base_url: str, model: str, messages: list[dict], max_tokens: int
         "sha": sha,
         "sha_text": sha_text,
         "itls_ms": itls,
+        # The server's decode clock (timings.predicted_ms): from the end of prefill to the last token, every decode
+        # forward of the turn; srv_tok_s is the completion tokens after the first over it. tok_s above is the
+        # client's - all completion tokens over the time from the first chunk to the last - and a tool call's first
+        # chunk is its name: the forwards before it are not in that time, their tokens are in the count. On a call
+        # of a few dozen tokens one forward more or less before the name moves tok_s by 10-20%.
+        "srv_decode_ms": float(timings.get("predicted_ms") or 0.0),
+        "srv_tok_s": float(timings.get("predicted_per_second") or 0.0),
+        "suffix_rounds": int(strix.get("suffix_rounds") or 0),
+        "suffix_accepted": int(strix.get("suffix_accepted_tokens") or 0),
     }
 
 
@@ -466,10 +479,14 @@ def main() -> None:
                 r["mtp_accepted_delta"] = m1.get("strix_agg_mtp_accepted_tokens_total", 0) - m0.get("strix_agg_mtp_accepted_tokens_total", 0)
                 runs.append(r)
             toks = [r["tok_s"] for r in runs]
+            srv_toks = [r["srv_tok_s"] for r in runs]
             shas = [r["sha"] for r in runs]
             suite_b[name] = {
                 "mean_tok_s": statistics.mean(toks),
                 "std_tok_s": statistics.stdev(toks) if len(toks) > 1 else 0.0,
+                "mean_srv_tok_s": statistics.mean(srv_toks),
+                "std_srv_tok_s": statistics.stdev(srv_toks) if len(srv_toks) > 1 else 0.0,
+                "mean_srv_decode_ms": statistics.mean(r["srv_decode_ms"] for r in runs),
                 "mean_think_chunks_s": statistics.mean(r["think_chunks_s"] for r in runs),
                 "mean_tool_chunks_s": statistics.mean(r["tool_chunks_s"] for r in runs),
                 "completion_tokens": runs[0]["completion_tokens"],
@@ -479,10 +496,15 @@ def main() -> None:
                 "deterministic": len(set(shas)) == 1,
                 "mtp_drafted": statistics.mean(r["mtp_drafted_delta"] for r in runs),
                 "mtp_accepted": statistics.mean(r["mtp_accepted_delta"] for r in runs),
+                "suffix_rounds": runs[0]["suffix_rounds"],
+                "suffix_accepted": runs[0]["suffix_accepted"],
             }
             print(
                 f"[Suite B] {name:3s}: {suite_b[name]['mean_tok_s']:6.2f} +- {suite_b[name]['std_tok_s']:4.2f} tok/s | "
+                f"server {suite_b[name]['mean_srv_tok_s']:6.2f} +- {suite_b[name]['std_srv_tok_s']:4.2f} "
+                f"({suite_b[name]['mean_srv_decode_ms']:.0f} ms) | "
                 f"tool={suite_b[name]['mean_tool_chunks_s']:5.1f} | tok={suite_b[name]['completion_tokens']:4d} | "
+                f"suffix={suite_b[name]['suffix_accepted']} in {suite_b[name]['suffix_rounds']} | "
                 f"tools={suite_b[name]['tool_names']} | det={suite_b[name]['deterministic']}"
             )
         res["suite_b"] = suite_b
