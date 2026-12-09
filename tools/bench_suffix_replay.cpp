@@ -12,9 +12,12 @@
 // first one's verify shapes (the policy is a function of the request alone).
 // Not: a measurement. The head is a model and the costs are a table; the gfx1151 A/B decides.
 //
-// Usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [--profile 35b|125b] [--head k=v,...] [--seed N]
+// Usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [--profile 35b|125b] [--head preset,k=v,...] [--seed N]
 //            [--variant name:k=v,...]... [--kinds a,b] [--limit N] [--threads N] [--json out.json]
+//            [--cases 1] [--trace <id substring>]
 //   variant keys: suffix=on|off  max=<suffix-draft-max>  min=<suffix-min-match>  draft=<mtp-draft>
+//   --head: a preset (weak | mid | strong) and / or fields, e.g. --head strong,follow=0.3
+//   --cases 1: one line per turn as well; --trace: the decode forwards of the turns whose id holds the substring
 
 #include "common/check.hpp"
 #include "common/log.hpp"
@@ -50,7 +53,8 @@ double unit(uint64_t seed, uint64_t pos, uint64_t stream) {
 }
 
 // The head model. Step 0 is right with right_copy where the answer continues the copy its context suggests (the
-// token after the newest earlier occurrence of the last three) and right_new elsewhere; later steps with chain_*.
+// token after the newest earlier occurrence of the last three) or is call syntax (an output part that is not plain),
+// and right_new elsewhere; later steps with chain_*.
 // A wrong draft continues that copy with probability `follow` (the head expects the copy to go on where the trunk
 // leaves it). A draft's margin passes the gate with sure_* (right / wrong, step 0 / later).
 struct Head {
@@ -58,10 +62,26 @@ struct Head {
     double sure_right0 = 0.97, sure_wrong0 = 0.50, sure_right = 0.75, sure_wrong = 0.35;
 };
 
+// Presets, set to the tokens per decode forward of the published suffix-off runs (docs/benchmarks/<version>/<model>/
+// benchmark_agentic_e1_e11_suffix_off.json: completion_tokens / (completion_tokens - mtp_accepted)):
+//   weak    Qwen4-35B-A3B up to 1.7.0: 2.4 on an edit call (E2), 2.7 on a file written out again (E5); the replay
+//           gives 2.5 and 2.7.
+//   strong  Qwen 3.8 Flash Next, and Qwen4-35B-A3B from 1.7.1: 7.1 on E2, 7.3 on E5, 2.9 on prose (E11), and few
+//           wrong drafts that pass the margin (the gate stops the chain instead); the replay gives 6.4, 6.3 and 2.9.
+//   mid     in between (what this bench took for the 125B before those runs were published).
+bool head_preset(const std::string &name, Head &h) {
+    if (name == "weak") h = Head{};
+    else if (name == "mid") h = Head{0.97, 0.82, 0.90, 0.84, 0.5, 0.97, 0.50, 0.92, 0.45};
+    else if (name == "strong") h = Head{0.99, 0.75, 0.99, 0.62, 0.5, 0.985, 0.25, 0.985, 0.25};
+    else return false;
+    return true;
+}
+
 struct Profile {
     std::vector<float> verify_ms;  // [rows]: the solo verify curve, 0 at rows = 0
     float draft_ms = 0;
     Head head;
+    // Past the measured rows: the curve's mean slope, as MtpHardwareProfile::get_verify_cost (serve/mtp_calib.hpp).
     float cost(int64_t rows) const {
         const int64_t n = (int64_t)verify_ms.size();
         if (rows < n) return verify_ms[(size_t)rows];
@@ -69,28 +89,28 @@ struct Profile {
     }
 };
 
+// The solo verify curves measured on gfx1151 at 1.7.0 (1f64e77; discussion #40's raw JSON: one verify of T rows under
+// rocprofv3, wall clock, the first of three samples - they agree within 0.6% - for T = 1..12, the rows the server's
+// own calibration covers) and a draft step's wall time (5c8d14f, hipEvent; the same discussion).
 Profile profile_of(const std::string &name) {
     Profile p;
-    if (name == "35b") {
-        // Qwen4-35B-A3B: a bare verify 14.9 ms (README), 56.1 ms at 12 rows (runtime/qwen4moe.hpp's sweep) - a line
-        // through both; a 2-stage draft step ~0.9 ms (docs/CONFIGURATION.md section 6).
-        p.verify_ms.push_back(0.0f);
-        for (int rows = 1; rows <= 12; ++rows) p.verify_ms.push_back(14.9f + 3.745f * (float)(rows - 1));
-        p.draft_ms = 0.9f;
-    } else if (name == "125b") {
-        // Qwen 3.8 Flash Next: serve/engine.cpp kVerifyLatencyMs; draft step 0.88 ms (docs/CONFIGURATION.md 5.1).
-        p.verify_ms = {0.0f, 26.28f, 31.30f, 35.91f, 40.70f, 45.87f, 47.06f, 51.30f, 55.34f};
-        p.draft_ms = 0.88f;
-        p.head.chain_copy = 0.90, p.head.chain_new = 0.84, p.head.sure_right = 0.92, p.head.sure_wrong = 0.45;
+    if (name == "35b") {  // Qwen4-35B-A3B
+        p.verify_ms = {0.0f, 15.26f, 18.06f, 21.17f, 24.18f, 27.30f, 32.47f, 35.36f, 37.79f, 39.20f, 41.17f, 43.21f, 45.08f};
+        p.draft_ms = 0.73f;
+    } else if (name == "125b") {  // Qwen 3.8 Flash Next
+        p.verify_ms = {0.0f, 23.61f, 28.84f, 34.37f, 40.51f, 46.66f, 49.22f, 54.71f, 58.34f, 62.50f, 65.62f, 70.38f, 72.85f};
+        p.draft_ms = 0.85f;
     } else {
         STRIX_FAIL("--profile ", name, ": expected 35b or 125b");
     }
+    head_preset("strong", p.head);
     return p;
 }
 
 struct Case {
     std::string id, kind;
     std::vector<int32_t> prompt, answer, lookup;
+    std::vector<char> syntax;  // [answer]: the token is call syntax (it starts in an output part that is not plain)
 };
 
 const json::Value &need(const json::Value &v, const char *key) {
@@ -99,7 +119,8 @@ const json::Value &need(const json::Value &v, const char *key) {
     return *f;
 }
 
-std::vector<int32_t> encode_parts(const Tokenizer &tok, const json::Value &parts, const std::string &what) {
+std::vector<int32_t> encode_parts(const Tokenizer &tok, const json::Value &parts, const std::string &what,
+                                  std::vector<char> *not_plain = nullptr) {
     std::string text;
     std::vector<std::pair<size_t, size_t>> plain;
     for (const json::Value &p : parts.as_array(what)) {
@@ -109,7 +130,16 @@ std::vector<int32_t> encode_parts(const Tokenizer &tok, const json::Value &parts
         if (pair[0].as_int(what) != 0 && !s.empty()) plain.emplace_back(text.size(), text.size() + s.size());
         text += s;
     }
-    return tok.encode(text, plain);
+    std::vector<int32_t> ids = tok.encode(text, plain);
+    if (not_plain) {  // per token: it starts outside the plain parts
+        size_t at = 0, r = 0;
+        for (const int32_t id : ids) {
+            while (r < plain.size() && plain[r].second <= at) ++r;
+            not_plain->push_back(!(r < plain.size() && plain[r].first <= at));
+            at += tok.token_bytes(id).size();
+        }
+    }
+    return ids;
 }
 
 std::vector<Case> load(const Tokenizer &tok, const std::string &path, const std::vector<std::string> &kinds,
@@ -127,7 +157,7 @@ std::vector<Case> load(const Tokenizer &tok, const std::string &path, const std:
         if (!kinds.empty() && std::find(kinds.begin(), kinds.end(), c.kind) == kinds.end()) continue;
         if (limit > 0 && taken[c.kind] >= limit) continue;
         c.prompt = encode_parts(tok, need(v, "prompt"), "prompt");
-        c.answer = encode_parts(tok, need(v, "output"), "output");
+        c.answer = encode_parts(tok, need(v, "output"), "output", &c.syntax);
         STRIX_CHECK(c.answer.size() >= 2 && c.answer.back() == im_end, c.id, ": the answer must end in <|im_end|>");
         if (const json::Value *lk = v.find("lookup")) {  // as serve/http_server.cpp collect_suffix_lookup_tokens
             for (const json::Value &t : lk->as_array("lookup")) {
@@ -154,11 +184,19 @@ struct Counts {
     }
 };
 
+// One decode forward, for --trace: where it starts, its rows, the rows the engine kept (-1: all - not a verify), the
+// draft steps that built it.
+struct Forward {
+    int64_t at = 0, rows = 0, kept = -1, drafts = 0;
+};
+
 class ReplayBackend : public LmBackend {
 public:
     ReplayBackend(const Case &c, const Head &head, uint64_t seed, const Tokenizer &tok)
-        : head_(head), seed_(seed), vocab_(tok.size()), prompt_n_((int64_t)c.prompt.size()), truth_(c.prompt) {
+        : head_(head), seed_(seed), vocab_(tok.size()), prompt_n_((int64_t)c.prompt.size()), truth_(c.prompt),
+          syntax_(c.prompt.size(), 0) {
         truth_.insert(truth_.end(), c.answer.begin(), c.answer.end());
+        syntax_.insert(syntax_.end(), c.syntax.begin(), c.syntax.end());
         for (int b = 1; b <= kFill; ++b) fill_[b - 1] = tok.byte_token((uint8_t)b);
         // copy_[p]: the token after the newest earlier occurrence of truth_[p - 3, p), or -1.
         copy_.assign(truth_.size(), -1);
@@ -207,13 +245,13 @@ public:
         verify_at_ = (int64_t)ctx_.size();
         return forward_rows(ids, n_logits, cands, n_valid, masks);
     }
-    void keep_verify() override {}
-    void drop_verify() override { cut(verify_at_); }
-    void keep_verify_prefix(const std::vector<int32_t> &, int64_t rows) override { cut(verify_at_ + rows); }
+    void keep_verify() override { kept(forwards.empty() ? 0 : forwards.back().rows); }
+    void drop_verify() override { cut(verify_at_), kept(0); }
+    void keep_verify_prefix(const std::vector<int32_t> &, int64_t rows) override { cut(verify_at_ + rows), kept(rows); }
 
     bool has_mtp() const override { return true; }
     Top2 forward_mtp_top2(int32_t token_id, int64_t step, float) override {
-        ++counts.draft_steps;
+        ++counts.draft_steps, ++drafts_;
         const int64_t at = (int64_t)ctx_.size() + step;  // token_id's position; the draft is the token after it
         if (step == 0) chain_good_ = good_ == (int64_t)ctx_.size();
         chain_good_ = chain_good_ && at < (int64_t)truth_.size() && truth_[(size_t)at] == token_id;
@@ -223,9 +261,9 @@ public:
         t.best = fill_[kFill - 1];
         if (chain_good_ && p < truth_.size()) {
             const int32_t want = truth_[p], copy = copy_[p];
-            const bool copying = copy == want;
-            right = unit(seed_, p, 2 * (uint64_t)step) < (step == 0 ? (copying ? head_.right_copy : head_.right_new)
-                                                                    : (copying ? head_.chain_copy : head_.chain_new));
+            const bool copying = copy == want, easy = copying || syntax_[p] != 0;
+            right = unit(seed_, p, 2 * (uint64_t)step) < (step == 0 ? (easy ? head_.right_copy : head_.right_new)
+                                                                    : (easy ? head_.chain_copy : head_.chain_new));
             if (right) t.best = want;
             else if (copy >= 0 && !copying && unit(seed_, p, 1001) < head_.follow) t.best = copy;
             else if (t.best == want) t.best = fill_[kFill - 2];
@@ -250,13 +288,18 @@ public:
     std::string describe() const override { return "replay"; }
 
     Counts counts;
+    std::vector<Forward> forwards;  // the decode forwards, in order
 
 private:
     static constexpr int kFill = 24;  // > Sampler::kCandidates: a row's fill skips the recorded token
     // Feeds ids; returns the position of ids[0]. A decode forward (past the prompt) is counted by its rows.
     int64_t run(const std::vector<int32_t> &ids) {
         const int64_t at = (int64_t)ctx_.size();
-        if (at >= prompt_n_) ++counts.verifies[std::min<int64_t>((int64_t)ids.size(), kRowsMax)];
+        if (at >= prompt_n_) {
+            ++counts.verifies[std::min<int64_t>((int64_t)ids.size(), kRowsMax)];
+            forwards.push_back({at - prompt_n_, (int64_t)ids.size(), -1, drafts_});
+        }
+        drafts_ = 0;
         for (int32_t id : ids) {
             STRIX_CHECK(id >= 0 && id < vocab_, "ReplayBackend: id ", id, " outside the vocabulary");
             if (good_ == (int64_t)ctx_.size() && good_ < (int64_t)truth_.size() && truth_[(size_t)good_] == id) ++good_;
@@ -265,6 +308,9 @@ private:
         return at;
     }
     void cut(int64_t n) { ctx_.resize((size_t)n), good_ = std::min(good_, n); }
+    void kept(int64_t rows) {
+        if (!forwards.empty()) forwards.back().kept = rows;
+    }
     // The trunk's pick after the first n tokens of the context: the recorded one while the context is the record.
     int32_t next(int64_t n) const {
         return good_ >= n && n < (int64_t)truth_.size() ? truth_[(size_t)n] : fill_[kFill - 1];
@@ -272,9 +318,10 @@ private:
 
     Head head_;
     uint64_t seed_;
-    int64_t vocab_, prompt_n_, good_ = 0, verify_at_ = 0;
+    int64_t vocab_, prompt_n_, good_ = 0, verify_at_ = 0, drafts_ = 0;
     bool chain_good_ = false;
     std::vector<int32_t> truth_, copy_, ctx_;
+    std::vector<char> syntax_;  // [truth_]: call syntax (the answer's; 0 through the prompt)
     int32_t fill_[kFill];
     std::map<int, std::pair<std::vector<int32_t>, int64_t>> snaps_;
 };
@@ -324,13 +371,14 @@ Engine::Options options_of(const Variant &v, const Profile &p) {
 struct Outcome {
     int64_t tokens = 0, forwards = 0, rows = 0, suffix_rounds = 0, suffix_drafted = 0, suffix_accepted = 0;
     double ms = 0;
+    std::vector<Forward> trace;  // --trace: the first pass's decode forwards
     void operator+=(const Outcome &o) {
         tokens += o.tokens, forwards += o.forwards, rows += o.rows, suffix_rounds += o.suffix_rounds;
         suffix_drafted += o.suffix_drafted, suffix_accepted += o.suffix_accepted, ms += o.ms;
     }
 };
 
-Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Profile &p, uint64_t seed) {
+Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Profile &p, uint64_t seed, bool trace) {
     ReplayBackend be(c, p.head, seed, tok);
     const Engine::Options opts = options_of(v, p);
     Counts first;
@@ -338,7 +386,7 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
     Engine engine(be, tok, opts);
     // Two passes on one slot (the second over the first one's session): the same request, the same verify shapes.
     for (int pass = 0; pass < 2; ++pass) {
-        be.counts = Counts{};
+        be.counts = Counts{}, be.forwards.clear();
         GenerationRequest req;
         req.prompt = c.prompt, req.suffix_lookup_tokens = c.lookup;
         req.max_tokens = (int64_t)c.answer.size() + 8;
@@ -362,6 +410,7 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
             out.tokens = res.completion_tokens;
             out.suffix_rounds = res.suffix_rounds, out.suffix_drafted = res.suffix_drafted_tokens;
             out.suffix_accepted = res.suffix_accepted_tokens;
+            if (trace) out.trace = be.forwards;
             for (int64_t rows = 1; rows <= kRowsMax; ++rows) {
                 out.forwards += first.verifies[rows], out.rows += first.verifies[rows] * rows;
                 out.ms += (double)first.verifies[rows] * (double)p.cost(rows);
@@ -378,7 +427,8 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
 
 int main(int argc, char **argv) {
     STRIX_CHECK(argc >= 3, "usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [options] (see the file's head)");
-    std::string profile_name = "35b", head_set, json_out;
+    std::string profile_name = "35b", head_set, json_out, trace_id;
+    bool per_case = false;
     std::vector<Variant> variants;
     std::vector<std::string> kinds;
     int64_t limit = 0;
@@ -395,6 +445,8 @@ int main(int argc, char **argv) {
         else if (a == "--limit") limit = std::atoll(val.c_str());
         else if (a == "--threads") threads = std::max(1, std::atoi(val.c_str()));
         else if (a == "--json") json_out = val;
+        else if (a == "--cases") per_case = val != "0";
+        else if (a == "--trace") trace_id = val;
         else if (a == "--kinds") {
             for (size_t at = 0; at < val.size();) {
                 const size_t end = std::min(val.find(',', at), val.size());
@@ -404,15 +456,21 @@ int main(int argc, char **argv) {
     }
     if (variants.empty()) variants = {parse_variant("mtp:suffix=off"), parse_variant("suffix:suffix=on")};
     Profile profile = profile_of(profile_name);
-    for (const auto &[k, val] : parse_variant("head:" + head_set).set) {
-        const double x = std::atof(val.c_str());
+    for (size_t at = 0; at < head_set.size();) {  // a preset's name, or field=value
+        const size_t end = std::min(head_set.find(',', at), head_set.size()), eq = head_set.find('=', at);
+        const std::string k = head_set.substr(at, std::min(eq, end) - at);
+        at = end + 1;
         Head &h = profile.head;
+        if (eq >= end) {
+            STRIX_CHECK(head_preset(k, h), "--head: unknown preset ", k, " (weak, mid, strong)");
+            continue;
+        }
         double *f = k == "right_copy" ? &h.right_copy : k == "right_new" ? &h.right_new : k == "chain_copy" ? &h.chain_copy
                   : k == "chain_new" ? &h.chain_new : k == "follow" ? &h.follow : k == "sure_right0" ? &h.sure_right0
                   : k == "sure_wrong0" ? &h.sure_wrong0 : k == "sure_right" ? &h.sure_right
                   : k == "sure_wrong" ? &h.sure_wrong : nullptr;
         STRIX_CHECK(f != nullptr, "--head: unknown key ", k);
-        *f = x;
+        *f = std::atof(head_set.substr(eq + 1, end - eq - 1).c_str());
     }
 
     set_log_level(LogLevel::Warning);  // no request blocks: thousands of them
@@ -430,7 +488,8 @@ int main(int argc, char **argv) {
             for (size_t job; (job = next.fetch_add(1)) < cases.size() * variants.size();) {
                 const size_t vi = job % variants.size(), ci = job / variants.size();
                 try {
-                    got[vi][ci] = replay(tok, cases[ci], variants[vi], profile, seed);
+                    const bool trace = !trace_id.empty() && cases[ci].id.find(trace_id) != std::string::npos;
+                    got[vi][ci] = replay(tok, cases[ci], variants[vi], profile, seed, trace);
                 } catch (const std::exception &e) {
                     errors[job] = e.what();
                 }
@@ -439,6 +498,44 @@ int main(int argc, char **argv) {
     }
     for (std::thread &t : pool) t.join();
     for (const std::string &e : errors) STRIX_CHECK(e.empty(), e);
+
+    // --trace: per forward, "+<answer position> <rows>r <drafts>d kept <rows kept>", then the forward's tokens (the
+    // first is the one sampled before it; "|" where the kept rows end).
+    for (size_t ci = 0; ci < cases.size(); ++ci) {
+        for (size_t vi = 0; vi < variants.size(); ++vi) {
+            const Outcome &o = got[vi][ci];
+            if (o.trace.empty()) continue;
+            const Case &c = cases[ci];
+            std::printf("trace %s [%s]: %lld tokens, %lld forwards, %.1f ms\n", c.id.c_str(), variants[vi].name.c_str(),
+                        (long long)o.tokens, (long long)o.forwards, o.ms);
+            for (const Forward &f : o.trace) {
+                std::string text;
+                for (int64_t r = 0; r < f.rows; ++r) {
+                    const int64_t q = f.at + r;  // the forward's row r holds answer token q (a rejected draft: not it)
+                    if (r == f.kept) text += " |";
+                    std::string b = q < (int64_t)c.answer.size() && (f.kept < 0 || r < f.kept)
+                                        ? tok.token_bytes(c.answer[(size_t)q]) : std::string("?");
+                    for (size_t i = 0; i < b.size(); ++i) {
+                        if (b[i] == '\n') b.replace(i, 1, "\\n"), ++i;
+                    }
+                    text += " [" + b + "]";
+                }
+                std::printf("  +%-5lld %2lldr %lldd kept %2lld %s\n", (long long)f.at, (long long)f.rows, (long long)f.drafts,
+                            (long long)(f.kept < 0 ? f.rows : f.kept), text.c_str());
+            }
+        }
+    }
+    if (per_case) {
+        std::printf("%-40s %-8s %6s", "turn", "kind", "tokens");
+        for (const Variant &v : variants) std::printf(" %14s", v.name.c_str());
+        std::printf("   (tok/s, forwards)\n");
+        for (size_t ci = 0; ci < cases.size(); ++ci) {
+            std::printf("%-40s %-8s %6lld", cases[ci].id.c_str(), cases[ci].kind.c_str(), (long long)got[0][ci].tokens);
+            for (size_t vi = 0; vi < variants.size(); ++vi)
+                std::printf(" %9.1f %4lld", 1000.0 * (double)got[vi][ci].tokens / got[vi][ci].ms, (long long)got[vi][ci].forwards);
+            std::printf("\n");
+        }
+    }
 
     std::vector<std::string> order;
     for (const Case &c : cases) {
