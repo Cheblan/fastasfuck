@@ -306,4 +306,28 @@ private:
     Cell entry_[kRegimes][kClasses]{}, run_[kRegimes][kClasses]{};
 };
 
+// The MTP head's rate a suffix chain's rate must beat (SuffixAcceptance::best_len): tokens per ms over the rounds
+// of one request in which a chain agreed with the head's first draft and was declined - the rounds the two compete
+// for (a head round with no chain on offer, prose, says nothing about the head where one is). Only such a round
+// measures the head, while the declined chain is scored on it as well: so the estimate starts at the most the head
+// can do, its full chain, and a request opens with head rounds that bring it down to what the head does - a low
+// start would hand the rounds to the chains and never be corrected. The start counts as one round; the mean of the
+// rounds becomes an EMA once `decay` outweighs a round's share.
+class HeadRate {
+public:
+    bool started() const { return ms_ > 0.0; }
+    void start(double tokens, double ms) { tokens_ = tokens, ms_ = ms, rounds_ = 0; }
+    // A head round's tokens and ms (ignored before start()).
+    void observe(double tokens, double ms, double decay) {
+        if (!started()) return;
+        const double a = std::max(decay, 1.0 / (double)(++rounds_ + 1));
+        tokens_ += a * (tokens - tokens_), ms_ += a * (ms - ms_);
+    }
+    double rate() const { return ms_ > 0.0 ? tokens_ / ms_ : 0.0; }
+
+private:
+    double tokens_ = 0, ms_ = 0;
+    int64_t rounds_ = 0;
+};
+
 }  // namespace strix

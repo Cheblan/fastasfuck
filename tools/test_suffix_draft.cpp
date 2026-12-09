@@ -1,16 +1,18 @@
-// Unit tests for serve/suffix_draft.hpp (SuffixIndex, SuffixAcceptance). Host-only; no GPU.
+// Unit tests for serve/suffix_draft.hpp (SuffixIndex, SuffixAcceptance, HeadRate). Host-only; no GPU.
 //
 // Usage: test_suffix_draft
 
 #include "common/check.hpp"
 #include "serve/suffix_draft.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <vector>
 
 namespace {
 
+using strix::HeadRate;
 using strix::SuffixAcceptance;
 using strix::SuffixIndex;
 using strix::strip_line_numbers;
@@ -224,6 +226,43 @@ void test_acceptance_and_length() {
     STRIX_CHECK(cont.size() == 1 && cont[0] == 5, "continuation stops at sentinel");
 }
 
+// The head's rate a suffix chain must beat: its full chain, then the mean of its rounds, then their EMA.
+void test_head_rate() {
+    HeadRate h;
+    h.observe(1.0, 20.0, 0.15);
+    STRIX_CHECK(!h.started() && h.rate() == 0.0, "HeadRate: nothing before start()");
+    h.start(8.0, 64.0);  // 7 drafts and their verify
+    STRIX_CHECK(h.started() && std::abs(h.rate() - 8.0 / 64.0) < 1e-12, "HeadRate: starts at the full chain");
+    h.observe(2.0, 24.0, 0.15);  // the start counts as one round: (8 + 2) / 2 tokens, (64 + 24) / 2 ms
+    STRIX_CHECK(std::abs(h.rate() - 5.0 / 44.0) < 1e-12, "HeadRate: one round, rate ", h.rate());
+    h.observe(2.0, 24.0, 0.15);  // (8 + 2 + 2) / 3 tokens, (64 + 24 + 24) / 3 ms
+    STRIX_CHECK(std::abs(h.rate() - 12.0 / 112.0) < 1e-12, "HeadRate: two rounds, rate ", h.rate());
+    for (int i = 0; i < 100; ++i) h.observe(2.0, 24.0, 0.15);
+    STRIX_CHECK(std::abs(h.rate() - 2.0 / 24.0) < 1e-6, "HeadRate: converges to the rounds' rate, ", h.rate());
+    h.observe(8.0, 64.0, 1.0);
+    STRIX_CHECK(std::abs(h.rate() - 8.0 / 64.0) < 1e-12, "HeadRate: decay 1 keeps the last round alone");
+    // What the start decides, on Qwen4-35B-A3B's verify curve (ms by rows, gfx1151) with 0.73 ms a draft step and
+    // mtp-draft 7: a fresh request takes a chain only where a long repeat proposes it; after two rounds of a head
+    // that keeps one draft of two, a short repeat's chain as well.
+    const double verify[] = {0, 15.26, 18.06, 21.17, 24.18, 27.30, 32.47, 35.36, 37.79, 39.20, 41.17, 43.21};
+    const double step = 0.73;
+    const auto cost = [&](int64_t rows) { return verify[rows] + step; };
+    const auto chain = [&](int64_t match_len) {
+        double p[SuffixAcceptance::kMaxLen], r = 0;
+        SuffixAcceptance().steps(0, SuffixAcceptance::match_class(match_len), 0, 10, p);
+        SuffixAcceptance::best_len(p, 10, cost, &r);
+        return r;
+    };
+    HeadRate fresh;
+    fresh.start(8.0, verify[8] + 7 * step);
+    STRIX_CHECK(chain(12) < fresh.rate() && chain(20) < fresh.rate() && fresh.rate() < chain(40),
+                "a fresh request: the head's full chain ", fresh.rate(), ", chains ", chain(12), " ", chain(20), " ",
+                chain(40));
+    fresh.observe(2.0, verify[3] + 2 * step, 0.15), fresh.observe(2.0, verify[3] + 2 * step, 0.15);
+    STRIX_CHECK(chain(12) > fresh.rate() && chain(4) < fresh.rate(), "a weak head: ", fresh.rate(), ", chains ",
+                chain(12), " ", chain(4));
+}
+
 }  // namespace
 
 int main() {
@@ -232,6 +271,7 @@ int main() {
     test_against_brute_force();
     test_sync_truncates();
     test_acceptance_and_length();
+    test_head_rate();
     std::printf("test_suffix_draft: all tests passed\n");
     return 0;
 }

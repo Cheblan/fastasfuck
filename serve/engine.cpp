@@ -1783,6 +1783,7 @@ void Engine::run(Job &job, Slot &sl) {
         int32_t carry = -1;
         float ema_T = 48.0f;
         float ema_E = 3.2f;
+        HeadRate head_rate;  // the head's rate a suffix chain must beat: its rounds a chain was declined for
         const bool is_auto_lut = (mtp_cfg.lut_mode == Options::MtpLutMode::Auto);
         const int mtp_regime = OnlineMtpLut::regime_for_temp(req.sampling.temperature);
         const float mtp_inv_T = (req.sampling.temperature > 1e-6) ? static_cast<float>(1.0 / req.sampling.temperature) : 1.0f;
@@ -2009,6 +2010,7 @@ void Engine::run(Job &job, Slot &sl) {
                 generated_counted = res.completion_tokens;
             }
             bool ple_prefetched = false;
+            bool sfx_declined = false;  // a suffix chain agreed with the head's first draft and was not taken
             if (sl.be->has_mtp() && !stop_due() && (tool_prefix_fed || parser.in_reasoning())) {
                 const int64_t room = req.max_tokens - res.completion_tokens;  // >= 1 here
                 // Several slots decoding: at most as many drafts as let every slot's verify run fit one batched
@@ -2042,8 +2044,12 @@ void Engine::run(Job &job, Slot &sl) {
                 // Suffix draft (SuffixDecoding's hybrid, arXiv 2411.04975): the continuation of the context's longest
                 // earlier repeat. Verified instead of the head's chain when the head's first draft agrees with its first
                 // token and its best length's expected tokens per ms (the verify cost curve, SuffixAcceptance) beat the
-                // head's running rate ema_E / ema_T. The head's step-0 draft is the agreement check, so a suffix round
-                // costs one draft step and one verify.
+                // head's rate in this request (HeadRate: its full chain, then what its rounds against a chain give).
+                // The head's step-0 draft is the agreement check, so a suffix round costs one draft step and one verify.
+                if (suffix_on && !head_rate.started())
+                    head_rate.start((double)(draft_max + 1),
+                                    (double)get_verify_cost(draft_max + 1, &mtp_cfg.hw_profile, true) +
+                                        (double)draft_max * (double)draft_step_ms);
                 int64_t sfx_k = 0;  // suffix tokens to verify on agreement (0: no suffix draft this step)
                 int sfx_cls = 0;        // what proposed the chain (SuffixAcceptance's classes)
                 uint32_t sfx_lines = 0;  // bit i: chain position i starts a line
@@ -2080,7 +2086,7 @@ void Engine::run(Job &job, Slot &sl) {
                             return get_verify_cost(rows, &mtp_cfg.hw_profile, true) + draft_step_ms;
                         },
                         &r_sfx);
-                    sfx_worth = r_sfx > (double)ema_E / (double)std::max(ema_T, 1e-3f);
+                    sfx_worth = r_sfx > head_rate.rate();
                 };
                 if (suffix_on) {
                     sl.suffix.append(sl.seq);
@@ -2284,6 +2290,7 @@ void Engine::run(Job &job, Slot &sl) {
                         // Agreed but not taken: greedy scores it against the verified tokens anyway (full-information
                         // drafter selection, HedgeSpec arXiv 2510.20064), so a bucket whose estimate is low still learns.
                         sfx_cf = !leviathan;
+                        sfx_declined = true;
                     }
                     if (d == im_end_ || d == eot_) break;
                     // A <tool_call> drafted inside the think block might need the think close fed ahead of it: no draft.
@@ -2398,7 +2405,7 @@ void Engine::run(Job &job, Slot &sl) {
                     if (is_auto_lut && lut_obs_n > 0) {
                         active_lut.update(mtp_regime, lut_obs, lut_obs_n, static_cast<int>(acc), ended || cut);
                     }
-                    if (suffix_round) {  // the head's EMA stays the head's: it is what a suffix draft must beat
+                    if (suffix_round) {  // the head's rate stays the head's: it is what a suffix draft must beat
                         sl.suffix_acc.observe(suffix_regime, sfx_cls, sfx_lines, k, acc, ended || cut);
                         ++res.suffix_rounds, res.suffix_drafted_tokens += k, res.suffix_accepted_tokens += acc;
                         if (sfx_cls == SuffixAcceptance::kPrefix) ++res.suffix_line_rounds;
@@ -2428,6 +2435,7 @@ void Engine::run(Job &job, Slot &sl) {
                         const float round_E = 1.0f + (float)acc;
                         ema_T = (1.0f - decay) * ema_T + decay * round_T;
                         ema_E = (1.0f - decay) * ema_E + decay * round_E;
+                        if (sfx_declined) head_rate.observe((double)round_E, (double)round_T, (double)decay);
                     }
                     if (arbiter_) {
                         arbiter_->report_slot_acceptance(sl.index, 1 + (int)acc);
@@ -2513,6 +2521,7 @@ void Engine::run(Job &job, Slot &sl) {
             const float decay = mtp_cfg.ema_decay;
             ema_T = (1.0f - decay) * ema_T + decay * get_verify_cost(1, &mtp_cfg.hw_profile, true);
             ema_E = (1.0f - decay) * ema_E + decay * 1.0f;
+            if (sfx_declined) head_rate.observe(1.0, (double)get_verify_cost(1, &mtp_cfg.hw_profile, true), (double)decay);
             if (arbiter_) {
                 arbiter_->report_slot_acceptance(sl.index, 1);
             }
