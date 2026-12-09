@@ -200,14 +200,14 @@ void OutputParser::add(Channel &c, const std::string &bytes, std::vector<OutputE
     while (cut > 0 && cut < c.pending.size() && ((unsigned char)c.pending[cut] & 0xC0) == 0x80) --cut;
     const size_t keep = cfg_.trim_ws ? trailing_ws_start(c.pending.substr(0, cut)) : cut;
     if (keep == 0) return;
-    out.push_back({c.kind, c.pending.substr(0, keep), {}});
+    out.push_back({c.kind, c.pending.substr(0, keep), {}, {}});
     c.pending.erase(0, keep);
 }
 
 void OutputParser::release(Channel &c, std::vector<OutputEvent> &out, bool drop_trailing_ws) {
     c.bytes.clear();  // an incomplete character at the end can't be shown
     if (drop_trailing_ws && cfg_.trim_ws) c.pending.erase(trailing_ws_start(c.pending));
-    if (!c.pending.empty()) out.push_back({c.kind, c.pending, {}});
+    if (!c.pending.empty()) out.push_back({c.kind, c.pending, {}, {}});
     c.pending.clear();
 }
 
@@ -264,12 +264,12 @@ bool OutputParser::feed(int32_t id, std::vector<OutputEvent> &out) {
                     tail.clear();
                 if (!tail.empty() && !shadow.empty()) {
                     streamed_args_ += shadow;
-                    out.push_back({OutputEvent::Kind::ToolCallArgs, std::move(shadow), {}});
+                    out.push_back({OutputEvent::Kind::ToolCallArgs, std::move(shadow), {}, {}});
                 }
             }
             if (!tail.empty()) {
                 streamed_args_ += tail;
-                out.push_back({OutputEvent::Kind::ToolCallArgs, std::move(tail), {}});
+                out.push_back({OutputEvent::Kind::ToolCallArgs, std::move(tail), {}, {}});
                 ++tool_calls_;
             } else {
                 ++malformed_calls_;
@@ -279,7 +279,7 @@ bool OutputParser::feed(int32_t id, std::vector<OutputEvent> &out) {
         if (ToolCallOut call; json::valid_utf8(call_body_) && parse_tool_call(call_body_, cfg_.tools, call)) {
             call.id = new_call_id();
             release(content_, out, true);
-            out.push_back({OutputEvent::Kind::ToolCall, {}, std::move(call)});
+            out.push_back({OutputEvent::Kind::ToolCall, {}, std::move(call), {}});
             ++tool_calls_;
         } else {  // not a call the model formed correctly: show it as the text it is
             add(content_, "<tool_call>" + call_body_ + "</tool_call>", out, &stopped_);
@@ -335,7 +335,7 @@ void OutputParser::advance_call(std::vector<OutputEvent> &out) {
                 name_scan_, " value_sent_", value_sent_, " past the call body's ", b.size(), " bytes");
     const auto args = [&](std::string piece) {
         streamed_args_ += piece;
-        out.push_back({OutputEvent::Kind::ToolCallArgs, std::move(piece), {}});
+        out.push_back({OutputEvent::Kind::ToolCallArgs, std::move(piece), {}, {}});
     };
     // A name between call_at_ and the next '>': its end, npos to wait, or 0 when it can't be one (empty, or a newline
     // before the '>'). name_scan_: where the last look stopped (no '>' or newline before it).
@@ -394,7 +394,7 @@ void OutputParser::advance_call(std::vector<OutputEvent> &out) {
             release(content_, out, true);
             ToolCallOut start;
             start.id = new_call_id(), start.name = call_name_ = name;
-            out.push_back({OutputEvent::Kind::ToolCallStart, {}, std::move(start)});
+            out.push_back({OutputEvent::Kind::ToolCallStart, {}, std::move(start), {}});
             args("{");
             first_param_ = true, params_seen_.clear();
             call_at_ = end + 1, call_state_ = CallState::Next;

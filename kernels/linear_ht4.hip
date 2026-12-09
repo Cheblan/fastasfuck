@@ -813,13 +813,13 @@ void Ht4Scratch::ensure_x(int64_t n) {
 }
 void Ht4Scratch::ensure_y(int64_t n) {
     if (n <= y_cap && y_f32) return;
-    if (y_f32) { hipFree(y_f32); y_f32 = nullptr; y_cap = 0; }
+    if (y_f32) { (void)hipFree(y_f32); y_f32 = nullptr; y_cap = 0; }
     STRIX_HIP_CHECK(hipMalloc(&y_f32, (size_t)n * 4), "Ht4Scratch: hipMalloc ", n, " float");
     y_cap = n;
 }
 void Ht4Scratch::free_all() {
-    if (x_f16) hipFree(x_f16);
-    if (y_f32) hipFree(y_f32);
+    if (x_f16) (void)hipFree(x_f16);
+    if (y_f32) (void)hipFree(y_f32);
     x_f16 = nullptr, y_f32 = nullptr, x_cap = 0, y_cap = 0;
 }
 
