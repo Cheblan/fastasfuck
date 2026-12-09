@@ -281,7 +281,10 @@ __global__ void __launch_bounds__(kD) attention_combine_kernel(const float *ws, 
     const float L = red[0];
     float a = 0.f;
 #pragma unroll 8
-    for (int64_t i = 0; i < splits; ++i) a = fmaf(p[i * (kD + 2) + 2 + d], wgt[i], a);
+    for (int64_t i = 0; i < splits; ++i) {
+        const float wi = wgt[i];
+        if (wi != 0.f) a = fmaf(p[i * (kD + 2) + 2 + d], wi, a);
+    }
     const float g = load(gate, t * q_ts + h * q_hs + d);
     store(out, t * Hq * kD + h * kD + d, (a / L) * (1.0f / (1.0f + expf(-g))));
 }
@@ -652,6 +655,12 @@ int device_units() {
 
 // n: the most keys any query of the call attends to.
 int64_t keys_per_split(const AttentionShape &s, int64_t n) {
+    if (s.T <= 8) {
+        int64_t kps = 8 * kTile;  // 128 keys (8 tiles): constant across all dense (< 2048) and QSA (<= 2051) depths
+        while (n > kps * 32 && (n + kps * 2 - 1) / (kps * 2) <= kMaxSplits) kps *= 2;
+        if ((n + kps - 1) / kps > kMaxSplits) kps = ((n + kMaxSplits - 1) / kMaxSplits + kTile - 1) / kTile * kTile;
+        return kps;
+    }
     const int64_t want_blocks = 4 * (int64_t)device_units();
     int64_t splits = want_blocks / (s.Hk * s.T);
     if (splits < 1) splits = 1;

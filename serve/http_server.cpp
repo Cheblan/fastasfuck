@@ -2175,6 +2175,10 @@ void HttpServer::routes() {
         metric("strix_agg_mtp_verify_steps_total", "counter",
                "MTP verify forwards (decode_tokens / verify_steps = the real commit per round).",
                (double)s.mtp_verify_steps);
+        metric("strix_arbiter_verify_batches_total", "counter", "Batched verify forwards dispatched by GpuArbiter.",
+               (double)s.arbiter_verify_batches);
+        metric("strix_arbiter_verify_runs_total", "counter", "Total slot verify runs carried across verify batches.",
+               (double)s.arbiter_verify_runs);
         metric("strix_agg_ple_rows_unique_total", "counter", "Distinct PLE n-gram rows per gather, summed.",
                (double)bs.ngram_rows_unique);
         metric("strix_agg_ple_rows_cached_total", "counter", "Distinct rows served from the row cache.",

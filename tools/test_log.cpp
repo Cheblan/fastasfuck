@@ -503,6 +503,7 @@ public:
     }
     std::vector<LogitRows> verify_batch(const std::vector<VerifyRun> &runs, bool, int64_t) override {
         std::lock_guard<std::mutex> lk(mu_);
+        max_verify_batch_runs = std::max(max_verify_batch_runs, runs.size());
         std::vector<LogitRows> out;
         for (const VerifyRun &run : runs) {
             check_seq(run.seq, "verify_batch");
@@ -563,6 +564,11 @@ public:
     void reset_counters() {
         std::lock_guard<std::mutex> lk(mu_);
         b_prefill_calls = 0;
+        max_verify_batch_runs = 0;
+    }
+    size_t max_verify_batch() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return max_verify_batch_runs;
     }
 
 private:
@@ -572,6 +578,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable b_prefill_cv;
     int b_prefill_calls = 0;
+    size_t max_verify_batch_runs = 0;
     std::vector<int32_t> ctx_[2];
     int64_t pending_prev_pos_[2] = {};
     std::map<int, std::vector<int32_t>> snaps_[2];
@@ -757,6 +764,60 @@ void test_engine_concurrent_peers_and_shared_chunks() {
     std::printf("  [PASS] test_engine_concurrent_peers_and_shared_chunks\n");
 }
 
+void test_ar_multislot_batching_and_drr() {
+    TempTokenizerFile tok_file;
+    const Tokenizer tok(tok_file.path);
+    const int32_t tok_a = tok.encode("a").at(0);
+    const int32_t tok_b = tok.encode("b").at(0);
+
+    FakeMultiSlotBackend be(tok.size(), tok_a, tok_b);
+    STRIX_CHECK(!be.has_mtp(), "FakeMultiSlotBackend must have has_mtp() == false for AR test");
+    Engine::Options opts;
+    opts.shared_chunk = 256;  // > 128 so prefill chunks run as GpuArbiter::Kind::Prefill and exercise DRR yield
+    opts.think_nudge = false;
+
+    Engine engine(be, tok, opts);
+
+    be.reset_counters();
+    std::promise<void> a_decoding;
+    auto a_decoding_fut = a_decoding.get_future();
+    auto sink_a = std::make_shared<TestSink>();
+    sink_a->on_first_token = [&] {
+        a_decoding.set_value();
+        be.wait_b_prefill(2);
+    };
+    auto fut_a = sink_a->done.get_future();
+
+    GenerationRequest req_a;
+    req_a.id = 301;
+    req_a.stream = true;
+    req_a.prompt.assign(16, tok_a);
+    req_a.max_tokens = 24;
+    req_a.sampling.temperature = 0.0, req_a.sampling.top_k = 1, req_a.sampling.top_p = 1.0;
+    engine.submit(req_a, sink_a);
+
+    a_decoding_fut.get();
+
+    auto sink_b = std::make_shared<TestSink>();
+    auto fut_b = sink_b->done.get_future();
+    GenerationRequest req_b;
+    req_b.id = 302;
+    req_b.stream = true;
+    req_b.prompt.assign(600, tok_b);
+    req_b.max_tokens = 24;
+    req_b.sampling.temperature = 0.0, req_b.sampling.top_k = 1, req_b.sampling.top_p = 1.0;
+    engine.submit(req_b, sink_b);
+
+    const GenerationResult res_a = fut_a.get();
+    const GenerationResult res_b = fut_b.get();
+    STRIX_CHECK(res_a.error.empty() && res_b.error.empty(), "AR multislot errors: ", res_a.error, " / ", res_b.error);
+    STRIX_CHECK(res_b.shared_prefill_chunks >= 2, "expected shared_prefill_chunks >= 2, got ",
+                res_b.shared_prefill_chunks);
+    STRIX_CHECK(be.max_verify_batch() == 2, "expected batched 2-slot AR verify (overlap=2), got ",
+                be.max_verify_batch());
+    std::printf("  [PASS] test_ar_multislot_batching_and_drr\n");
+}
+
 }  // namespace
 
 int main() {
@@ -773,6 +834,7 @@ int main() {
     test_concurrent_lines();
     test_peer_overlap_formatting();
     test_engine_concurrent_peers_and_shared_chunks();
+    test_ar_multislot_batching_and_drr();
     std::printf("All log tests passed!\n");
     return 0;
 }
