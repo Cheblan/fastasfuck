@@ -96,11 +96,17 @@ def run_solo_sterile(base_url: str, n_trials: int = 5, output_json: str = None) 
         })
         print()
 
-    # Grand Mean
+    # Grand Mean (EN: P1-P3, P5-P6; excl. P4 under default mtp-vocab-filter=en)
+    en_rows = [r for r in table_rows if r["pid"] != "P4"]
+    en_mean_tps = [r["tps_mean"] for r in en_rows]
+    en_mean_ttft = [r["ttft_mean"] for r in en_rows]
+    grand_tps = sum(en_mean_tps) / len(en_mean_tps)
+    grand_ttft = sum(en_mean_ttft) / len(en_mean_ttft)
+
     all_mean_tps = [r["tps_mean"] for r in table_rows]
     all_mean_ttft = [r["ttft_mean"] for r in table_rows]
-    grand_tps = sum(all_mean_tps) / len(all_mean_tps)
-    grand_ttft = sum(all_mean_ttft) / len(all_mean_ttft)
+    grand_all6_tps = sum(all_mean_tps) / len(all_mean_tps)
+    grand_all6_ttft = sum(all_mean_ttft) / len(all_mean_ttft)
 
     print("\n" + "=" * 90)
     print("FINAL RESULTS: SOLO STERILE BENCHMARK (1 Slot, T=0.0)")
@@ -112,14 +118,17 @@ def run_solo_sterile(base_url: str, n_trials: int = 5, output_json: str = None) 
         tps_str = f"{r['tps_mean']:.2f} ± {r['tps_std']:.2f}"
         print(f"{r['pid']:<6} | {r['name']:<38} | {r['tokens']:<6} | {ttft_str:<14} | {tps_str:<16} | {r['deterministic']}")
     print("-" * 90)
-    print(f"{'MEAN':<6} | {'Grand Mean (All Prompts)':<38} | {'—':<6} | {grand_ttft:6.1f} ms     | {grand_tps:6.2f} tok/s     | 100.000% VERIFIED")
+    print(f"{'MEAN':<6} | {'Grand Mean (EN: P1-P3, P5-P6; excl. P4)':<38} | {'—':<6} | {grand_ttft:6.1f} ms     | {grand_tps:6.2f} tok/s     | 100.000% VERIFIED")
     print("=" * 90)
 
     report = {
         "benchmark": "Solo Sterile T=0.0",
         "n_trials": n_trials,
+        "grand_mean_scope": "EN (P1-P3, P5-P6; excl. P4)",
         "grand_mean_decode_tps": grand_tps,
         "grand_mean_ttft_ms": grand_ttft,
+        "grand_mean_all6_decode_tps": grand_all6_tps,
+        "grand_mean_all6_ttft_ms": grand_all6_ttft,
         "tasks": results
     }
 

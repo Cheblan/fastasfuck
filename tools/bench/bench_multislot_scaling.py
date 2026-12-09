@@ -16,9 +16,9 @@ from typing import Dict, List, Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import STANDARD_PROMPTS, warmup_server, query_chat_stream, summarize_series
 
-def run_concurrent_pass(base_url: str, n_slots: int, prompt_indices: List[int], max_tokens: int = 256) -> Dict[str, Any]:
+def run_concurrent_pass(base_url: str, n_slots: int, prompt_indices: List[int], prompt_pool: List[Any], max_tokens: int = 256) -> Dict[str, Any]:
     """Execute one parallel pass across n_slots concurrently."""
-    prompts_to_run = [STANDARD_PROMPTS[idx % len(STANDARD_PROMPTS)] for idx in prompt_indices[:n_slots]]
+    prompts_to_run = [prompt_pool[idx % len(prompt_pool)] for idx in prompt_indices[:n_slots]]
 
     t0 = time.time()
     slot_results: List[Dict[str, Any]] = []
@@ -56,10 +56,13 @@ def run_concurrent_pass(base_url: str, n_slots: int, prompt_indices: List[int], 
         "itl_stats": summarize_series(all_itls)
     }
 
-def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str = None) -> Dict[str, Any]:
+def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str = None, include_p4: bool = False) -> Dict[str, Any]:
+    prompt_pool = STANDARD_PROMPTS if include_p4 else [p for p in STANDARD_PROMPTS if p[0] != "P4"]
+    pool_label = "ALL (P1-P6)" if include_p4 else "EN (P1-P3, P5-P6; excl. P4)"
     print("=" * 80)
     print("FASTASFUCK MULTI-SLOT CONCURRENCY BENCHMARK (1, 2, 4 Slots, T=0.6)")
     print(f"Target Server : {base_url}")
+    print(f"Prompt Pool   : {pool_label}")
     print(f"Trials        : n={n_trials} measurement trials per configuration (+ warmup)")
     print("=" * 80)
 
@@ -78,7 +81,7 @@ def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str =
 
         # Warmup iteration
         print(f"  Warmup iteration (discarded)...", end="", flush=True)
-        _ = run_concurrent_pass(base_url, n_slots, list(range(n_slots)))
+        _ = run_concurrent_pass(base_url, n_slots, list(range(n_slots)), prompt_pool)
         print(" Done.")
 
         agg_tpss: List[float] = []
@@ -88,8 +91,8 @@ def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str =
         itl_p99s: List[float] = []
 
         for trial in range(1, n_trials + 1):
-            prompt_indices = [(trial - 1 + s) % len(STANDARD_PROMPTS) for s in range(n_slots)]
-            pass_res = run_concurrent_pass(base_url, n_slots, prompt_indices)
+            prompt_indices = [(trial - 1 + s) % len(prompt_pool) for s in range(n_slots)]
+            pass_res = run_concurrent_pass(base_url, n_slots, prompt_indices, prompt_pool)
 
             agg_tps = pass_res["agg_tps"]
             slot_tps = pass_res["slot_tps_mean"]
@@ -145,6 +148,7 @@ def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str =
 
     report = {
         "benchmark": "Multi-Slot Concurrency Scaling T=0.6",
+        "prompt_pool": pool_label,
         "results": results
     }
 
@@ -160,6 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://127.0.0.1:5300", help="Base URL of fastasfuck_server")
     parser.add_argument("--trials", type=int, default=3, help="Number of measurement trials (default: 3)")
     parser.add_argument("--output", default="benchmark_multislot_scaling.json", help="Path to save JSON report")
+    parser.add_argument("--include-p4", action="store_true", help="Include Russian P4 prompt (for en+ru/all draft filter)")
     args = parser.parse_args()
 
-    run_multislot_benchmark(base_url=args.url, n_trials=args.trials, output_json=args.output)
+    run_multislot_benchmark(base_url=args.url, n_trials=args.trials, output_json=args.output, include_p4=args.include_p4)
