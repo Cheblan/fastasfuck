@@ -477,6 +477,7 @@ def main() -> None:
                 m1 = get_metrics(args.url)
                 r["mtp_drafted_delta"] = m1.get("strix_agg_mtp_drafted_tokens_total", 0) - m0.get("strix_agg_mtp_drafted_tokens_total", 0)
                 r["mtp_accepted_delta"] = m1.get("strix_agg_mtp_accepted_tokens_total", 0) - m0.get("strix_agg_mtp_accepted_tokens_total", 0)
+                r["forwards_delta"] = m1.get("strix_agg_mtp_verify_steps_total", 0) - m0.get("strix_agg_mtp_verify_steps_total", 0)
                 runs.append(r)
             toks = [r["tok_s"] for r in runs]
             srv_toks = [r["srv_tok_s"] for r in runs]
@@ -496,13 +497,14 @@ def main() -> None:
                 "deterministic": len(set(shas)) == 1,
                 "mtp_drafted": statistics.mean(r["mtp_drafted_delta"] for r in runs),
                 "mtp_accepted": statistics.mean(r["mtp_accepted_delta"] for r in runs),
+                "decode_forwards": statistics.mean(r["forwards_delta"] for r in runs),
                 "suffix_rounds": runs[0]["suffix_rounds"],
                 "suffix_accepted": runs[0]["suffix_accepted"],
             }
             print(
                 f"[Suite B] {name:3s}: {suite_b[name]['mean_tok_s']:6.2f} +- {suite_b[name]['std_tok_s']:4.2f} tok/s | "
                 f"server {suite_b[name]['mean_srv_tok_s']:6.2f} +- {suite_b[name]['std_srv_tok_s']:4.2f} "
-                f"({suite_b[name]['mean_srv_decode_ms']:.0f} ms) | "
+                f"({suite_b[name]['mean_srv_decode_ms']:.0f} ms, {suite_b[name]['decode_forwards']:.0f} forwards) | "
                 f"tool={suite_b[name]['mean_tool_chunks_s']:5.1f} | tok={suite_b[name]['completion_tokens']:4d} | "
                 f"suffix={suite_b[name]['suffix_accepted']} in {suite_b[name]['suffix_rounds']} | "
                 f"tools={suite_b[name]['tool_names']} | det={suite_b[name]['deterministic']}"
