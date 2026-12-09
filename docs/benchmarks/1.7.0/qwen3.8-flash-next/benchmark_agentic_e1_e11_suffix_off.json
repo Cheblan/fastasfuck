@@ -1,0 +1,169 @@
+{
+  "url": "http://127.0.0.1:5300",
+  "model": "qwen3.8-flash-next",
+  "suite_b": {
+    "E1": {
+      "mean_tok_s": 93.34909430516808,
+      "std_tok_s": 0.031844979909750964,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 75.91424400692658,
+      "completion_tokens": 257,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "edit"
+      ],
+      "sha": "b0ffb64c8b655a40",
+      "deterministic": true,
+      "mtp_drafted": 209.0,
+      "mtp_accepted": 193.0
+    },
+    "E2": {
+      "mean_tok_s": 126.67921577626655,
+      "std_tok_s": 0.057659154818001795,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 72.93651817421407,
+      "completion_tokens": 99,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "edit"
+      ],
+      "sha": "5fb326853e9a4025",
+      "deterministic": true,
+      "mtp_drafted": 86.0,
+      "mtp_accepted": 85.0
+    },
+    "E3": {
+      "mean_tok_s": 135.16434600287928,
+      "std_tok_s": 0.24656740480050973,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 39.61713589739565,
+      "completion_tokens": 58,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "read_file"
+      ],
+      "sha": "3c9924641387a6dc",
+      "deterministic": true,
+      "mtp_drafted": 51.0,
+      "mtp_accepted": 47.0
+    },
+    "E4": {
+      "mean_tok_s": 180.96025934725463,
+      "std_tok_s": 0.2543172153492812,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 54.288077804176396,
+      "completion_tokens": 30,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "read_file"
+      ],
+      "sha": "8d400f92d04fd6ab",
+      "deterministic": true,
+      "mtp_drafted": 28.0,
+      "mtp_accepted": 24.0
+    },
+    "E5": {
+      "mean_tok_s": 112.86777621234609,
+      "std_tok_s": 0.037914364035234044,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 0.0,
+      "completion_tokens": 1024,
+      "tool_calls_count": 0,
+      "tool_names": [],
+      "sha": "6b64883efba4a204",
+      "deterministic": true,
+      "mtp_drafted": 906.0,
+      "mtp_accepted": 884.0
+    },
+    "E6": {
+      "mean_tok_s": 119.47790776072733,
+      "std_tok_s": 0.12048501880863002,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 7.069698684066706,
+      "completion_tokens": 169,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "edit_batch"
+      ],
+      "sha": "25106623f7c6a0b4",
+      "deterministic": true,
+      "mtp_drafted": 148.0,
+      "mtp_accepted": 144.0
+    },
+    "E7": {
+      "mean_tok_s": 142.49304776426095,
+      "std_tok_s": 0.12825645169960623,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 34.303881869173935,
+      "completion_tokens": 54,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "read_file"
+      ],
+      "sha": "f998795fda1e2ff4",
+      "deterministic": true,
+      "mtp_drafted": 48.0,
+      "mtp_accepted": 44.0
+    },
+    "E8": {
+      "mean_tok_s": 129.23367750901045,
+      "std_tok_s": 0.07739613563223187,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 39.76420846431091,
+      "completion_tokens": 104,
+      "tool_calls_count": 3,
+      "tool_names": [
+        "grep_search",
+        "read_file",
+        "bash"
+      ],
+      "sha": "8a0f6e3c0d92a864",
+      "deterministic": true,
+      "mtp_drafted": 91.0,
+      "mtp_accepted": 89.0
+    },
+    "E9": {
+      "mean_tok_s": 137.09561921179593,
+      "std_tok_s": 0.07681856839208746,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 83.78065618498641,
+      "completion_tokens": 54,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "bash"
+      ],
+      "sha": "255113b198b35536",
+      "deterministic": true,
+      "mtp_drafted": 44.0,
+      "mtp_accepted": 44.0
+    },
+    "E10": {
+      "mean_tok_s": 123.88337231941507,
+      "std_tok_s": 0.1314514687255441,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 94.09462248688396,
+      "completion_tokens": 262,
+      "tool_calls_count": 1,
+      "tool_names": [
+        "edit"
+      ],
+      "sha": "a52af0311293ef54",
+      "deterministic": true,
+      "mtp_drafted": 228.0,
+      "mtp_accepted": 227.0
+    },
+    "E11": {
+      "mean_tok_s": 71.46214286588098,
+      "std_tok_s": 0.09256051953162939,
+      "mean_think_chunks_s": 0.0,
+      "mean_tool_chunks_s": 0.0,
+      "completion_tokens": 381,
+      "tool_calls_count": 0,
+      "tool_names": [],
+      "sha": "331f0db120924cc1",
+      "deterministic": true,
+      "mtp_drafted": 341.0,
+      "mtp_accepted": 248.0
+    }
+  }
+}

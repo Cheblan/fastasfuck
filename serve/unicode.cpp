@@ -3,6 +3,7 @@
 #include "common/check.hpp"
 
 #include <algorithm>
+#include <array>
 
 namespace strix::unicode {
 
@@ -136,7 +137,18 @@ std::string encode_utf8(const std::vector<uint32_t> &cps, size_t begin, size_t e
     return out;
 }
 
-uint8_t char_class(uint32_t cp) { return range_lookup(kCatRanges, cp); }
+uint8_t char_class(uint32_t cp) {
+    static constexpr auto low = [] {
+        std::array<uint8_t, 2048> classes{};
+        for (const auto &range : kCatRanges) {
+            if (range.first >= classes.size()) break;
+            for (uint32_t i = range.first; i <= range.last && i < classes.size(); ++i)
+                classes[i] = range.value;
+        }
+        return classes;
+    }();
+    return cp < low.size() ? low[cp] : range_lookup(kCatRanges, cp);
+}
 uint8_t combining_class(uint32_t cp) { return range_lookup(kCccRanges, cp); }
 
 bool is_white_space(uint32_t cp) {

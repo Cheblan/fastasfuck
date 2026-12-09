@@ -300,10 +300,24 @@ add_executable(test_lm_head_lora tools/test_lm_head_lora.cpp)
 target_link_libraries(test_lm_head_lora PRIVATE strix_serve)
 add_executable(test_prompt_cache tools/test_prompt_cache.cpp)
 target_link_libraries(test_prompt_cache PRIVATE strix_serve)
+# The resume points a history edit finds, on synthetic agent traces: bench_resume_points [--seeds N] [--threads N].
+add_executable(bench_resume_points tools/bench_resume_points.cpp)
+target_link_libraries(bench_resume_points PRIVATE strix_serve)
 add_executable(test_slot_lru tools/test_slot_lru.cpp)
 target_link_libraries(test_slot_lru PRIVATE strix_serve)
+# GpuArbiter's ordering of waiting prefills, host only (no model, no GPU), and its bench on a sleeping fake backend:
+# bench_arbiter_prefill [--scale F] [--trials N] [--gap-us N] [--only <letters>] [--continue-decoding].
+add_executable(test_arbiter_prefill tools/test_arbiter_prefill.cpp)
+target_link_libraries(test_arbiter_prefill PRIVATE strix_serve)
+add_executable(bench_arbiter_prefill tools/bench_arbiter_prefill.cpp)
+target_link_libraries(bench_arbiter_prefill PRIVATE strix_serve)
 add_executable(test_server_config tools/test_server_config.cpp)
 target_link_libraries(test_server_config PRIVATE strix_serve)
+# common/log.hpp, host only: level filter, text / journal / colour prefixes, req / slot context, json escaping.
+add_executable(test_log tools/test_log.cpp)
+target_link_libraries(test_log PRIVATE strix_serve)
+add_executable(test_think_nudge tools/test_think_nudge.cpp)
+target_link_libraries(test_think_nudge PRIVATE strix_serve)
 add_executable(test_suffix_draft tools/test_suffix_draft.cpp)
 target_link_libraries(test_suffix_draft PRIVATE strix_serve)
 # Suffix drafting through Engine's decode loop on a fake copying model, host only: test_suffix_engine <tokenizer.json>.
@@ -313,6 +327,10 @@ target_link_libraries(test_suffix_engine PRIVATE strix_serve)
 # bench_suffix_replay <tokenizer.json> <corpus.jsonl>.
 add_executable(bench_suffix_replay tools/bench_suffix_replay.cpp)
 target_link_libraries(bench_suffix_replay PRIVATE strix_serve)
+
+add_executable(test_responses_api tools/test_responses_api.cpp)
+target_link_libraries(test_responses_api PRIVATE strix_serve)
+target_include_directories(test_responses_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
 
 add_executable(fastasfuck_server tools/fastasfuck_server.cpp)
 target_link_libraries(fastasfuck_server PRIVATE strix_serve_model)
@@ -376,7 +394,10 @@ add_custom_target(tests DEPENDS
     test_vocab_filter
     test_prompt_cache
     test_slot_lru
+    test_arbiter_prefill
     test_server_config
+    test_think_nudge
+    test_responses_api
     test_split_invariance
     test_vision_batchable_edge_cases
     test_linear_q6

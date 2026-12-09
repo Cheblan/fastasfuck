@@ -8,6 +8,7 @@
 #include "serve/vision_request.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +43,7 @@ struct ResponsesRequest {
     std::string tool_choice_name;
     bool parallel_tool_calls = true;
     bool stream = false;
+    bool generate = true;
     bool store = true;
     std::optional<int64_t> max_output_tokens;
     SamplingParams sampling;
@@ -106,10 +108,65 @@ std::string response_completed_event(
     bool incomplete = false
 );
 
+std::string response_failed_event(
+    int64_t seq, const std::string &resp_id, const std::string &model, int64_t created_at,
+    const json::Value &output_items, const GenerationResult &res,
+    const std::string &err_type, const std::string &err_code = ""
+);
+
+std::string response_ws_error_event(
+    int status, const std::string &msg, const std::string &type,
+    const std::string &code = "", const std::string &param = ""
+);
+
 std::string response_non_stream_body(
     const std::string &resp_id, const std::string &model, int64_t created_at,
     const json::Value &output_items, const GenerationResult &res,
     bool incomplete = false
 );
+
+// Shared Responses API streaming event state machine used by both POST /v1/responses (SSE)
+// and WS /v1/responses. Handles Reasoning, Content, ToolCallStart/ToolCallArgs, and ToolCall,
+// ensuring active items are closed in order before switching item types or finishing.
+class ResponsesStreamEmitter {
+public:
+    using SendFn = std::function<bool(const std::string &event_name, const std::string &json_data)>;
+
+    ResponsesStreamEmitter(std::string resp_id, std::string model, int64_t created_at, SendFn send);
+
+    bool start();
+    bool emit_events(const std::vector<OutputEvent> &events);
+    bool close_active();
+    bool finish(const GenerationResult &res, const std::string &err_type = "server_error",
+                const std::string &err_code = "");
+
+    const json::Value &completed_output_items() const { return completed_output_items_; }
+
+private:
+    enum class ActiveItem { None, Reasoning, Message, FunctionCall };
+
+    bool send_ev(const std::string &ev_name, const std::string &json_data);
+
+    std::string resp_id_;
+    std::string model_;
+    int64_t created_at_;
+    SendFn send_;
+
+    int64_t seq_ = 0;
+    int output_index_ = 0;
+    ActiveItem active_ = ActiveItem::None;
+
+    std::string rs_id_;
+    std::string msg_id_;
+    std::string fc_id_;
+    std::string fc_call_id_;
+    std::string fc_name_;
+
+    std::string acc_reasoning_;
+    std::string acc_content_;
+    std::string acc_args_;
+
+    json::Value completed_output_items_ = json::Value::array();
+};
 
 }  // namespace strix

@@ -13,7 +13,9 @@
 // (16.4k / 16.4k / 4.1k thinking tokens with ~1-5% self-copy) were ignored twice and once made the model end its turn
 // inside the think block - an empty reply. Long thinking that isn't circling is not this mechanism's job.
 // at most max_nudges. A due nudge waits for a paragraph break ("\n\n" in the text so far) up to boundary_wait tokens,
-// so it never lands mid-sentence. self-copy: the n-gram ending at a token occurred earlier in this turn's thinking.
+// so it never lands mid-sentence; when boundary_wait expires off a newline, the caller prefixes "\n\n" (needs_newline()),
+// and due() defers briefly past trailing non-\n whitespace or an incomplete UTF-8 sequence so BPE never merges across
+// the boundary. self-copy: the n-gram ending at a token occurred earlier in this turn's thinking.
 
 #include <cstdint>
 #include <string>
@@ -55,6 +57,8 @@ public:
     void observe(int32_t id, const std::string &text);
     // 0: nothing to feed now; 1 / 2: feed nudge 1 / 2 now.
     int due() const;
+    // True when the text so far does not end on a newline (and is non-empty), so the engine must prefix "\n\n".
+    bool needs_newline() const { return tail_ != 0 && tail_ != '\n'; }
     void fired();  // the engine fed the nudge due() named
     int64_t thinking_tokens() const { return n_; }
     double window_rate() const { return (double)window_hits_ / (double)p_.window; }
@@ -73,7 +77,9 @@ private:
     int64_t armed_at_ = -1;               // thinking tokens when the pending nudge became due (-1: none due)
     bool para_ = false;                   // the text so far ends a paragraph ("\n\n")
     char tail_ = 0;                       // the text's last character
+    int utf8_rem_ = 0;                    // expected UTF-8 continuation bytes remaining
     bool condition() const;
+    bool is_unsafe_tail() const;
 };
 
 }  // namespace strix

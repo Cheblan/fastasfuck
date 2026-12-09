@@ -175,6 +175,12 @@ public:
     // carry -1 (none) is the session's 0; a carried token id 0 is then unchecked (Qwen4MoeSession::keep_verify).
     void keep_verify(int seq, int64_t rows, int32_t carry) override { session_->keep_verify(seq, rows, carry < 0 ? 0 : carry); }
     void drop_verify(int seq) override { session_->drop_verify(seq); }
+    void keep_verify_batch(const std::vector<VerifyResolve> &runs) override {
+        std::vector<Qwen4MoeSession::KeepRun> sruns;
+        sruns.reserve(runs.size());
+        for (const auto &r : runs) sruns.push_back({r.seq, r.rows, r.carry < 0 ? 0 : r.carry, r.drop});
+        session_->keep_verify_batch(sruns);
+    }
     void save_snapshot(int slot) override { save_snapshot(0, slot); }
     int64_t snapshot_pos(int slot) const override { return snapshot_pos(0, slot); }
     bool can_restore_snapshot(int slot) const override { return can_restore_snapshot(0, slot); }

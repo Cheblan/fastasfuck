@@ -1,30 +1,13 @@
 #pragma once
 
-// Server log lines. Each request is one block, printed by
-// the engine thread, which runs one request at a time - so a block's lines are never mixed with another request's:
+// Number formats for the server's log prose (the debug detail lines): counts and rates with comma thousands
+// separators - "286,816", "1,485.4" - so long numbers read at a glance. Always commas, never the locale's separator
+// (setlocale would hijack printf's "%'ld" and is absent on some systems anyway): the journal stays grep-able on any
+// machine. The key=value fields of structured lines (LogEvent) stay plain numbers ("prompt=3379"), for parsers.
 //
-//   ----------------------------------------
-//   Request 347
-//   from        127.0.0.1, POST /v1/chat/completions, 95.7 KB, not streamed
-//   ...
-//   prefill         1,485 t/s   17,655 new tokens in 11.89 s
-//   generate          52.8 t/s   269 tokens (think 0) in 5.07 s
-//   mtp         1,148/1,374 drafts accepted (83.6%), 1.9 tokens per forward
-//               121 rollbacks; accepted before the reject 0/1/2/3+: 59/24/13/25
-//   done             44.06 s total, 0.54 s first token, stop, queue 0.00 s
-//   ----------------------------------------
-//
-// The rows read for speed (prefill, generate) lead with their rate, right-aligned in one column, so it scans down;
-// counts and rates carry comma thousands separators (fmt_n, fmt_rate - always commas, never a locale's).
-// A row is a label in a fixed column and its text (slog_row); a long row goes on under an empty label. A warning row's
-// text starts with "WARNING:". Lines from other threads stay single events with their own prefix: the prompt cache's
-// writer ("prompt cache: ..."), a request that waits ("Request 348 queued ..."), one refused before the engine
-// ("Request 350 failed: ..."). One request's block: tools/reqlog.sh 347.
-//
-// The levels, the source filter (log-level) and the journal priority prefix: common/log.hpp.
+// The levels, the formats, the request context and the line prefixes: common/log.hpp.
 
 #include <cmath>
-#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -33,29 +16,6 @@
 #include "common/log.hpp"
 
 namespace strix {
-
-// A request block's first and last line.
-constexpr const char *kLogRule = "----------------------------------------";
-// A row's label column: labels are at most kLogLabelWidth - 2 characters, so at least two spaces follow.
-constexpr int kLogLabelWidth = 12;
-
-// One row of a request block: `label` (empty: the row above goes on) in the label column, then the printf-style
-// text.
-#if defined(__GNUC__)
-__attribute__((format(printf, 3, 4)))
-#endif
-inline void slog_row(LogLevel level, const char *label, const char *fmt, ...) {
-    char buf[2048];
-    va_list ap;
-    va_start(ap, fmt);
-    std::vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    slog(level, "%-*s%s", kLogLabelWidth, label ? label : "", buf);
-}
-
-// Number formats for log text: counts and rates with comma thousands separators - "286,816",
-// "1,485.4" - so long numbers read at a glance. Always commas, never the locale's separator (setlocale would hijack
-// printf's "%'ld" and is absent on some systems anyway): the journal stays grep-able on any machine.
 
 namespace detail {
 

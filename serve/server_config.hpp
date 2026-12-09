@@ -93,4 +93,7 @@ inline std::vector<ConfigOption> fastasfuck_server_options(const std::string &mo
     return strix_server_options(models_dir);
 }
 
+// An option whose value is a secret (the API key): the startup config lines print it as ***.
+inline bool config_option_secret(const std::string &name) { return name == "api-key"; }
+
 }  // namespace strix

@@ -1,10 +1,13 @@
-# Third-party material
+# Third-party material and upstream attribution
 
-fastasfuck was written from scratch. Other engines (llama.cpp's Qwen support and its multi-token-prediction branches,
-among others) were studied as read-only references; the facts were re-derived and written in my own words and code -
-no source, documentation or scripts were copied from them. What this repository does contain from others is listed
-here, each with its license. I've made a careful, good-faith effort to respect every license involved; if you
-believe something here falls short of a license's terms, please open an issue and I'll correct it promptly.
+fastasfuck is an independent fork of [shawnshekari/strixite](https://github.com/shawnshekari/strixite), licensed under
+the GNU Affero General Public License v3.0 (`LICENSE`). Upstream strixite was written from scratch (with other engines
+such as llama.cpp's Qwen support and multi-token-prediction branches studied only as read-only references), and all
+modifications and additions in fastasfuck are likewise distributed under AGPL-3.0 with full commit history preserved.
+
+What this repository bundles from third parties is listed below, each under its own license. We make a good-faith
+effort to respect every license involved; if you believe something here falls short of a license's terms, please open
+an issue and we will correct it promptly.
 
 ## cpp-httplib 0.56.0 - MIT
 
@@ -79,4 +82,3 @@ The model weights that fastasfuck executes are not distributed as part of this r
 ## Build and test dependencies
 
 Not shipped here; each is installed by whoever builds fastasfuck, under its own license: Arch Linux native AMD ROCm packages (`rocm-hip-sdk`, `hip-runtime-amd`, `rocm-llvm`), CMake, Ninja, and GCC C++ standard library.
-and HIP runtime, CMake, Ninja, and a GCC C++ standard library.

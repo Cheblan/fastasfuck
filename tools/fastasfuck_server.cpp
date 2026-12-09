@@ -101,7 +101,7 @@ void run_system_preflight_checks() {
     const double vram_gib = (double)vram_total / (1ull << 30);
     const double gtt_gib = (double)gtt_total / (1ull << 30);
     if (vram_total > 0 || gtt_total > 0) {
-        slog(LogLevel::Info, "preflight: detected GPU memory headroom: VRAM %.1f GiB, GTT %.1f GiB (total visible %.1f GiB)",
+        slog(LogLevel::Debug, "preflight: detected GPU memory headroom: VRAM %.1f GiB, GTT %.1f GiB (total visible %.1f GiB)",
              vram_gib, gtt_gib, vram_gib + gtt_gib);
         if ((vram_gib + gtt_gib) < 68.0) {
             slog(LogLevel::Warning, "preflight: WARNING: Total GPU addressable space (%.1f GiB) is under 68 GiB! Weights (~65.9 GiB) + KV cache will exceed available headroom. Recommended: configure BIOS UMA Frame Buffer to 96GB OR boot kernel with amdgpu.gttsize=122880.", vram_gib + gtt_gib);
@@ -213,11 +213,11 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     cfg.thinking_cap = settings.integer("thinking-cap");
     cfg.thinking_cap_grace = settings.integer("thinking-cap-grace");
     if (cfg.thinking_cap > 0)
-        slog(LogLevel::Info, "startup: thinking capped at %lld tokens (then up to %lld more to a sentence end)",
+        slog(LogLevel::Debug, "startup: thinking capped at %lld tokens (then up to %lld more to a sentence end)",
              (long long)cfg.thinking_cap, (long long)cfg.thinking_cap_grace);
     cfg.defaults = sampling_defaults(gen_config);
     const Tokenizer tok(tokenizer);
-    slog(LogLevel::Info, "startup: tokenizer %s (%d tokens)", tokenizer.c_str(), tok.size());
+    slog(LogLevel::Debug, "startup: tokenizer %s (%d tokens)", tokenizer.c_str(), tok.size());
 
     // Early validation: check MTP vocabulary filter before loading weights (~50 s)
     const std::string vocab_filter_spec_raw = settings.text("mtp-vocab-filter");
@@ -261,11 +261,9 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     if (placement != WeightPlacement::Device)
         slog(LogLevel::Info, "startup: placement %s (test machines only)", weight_placement_name(placement));
     if (yarn_factor > 1.0f)
-        slog(LogLevel::Info, "startup: YaRN factor %g: %lld positions (%lld trained), cos/sin factor %.4f",
+        slog(LogLevel::Debug, "startup: YaRN factor %g: %lld positions (%lld trained), cos/sin factor %.4f",
              (double)yarn_factor, (long long)model.dims().max_positions(), (long long)model.dims().trained_positions,
              (double)model.rope_scale());
-    slog(LogLevel::Info, "startup: %.1f GiB of weights loaded in %.1f s",
-                 (double)model.weights().data_bytes() / (1ull << 30), model.weights().load_seconds());
     if (lm_head_lora) lm_head_lora->check_model(model.dims().d, model.dims().vocab, "the loaded model (" + weights + ")");
     // MTP drafts score a compact / Q4 copy of the draft vocabulary's LM head rows (or two-stage Act-PCA built
     // below once Qwen4ExpSession is ready for calibration if cached file is absent).
@@ -281,7 +279,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
             if (!want_draft_2s) {
                 model.make_draft_head(compact_ids, /*quantize_q4=*/draft_head_q4, /*G=*/64, /*threads=*/16);
                 const double dur_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                slog(LogLevel::Info,
+                slog(LogLevel::Debug,
                      "startup: MTP draft head: compact Q%d filter '%s' retained %lld / %lld tokens (%.1f%%), %.1f MB, "
                      "eu_ascii_start=%lld, made in %.2f s",
                      model.draft_head_q4().bits, filter_spec.canonical.c_str(), (long long)compact_ids.size(),
@@ -292,7 +290,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
             if (draft_head_q4) {
                 const int64_t rows = model.dims().vocab;
                 model.make_draft_head(rows, /*quantize_q4=*/true, /*G=*/64, /*threads=*/16);
-                slog(LogLevel::Info, "startup: MTP draft head: Q4 G64 copy of all %lld LM head rows, %.1f MB, made in %.2f s",
+                slog(LogLevel::Debug, "startup: MTP draft head: Q4 G64 copy of all %lld LM head rows, %.1f MB, made in %.2f s",
                      (long long)rows, (double)model.draft_head_q4_bytes() / 1e6,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
                 slog(LogLevel::Warning,
@@ -301,7 +299,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                      "Read docs/CONFIGURATION.md and configure a filter for your languages (e.g. 'en', 'en+ru', 'en+eu', 'en+ja').",
                      (long long)rows, (double)model.draft_head_q4_bytes() / 1e6);
             } else {
-                slog(LogLevel::Info, "startup: MTP draft head: Q4 copy disabled (--draft-head-q4 off); using loaded Q%d LM head directly",
+                slog(LogLevel::Debug, "startup: MTP draft head: Q4 copy disabled (--draft-head-q4 off); using loaded Q%d LM head directly",
                      model.lm_head().bits);
                 slog(LogLevel::Warning,
                      "startup: WARNING: --mtp-vocab-filter is set to 'all' (full %lld-token Q%d draft head): "
@@ -330,7 +328,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         served_vision->vision_weights = vision_weights;
         cfg.vision = served_vision.get();
         cfg.vision_preprocess_limit = settings.integer("vision-preprocess-limit");
-        slog(LogLevel::Info, "startup: vision on - tower %s (image_token_id %d, resize clamp %lld patches, "
+        slog(LogLevel::Debug, "startup: vision on - tower %s (image_token_id %d, resize clamp %lld patches, "
                      "mean %.2f/%.2f/%.2f std %.2f/%.2f/%.2f), at most %lld image preprocesses at once",
              vision_weights.c_str(), (int)served_vision->image_token_id, (long long)served_vision->cfg.max_patches,
              served_vision->cfg.mean[0], served_vision->cfg.mean[1], served_vision->cfg.mean[2],
@@ -351,24 +349,24 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     backend.set_draft_vocab_filter(filter_spec.canonical);
     if (ablit_spec) {
         backend.set_ablit(*ablit_spec);
-        slog(LogLevel::Info, "startup: uncensor on (%s, hidden=%lld, layers=%zu)", uncensor_spec_path.c_str(),
+        slog(LogLevel::Debug, "startup: uncensor on (%s, hidden=%lld, layers=%zu)", uncensor_spec_path.c_str(),
              (long long)ablit_spec->hidden, ablit_spec->attn_w.size());
     }
     if (total_capacity > 0) backend.set_total_capacity(total_capacity);
     if (kv_precommit) {
         backend.precommit();
-        slog(LogLevel::Info, "startup: KV cache: statically pre-committed full capacity (%s tokens per slot, %lld slots, total %s tokens)",
+        slog(LogLevel::Debug, "startup: KV cache: statically pre-committed full capacity (%s tokens per slot, %lld slots, total %s tokens)",
              fmt_n(slot_capacity).c_str(), (long long)total_slots, fmt_n(slot_capacity * total_slots).c_str());
     }
     if (total_slots > 1)
-        slog(LogLevel::Info, "startup: %lld slots: %lld conversations at once, each at slot-capacity %s (total-capacity: %s, kv-precommit: %s)",
+        slog(LogLevel::Debug, "startup: %lld slots: %lld conversations at once, each at slot-capacity %s (total-capacity: %s, kv-precommit: %s)",
              (long long)total_slots, (long long)total_slots, fmt_n(slot_capacity).c_str(),
              total_capacity > 0 ? fmt_n(total_capacity).c_str() : "unconstrained",
              kv_precommit ? "on" : "off");
-    slog(LogLevel::Info, "startup: KV cache: pure static flat pre-allocation (zero VMM overcommit, infinite uptime)");
-    slog(LogLevel::Info, "startup: precision %s%s", precision.describe().c_str(),
+    slog(LogLevel::Debug, "startup: KV cache: pure static flat pre-allocation (zero VMM overcommit, infinite uptime)");
+    slog(LogLevel::Debug, "startup: precision %s%s", precision.describe().c_str(),
          precision.exact() ? "" : " (faster, less exact math than all-exact)");
-    {
+    if (log_enabled(LogLevel::Debug)) {
         // Where the GPU memory went (all of it is system RAM here - the prompt cache's RAM tier gets what's left).
         const auto tally = GpuMemoryTally::snapshot();
         int64_t total = 0;
@@ -381,7 +379,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                           (double)tally[i].second / (1ull << 30));
             top += item;
         }
-        slog(LogLevel::Info, "startup: GPU memory %.1f GiB in %zu buffer kinds; GiB per kind (>= 64 MiB): %s",
+        slog(LogLevel::Debug, "startup: GPU memory %.1f GiB in %zu buffer kinds; GiB per kind (>= 64 MiB): %s",
              (double)total / (1ull << 30), tally.size(), top.c_str());
     }
     std::string degraded;  // what the memory plan turned down (Engine::Options::degraded)
@@ -406,7 +404,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         mi.slot_bytes = backend.state_bytes_at(slot_capacity);
         mi.kv_unmapped = backend.is_precommitted() ? 0 : backend.kv_full_bytes();
         const MemoryPlan plan = plan_memory(mi);
-        for (const std::string &l : plan.info) slog(LogLevel::Info, "%s", l.c_str());
+        for (const std::string &l : plan.info) slog(LogLevel::Debug, "%s", l.c_str());
         if (plan.refuse) {
             slog(LogLevel::Error, "fatal: %s", plan.refusal.c_str());
             std::fflush(nullptr);
@@ -426,17 +424,17 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     std::unique_ptr<PromptCache> cache;
     if (prompt_cache_ram_only) {
         cache = std::make_unique<PromptCache>("", 0, backend.state_fingerprint(), cache_opts);
-        slog(LogLevel::Info, "startup: prompt cache: RAM-only mode (zero disk I/O), margin %.0f GiB",
+        slog(LogLevel::Debug, "startup: prompt cache: RAM-only mode (zero disk I/O), margin %.0f GiB",
              (double)cache_opts.ram_margin / (1ull << 30));
     } else if (cache_gib > 0) {
         cache = std::make_unique<PromptCache>(cache_dir, (uint64_t)cache_gib << 30, backend.state_fingerprint(), cache_opts);
         const PromptCacheStats s = cache->stats();
-        slog(LogLevel::Info, "startup: prompt cache %s: %lld entries, %.1f of %lld GiB (%lld invalid dropped)",
+        slog(LogLevel::Debug, "startup: prompt cache %s: %lld entries, %.1f of %lld GiB (%lld invalid dropped)",
              cache_dir.c_str(), (long long)s.entries, (double)s.bytes / (1ull << 30), (long long)cache_gib, (long long)s.invalid);
         const std::string idle_desc =
             cache_opts.idle_seconds <= 0 ? "idle write off (evict-only)"
                                          : "idle write after " + std::to_string((long long)cache_opts.idle_seconds) + " s";
-        slog(LogLevel::Info, "startup: prompt cache RAM tier: margin %.0f GiB, %s, budget %.0f GiB/h, "
+        slog(LogLevel::Debug, "startup: prompt cache RAM tier: margin %.0f GiB, %s, budget %.0f GiB/h, "
              "disk free margin %.0f GiB", (double)cache_opts.ram_margin / (1ull << 30), idle_desc.c_str(),
              cache_opts.write_gib_per_hour, (double)cache_opts.disk_free_margin / (1ull << 30));
         // Disk space (logged only; whether low space should adapt too is open): the cap is reachable when the
@@ -447,7 +445,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         const uint64_t cap = (uint64_t)cache_gib << 30, used = (uint64_t)s.bytes;
         const uint64_t usable = used + (free > margin ? free - margin : 0);  // what the cache can grow to
         if (usable >= cap)
-            slog(LogLevel::Info, "startup: disk: %.0f GiB free on the prompt cache's filesystem; the %lld GiB cap fits "
+            slog(LogLevel::Debug, "startup: disk: %.0f GiB free on the prompt cache's filesystem; the %lld GiB cap fits "
                  "(%.1f GiB used, %.0f GiB kept free)", free / gib, (long long)cache_gib, used / gib, margin / gib);
         else
             slog(LogLevel::Warning, "startup: WARNING: disk: %.0f GiB free on the prompt cache's filesystem (%s): the "
@@ -502,13 +500,13 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
             const int64_t n_cal = (int64_t)u_cal.size() / model.dims().d;
             e_bf16 = compute_act_pca_basis_bf16(u_cal.data(), n_cal, model.dims().d, kPcaRank);
             save_act_pca_cache(pca_cache_path, pca_fp, kPcaRank, model.dims().d, e_bf16);
-            slog(LogLevel::Info, "startup: Act-PCA basis R=%lld computed from %lld hidden states and cached to %s",
+            slog(LogLevel::Debug, "startup: Act-PCA basis R=%lld computed from %lld hidden states and cached to %s",
                  (long long)kPcaRank, (long long)n_cal, pca_cache_path.c_str());
         }
         if (want_draft_2s) {
             model.make_draft_head_2s(e_bf16, kPcaRank, compact_ids, /*M_cand=*/512, /*cap=*/1024, /*threads=*/16);
             const double dur_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_2s0).count();
-            slog(LogLevel::Info,
+            slog(LogLevel::Debug,
                  "startup: MTP draft head: two-stage Act-PCA (R=%lld, M=512, exact Q8 gather) filter '%s' "
                  "retained %lld / %lld tokens (%.1f%%), %.1f MB, %s in %.2f s",
                  (long long)kPcaRank, filter_spec.canonical.c_str(), (long long)model.draft_head_2s().V,
@@ -519,7 +517,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
             const auto t_lm0 = std::chrono::steady_clock::now();
             model.make_lm_head_2s(e_bf16, kPcaRank, /*M_cand=*/1536, /*cap=*/2048, /*threads=*/16);
             const double lm_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_lm0).count();
-            slog(LogLevel::Info,
+            slog(LogLevel::Debug,
                  "startup: verify LM head: two-stage Act-PCA (R=%lld, M=1536, exact Q8 gather) %.1f MB, built in %.2f s",
                  (long long)kPcaRank, (double)model.lm_head_2s_bytes() / 1e6, lm_s);
         }
@@ -534,14 +532,23 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         char fp[32];
         std::snprintf(fp, sizeof fp, "+lmlora_%016llx", (unsigned long long)lm_head_lora->fingerprint);
         lm_head_lora_key = fp;
-        slog(LogLevel::Info,
-             "startup: LM-head LoRA on: %s%s%s, rank %lld, A [%lld, %lld], B [%lld, %lld], scale %g (strength %g), "
-             "%.1f MB BF16 on the GPU; the delta is added to every verify / decode / prefill logits row%s, MTP "
-             "drafts are not corrected",
-             lm_head_lora->source.c_str(), lm_head_lora->base_model.empty() ? "" : " for ",
-             lm_head_lora->base_model.c_str(), (long long)lm_head_lora->rank, (long long)lm_head_lora->rank,
-             (long long)lm_head_lora->d, (long long)lm_head_lora->vocab, (long long)lm_head_lora->rank,
-             (double)lm_head_lora->scale, lm_head_lora_strength, (double)model.lm_head_lora().bytes / 1e6,
+        // One info line of key=value fields (lora_A is [rank, d], lora_B [vocab, rank]; scale is the adapter's own
+        // factor times the configured strength; gpu is both tensors in BF16); what it applies to at debug.
+        if (log_enabled(LogLevel::Info)) {
+            std::string fields;
+            for (const LogField &f :
+                 {log_str("source", lm_head_lora->source),
+                  log_str("base", lm_head_lora->base_model.empty() ? "-" : lm_head_lora->base_model),
+                  log_int("rank", (long long)lm_head_lora->rank), log_int("d", (long long)lm_head_lora->d),
+                  log_int("vocab", (long long)lm_head_lora->vocab), log_num("scale", (double)lm_head_lora->scale, -1),
+                  log_num("strength", lm_head_lora_strength, -1),
+                  log_num("gpu", (double)model.lm_head_lora().bytes / 1e6, 1, "MB")})
+                fields += ' ' + f.text;
+            slog(LogLevel::Info, "startup: lm_head_lora%s", fields.c_str());
+        }
+        slog(LogLevel::Debug,
+             "startup: LM-head LoRA: the delta is added to every verify / decode / prefill logits row%s, MTP drafts "
+             "are not corrected",
              model.has_lm_head_2s() ? " (two-stage verify head: preview scores and exact candidates)" : "");
         if (lm_head_lora->rounded > 0)
             slog(LogLevel::Warning,
@@ -599,7 +606,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
             cached_prof = load_cached_profile(cache_path, fp);
         }
         if (cached_prof) {
-            slog(LogLevel::Info, "startup: [MTP_CALIB] loaded cached profile %s (draft=%.2f ms, solo_v[1]=%.2f ms, solo_v[4]=%.2f ms, batch_v[4]=%.2f ms, batch_v[16]=%.2f ms, alpha=%.2f, beta=%.3f, bias=%.2f)",
+            slog(LogLevel::Debug, "startup: [MTP_CALIB] loaded cached profile %s (draft=%.2f ms, solo_v[1]=%.2f ms, solo_v[4]=%.2f ms, batch_v[4]=%.2f ms, batch_v[16]=%.2f ms, alpha=%.2f, beta=%.3f, bias=%.2f)",
                  fp.substr(0, 12).c_str(), cached_prof->hw.draft_step_ms,
                  cached_prof->hw.solo_verify_latencies[1], cached_prof->hw.solo_verify_latencies[4],
                  cached_prof->hw.verify_latencies[4], cached_prof->hw.verify_latencies[16],
@@ -609,7 +616,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
             eff_beta = cached_prof->acceptance.beta;
             eff_bias = cached_prof->acceptance.bias;
         } else {
-            slog(LogLevel::Info, "startup: [MTP_CALIB] profile %s not in cache; running live hardware calibration...",
+            slog(LogLevel::Info, "startup: MTP calibration profile %s not cached: calibrating on the hardware",
                  fp.substr(0, 12).c_str());
             try {
                 // 1. Warmup ping to ensure all kernels and allocators are initialized
@@ -769,7 +776,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                     hw_prof.verify_step_ms = std::max(0.1f, (verify_grid[24] - verify_grid[4]) / 20.0f);
                 }
 
-                slog(LogLevel::Info, "startup: [MTP_CALIB] live calibration done: draft(1)=%.2f ms, draft(%d)=%.2f ms, solo_v[1]=%.2f ms, solo_v[4]=%.2f ms, batch_v[4]=%.2f ms, batch_v[16]=%.2f ms, batch_v[24]=%.2f ms",
+                slog(LogLevel::Debug, "startup: [MTP_CALIB] live calibration done: draft(1)=%.2f ms, draft(%d)=%.2f ms, solo_v[1]=%.2f ms, solo_v[4]=%.2f ms, batch_v[4]=%.2f ms, batch_v[16]=%.2f ms, batch_v[24]=%.2f ms",
                      hw_prof.draft_step_ms, (int)total_slots, hw_prof.draft_batch_step_ms,
                      hw_prof.solo_verify_latencies[1], hw_prof.solo_verify_latencies[4],
                      hw_prof.verify_latencies[4], hw_prof.verify_latencies[16], hw_prof.verify_latencies[24]);
@@ -797,7 +804,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                 p_save.acceptance.bias = eff_bias;
                 p_save.acceptance.sample_count = (int)settings.integer("mtp-calib-triplets");
                 save_cached_profile(cache_path, p_save);
-                slog(LogLevel::Info, "startup: [MTP_CALIB] saved calibrated profile to %s", cache_path.c_str());
+                slog(LogLevel::Debug, "startup: [MTP_CALIB] saved calibrated profile to %s", cache_path.c_str());
             }
         }
     }
@@ -821,10 +828,10 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.set_mtp_speculative(mtp_speculative);
     eng_opts.mtp_lut_step_penalty = mtp_lut_step_penalty;
     eng_opts.mtp_ema_decay = mtp_ema_decay;
-    slog(LogLevel::Info, "startup: MTP gate rule greedy=%s, sampled=%s, lut_mode=%s (step_penalty=%.3f, ema_decay=%.2f)",
+    slog(LogLevel::Debug, "startup: MTP gate rule greedy=%s, sampled=%s, lut_mode=%s (step_penalty=%.3f, ema_decay=%.2f)",
          eng_opts.mtp_gate_rule_str().c_str(), eng_opts.sampled_gate_str().c_str(),
          eng_opts.mtp_lut_mode_str().c_str(), eng_opts.mtp_lut_step_penalty, eng_opts.mtp_ema_decay);
-    slog(LogLevel::Info, "startup: MTP speculative sampling (T > 0): %s", eng_opts.mtp_speculative_str().c_str());
+    slog(LogLevel::Debug, "startup: MTP speculative sampling (T > 0): %s", eng_opts.mtp_speculative_str().c_str());
     eng_opts.think_nudge = think_nudge;
     eng_opts.think_nudge_policy = nudge_policy;
     eng_opts.think_nudge_wording = nudge_wording;
@@ -832,16 +839,17 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.literal_tags = literal_tags;
     eng_opts.think_close_on_call = think_close_on_call;
     eng_opts.shared_chunk = chunk_shared;
+    eng_opts.prefill_yield_batches = settings.integer("prefill-yield");
     eng_opts.degraded = degraded;
-    slog(LogLevel::Info, "startup: think-block / tool-call guard %s, literal tags %s, think close before a call %s",
+    slog(LogLevel::Debug, "startup: think-block / tool-call guard %s, literal tags %s, think close before a call %s",
          think_end_guard ? "on" : "off", literal_tags ? "on" : "off", think_close_on_call ? "on" : "off");
     if (think_nudge)
-        slog(LogLevel::Info, "startup: thinking nudge on: %.0f%% self-copy over %lld tokens past %lld, wording %s",
+        slog(LogLevel::Debug, "startup: thinking nudge on: %.0f%% self-copy over %lld tokens past %lld, wording %s",
              100.0 * nudge_policy.rate, (long long)nudge_policy.window, (long long)nudge_policy.min_tokens,
              nudge_wording.c_str());
     else
-        slog(LogLevel::Info, "startup: thinking nudge off");
-    slog(LogLevel::Info, "startup: thinking %s for requests that don't say", cfg.thinking_default ? "on" : "off");
+        slog(LogLevel::Debug, "startup: thinking nudge off");
+    slog(LogLevel::Debug, "startup: thinking %s for requests that don't say", cfg.thinking_default ? "on" : "off");
     if (!capture_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(capture_dir, ec);
@@ -862,8 +870,48 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     g_server = &server;
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
-    slog(LogLevel::Info, "startup: %s", backend.describe().c_str());
-    slog(LogLevel::Info, "startup: serving %s on %s:%d", cfg.model_id.c_str(), cfg.host.c_str(), port);
+    slog(LogLevel::Debug, "startup: %s", backend.describe().c_str());
+    // The startup summary: what serves, in what memory, with which features, where. The detail behind each line -
+    // every setting, the GPU memory per buffer kind, the memory plan, the draft heads, the calibration - is debug.
+    // A log line never stops the server: a field that throws (a missing key, /proc unreadable) leaves a warning.
+    if (log_enabled(LogLevel::Info)) try {
+        const double gib = (double)(1ull << 30);
+        const auto &meta = model.weights().file().meta();
+        const std::string layout = meta.count("layout") ? meta.at("layout") : "?";
+        int64_t gpu_total = 0;
+        for (const auto &c : GpuMemoryTally::snapshot()) gpu_total += c.second;
+        slog(LogLevel::Info, "startup: model %s: %s, %lld layers, layout %s, %.1f GiB of weights loaded in %.1f s (%s)",
+             cfg.model_id.c_str(), std::is_same_v<ModelT, Qwen4MoeModel> ? "qwen4moe" : "qwen4exp",
+             (long long)model.dims().layers, layout.c_str(),
+             (double)model.weights().data_bytes() / gib, model.weights().load_seconds(), weights.c_str());
+        const std::string total_cap = total_capacity > 0 ? ", total-capacity " + fmt_n(total_capacity) : std::string();
+        slog(LogLevel::Info, "startup: memory: GPU %.1f GiB, MemAvailable %.1f GiB; KV %s, %lld slot%s x %s tokens%s%s; "
+             "precision %s", (double)gpu_total / gib, (double)proc_mem_available() / gib, kv_format_name(kv_format),
+             (long long)total_slots, total_slots == 1 ? "" : "s", fmt_n(slot_capacity).c_str(), total_cap.c_str(),
+             kv_precommit ? ", pre-committed" : "", precision.describe().c_str());
+        const std::string mtp = use_mtp && model.has_mtp()
+                                    ? "on (draft " + std::to_string((long long)mtp_draft) + ", vocab " +
+                                          filter_spec.canonical + (model.has_draft_head_2s() ? ", two-stage head" : "") + ")"
+                                    : std::string("off");
+        std::string pc = "off";
+        if (cache && prompt_cache_ram_only) {
+            pc = "ram-only";
+        } else if (cache) {
+            const PromptCacheStats cs = cache->stats();
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "on (%lld entries, %.1f of %lld GiB on disk)", (long long)cs.entries,
+                          (double)cs.bytes / gib, (long long)cache_gib);
+            pc = buf;
+        }
+        slog(LogLevel::Info, "startup: features: mtp %s, suffix-draft %s, vision %s, prompt-cache %s, thinking %s%s%s",
+             mtp.c_str(), eng_opts.suffix_draft ? "on" : "off", vision ? "on" : "off", pc.c_str(),
+             cfg.thinking_default ? "on" : "off", ablit_spec ? ", uncensor on" : "",
+             lm_head_lora_key.empty() ? "" : ", lm-head-lora on");
+    } catch (const std::exception &e) {
+        slog(LogLevel::Warning, "startup: summary incomplete: %s", e.what());
+    }
+    slog(LogLevel::Info, "startup: serving %s on %s:%d (log-level %s, log-format %s)", cfg.model_id.c_str(),
+         cfg.host.c_str(), port, settings.text("log-level").c_str(), settings.text("log-format").c_str());
     server.serve();
     g_server = nullptr;
     if (gpu_fatal) {
@@ -890,7 +938,9 @@ int run(int argc, char **argv) {
         std::fputs(settings.render().c_str(), stdout);
         return 0;
     }
-    set_log_level(parse_log_level(settings.text("log-level")));  // first: every line below is filtered by it
+    // First: every line below is filtered and formatted by them.
+    set_log_level(parse_log_level(settings.text("log-level")));
+    set_log_format(parse_log_format(settings.text("log-format")));
     run_system_preflight_checks();
     std::string cfg_list;
     for (const std::string &p : settings.config_paths()) {
@@ -899,9 +949,16 @@ int run(int argc, char **argv) {
     }
     slog(LogLevel::Info, "startup: config file(s) %s",
          cfg_list.empty() ? "none (defaults and flags only)" : cfg_list.c_str());
+    // The settings that differ from their defaults (info); every one with its source at debug. A secret's value
+    // (config_option_secret: the API key) prints as *** - logs travel (journal, json to an aggregator).
     for (const ConfigOption &o : settings.options()) {
+        if (!o.alias_for.empty()) continue;  // the canonical option carries the value
         const ConfigSetting &s = settings.setting(o.name);
-        slog(LogLevel::Info, "startup: config %s = %s (%s)", o.name.c_str(), s.value.c_str(), s.source.c_str());
+        const bool overridden = s.source != "default" && s.value != o.default_value;
+        const bool masked = config_option_secret(o.name) && s.value != "off";
+        if (overridden || log_enabled(LogLevel::Debug))
+            slog(overridden ? LogLevel::Info : LogLevel::Debug, "startup: config %s = %s (%s)", o.name.c_str(),
+                 masked ? "***" : s.value.c_str(), s.source.c_str());
     }
     const std::string weights = settings.text("weights"), ngram = settings.text("ngram");
     const std::string tokenizer = settings.text("tokenizer"), gen_config = settings.text("generation-config");

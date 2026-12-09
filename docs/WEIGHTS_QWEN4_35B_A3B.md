@@ -9,7 +9,7 @@ This document specifies the quantization geometry, `.faf` v5 binary layout, 258k
 ## 1. Executive Summary: `P02_SweetSpot` (Calibrated `Q5/Q6` GPTQ + `HT4` Attention)
 
 - **Target Baseline Model:** `Qwen/Qwen4-35B-A3B` (`35B` total parameters / `~3B` active per token, 40 hybrid layers: 30 GDN + 10 QSA, 256 routed experts top-8 + 1 shared expert, `mtp.layers.0`, 1M native context, `qwen4_moe`).
-- **Weights Container (`weights.faf`):** `.faf` v5, **`25,800,142,848` bytes (`24.03 GiB`)**, `717` tensors, `prebuilt_fingerprint = 4f33d9afa1e362bb`.
+- **Weights Container (`weights.faf`):** `.faf` v5, **`25,800,142,848` bytes (`24.03 GiB`)**, `717` tensors, `prebuilt_fingerprint = 4f33d9afa1e362bb`. All `693/717` quantized `P02_SweetSpot` main trunk tensors are preserved byte-for-byte, with the `24` `mtp.*` tensors updated from the upstream Qwen Team MTP refresh ([`Qwen/Qwen4-35B-A3B@e45bb9529f`](https://huggingface.co/Qwen/Qwen4-35B-A3B/commit/e45bb9529f2e6c3f4c2c91984926a3e1619f296d), *"Update MTP weights (1207)"*), boosting solo decode from `94.01` to **`107.83 tok/s`** (`T = 0.0`, `P1–P6` Grand Mean).
 - **Companion Artifacts:**
   - `ngram.table`: **`19.37 GiB`** (`160,003,584`-row `q8` PLE table, `rel_row_err_median = 0.00644`).
   - `vision.faf`: **`852.2 MiB`** (`333` BF16 tensors for native image input).
