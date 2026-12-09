@@ -20,7 +20,7 @@ namespace {
 // Software-pipelined weight tile prefetch across K tiles with split-K waves.
 // ============================================================================
 
-template <int MR, int KS>
+template <int MR, int KS, bool ExactM = false>
 __global__ void __launch_bounds__(KS * 32, 4)
     linear_ht4_decode_kernel(const uint16_t *__restrict__ x_rot_f16, const uint32_t *__restrict__ q_u32,
                              float *__restrict__ y_rot, int64_t M, int64_t N, int64_t K) {
@@ -39,21 +39,34 @@ __global__ void __launch_bounds__(KS * 32, 4)
     const uint16_t *x_base[MR];
 #pragma unroll
     for (int m = 0; m < MR; ++m) {
-        x_base[m] = (MR == 1 || (m0 + m < M)) ? (x_rot_f16 + (m0 + m) * K + x_col_off) : nullptr;
+        if constexpr (ExactM) {
+            x_base[m] = x_rot_f16 + (m0 + m) * K + x_col_off;
+        } else {
+            x_base[m] = (MR == 1 || (m0 + m < M)) ? (x_rot_f16 + (m0 + m) * K + x_col_off) : nullptr;
+        }
     }
 
     auto step = [&](uint32_t w_cur, int64_t kt_cur) {
         uint4 xvs[MR];
 #pragma unroll
         for (int m = 0; m < MR; ++m) {
-            if (x_base[m]) xvs[m] = *reinterpret_cast<const uint4 *>(x_base[m] + (kt_cur << 4));
+            if constexpr (ExactM) {
+                xvs[m] = *reinterpret_cast<const uint4 *>(x_base[m] + (kt_cur << 4));
+            } else {
+                if (x_base[m]) xvs[m] = *reinterpret_cast<const uint4 *>(x_base[m] + (kt_cur << 4));
+            }
         }
         const uint32_t prev = __shfl(w_cur, (lane - 1) & 31, 32);
         uint32_t w01, w23, w45, w67;
         ht4_decode_u32_to_f16x2_4<true>(prev, w_cur, w01, w23, w45, w67);
 #pragma unroll
         for (int m = 0; m < MR; ++m) {
-            if (x_base[m]) {
+            if constexpr (ExactM) {
+                acc[m] = ht4_fdot2_u32(w01, xvs[m].x, acc[m]);
+                acc[m] = ht4_fdot2_u32(w23, xvs[m].y, acc[m]);
+                acc[m] = ht4_fdot2_u32(w45, xvs[m].z, acc[m]);
+                acc[m] = ht4_fdot2_u32(w67, xvs[m].w, acc[m]);
+            } else if (x_base[m]) {
                 acc[m] = ht4_fdot2_u32(w01, xvs[m].x, acc[m]);
                 acc[m] = ht4_fdot2_u32(w23, xvs[m].y, acc[m]);
                 acc[m] = ht4_fdot2_u32(w45, xvs[m].z, acc[m]);
@@ -83,7 +96,11 @@ __global__ void __launch_bounds__(KS * 32, 4)
             const int64_t n = n_tile * 16 + lane;
 #pragma unroll
             for (int m = 0; m < MR; ++m) {
-                if (m0 + m < M) y_rot[(m0 + m) * N + n] = acc[m];
+                if constexpr (ExactM) {
+                    y_rot[(m0 + m) * N + n] = acc[m];
+                } else if (m0 + m < M) {
+                    y_rot[(m0 + m) * N + n] = acc[m];
+                }
             }
         }
     } else {
@@ -97,7 +114,12 @@ __global__ void __launch_bounds__(KS * 32, 4)
             const int64_t n = n_tile * 16 + lane;
 #pragma unroll
             for (int m = 0; m < MR; ++m) {
-                if (m0 + m < M) {
+                if constexpr (ExactM) {
+                    float sum = 0.0f;
+#pragma unroll
+                    for (int w = 0; w < KS; ++w) sum += lds[w][m][lane];
+                    y_rot[(m0 + m) * N + n] = sum;
+                } else if (m0 + m < M) {
                     float sum = 0.0f;
 #pragma unroll
                     for (int w = 0; w < KS; ++w) sum += lds[w][m][lane];
@@ -641,13 +663,13 @@ __global__ void ht4_dump_codebook_kernel(uint16_t *out) {
     if (idx < 65536u) out[idx] = ht4_codebook_f16_bits_u16(idx);
 }
 
-template <int MR>
+template <int MR, bool ExactM = false>
 void launch_decode_mr(const uint16_t *x_rot_f16, const uint32_t *q_u32, float *y_rot, int64_t M, int64_t N,
                       int64_t K, hipStream_t stream) {
     constexpr int kKS = 8;
     const dim3 grid((unsigned int)(N / 16), (unsigned int)((M + MR - 1) / MR));
-    hipLaunchKernelGGL((linear_ht4_decode_kernel<MR, kKS>), grid, dim3(kKS * 32), 0, stream, x_rot_f16, q_u32, y_rot,
-                       M, N, K);
+    hipLaunchKernelGGL((linear_ht4_decode_kernel<MR, kKS, ExactM>), grid, dim3(kKS * 32), 0, stream, x_rot_f16, q_u32,
+                       y_rot, M, N, K);
     STRIX_HIP_CHECK_LAUNCH("linear_ht4_decode M=", M, " N=", N, " K=", K);
 }
 
@@ -680,20 +702,14 @@ void linear_ht4_raw_decode(const uint16_t *x_rot_f16, const Ht4DeviceView &w, fl
         const int64_t rem = M - m0;
         const uint16_t *xp = x_rot_f16 + m0 * w.K;
         float *yp = y_rot + m0 * w.N;
-        if (rem == 1) {
-            launch_decode_mr<1>(xp, q_u32, yp, 1, w.N, w.K, stream);
-            m0 += 1;
-        } else if (rem == 2) {
-            launch_decode_mr<2>(xp, q_u32, yp, 2, w.N, w.K, stream);
-            m0 += 2;
-        } else if (rem <= 4) {
-            launch_decode_mr<4>(xp, q_u32, yp, rem, w.N, w.K, stream);
-            m0 += rem;
-        } else {
-            const int64_t chunk = rem >= 8 ? 8 : rem;
-            launch_decode_mr<8>(xp, q_u32, yp, chunk, w.N, w.K, stream);
-            m0 += chunk;
-        }
+        if (rem == 1) { launch_decode_mr<1, true>(xp, q_u32, yp, 1, w.N, w.K, stream); m0 += 1; }
+        else if (rem == 2) { launch_decode_mr<2, true>(xp, q_u32, yp, 2, w.N, w.K, stream); m0 += 2; }
+        else if (rem == 3) { launch_decode_mr<3, true>(xp, q_u32, yp, 3, w.N, w.K, stream); m0 += 3; }
+        else if (rem == 4) { launch_decode_mr<4, true>(xp, q_u32, yp, 4, w.N, w.K, stream); m0 += 4; }
+        else if (rem == 5) { launch_decode_mr<5, true>(xp, q_u32, yp, 5, w.N, w.K, stream); m0 += 5; }
+        else if (rem == 6) { launch_decode_mr<6, true>(xp, q_u32, yp, 6, w.N, w.K, stream); m0 += 6; }
+        else if (rem == 7) { launch_decode_mr<7, true>(xp, q_u32, yp, 7, w.N, w.K, stream); m0 += 7; }
+        else { launch_decode_mr<8, true>(xp, q_u32, yp, 8, w.N, w.K, stream); m0 += 8; }
     }
 }
 
