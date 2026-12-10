@@ -1,6 +1,7 @@
 #pragma once
 
-// The HTTP surface on cpp-httplib: POST /v1/chat/completions (JSON or SSE),
+// The HTTP surface on cpp-httplib: POST /v1/chat/completions (JSON or SSE), POST /v1/messages (Anthropic Messages,
+// JSON or SSE - serve/anthropic_api.hpp) and /v1/messages/count_tokens,
 // GET /v1/models, /health, /metrics (Prometheus text), /cache (prefix-reuse counters). Requests are
 // rendered and tokenized on the HTTP thread, then queued on the Engine; a streaming response relays the engine's
 // events as they come, with SSE comment keep-alives while the request waits or prefills; a client that goes away
@@ -18,6 +19,7 @@
 
 namespace httplib {
 class Server;
+struct Request;
 }
 
 namespace strix {
@@ -75,6 +77,13 @@ private:
     static constexpr int kMaxActiveWsConns = 16;
     std::unique_ptr<httplib::Server> svr_;
     void routes();
+    // A chat completions request on its way to the engine - /v1/chat/completions' and /v1/messages' (its body
+    // translated, serve/anthropic_api.hpp), so both render the same prompt for the same conversation. prepare_chat:
+    // parse, render, encode, the vision pipeline, max_tokens clamped - throws ApiError before anything reaches the
+    // engine; fill_chat_generation: the GenerationRequest's log fields, forced tool prefix, parser, thinking budget.
+    struct ChatPrep;
+    void prepare_chat(const json::Value &body, ChatPrep &p);
+    void fill_chat_generation(const httplib::Request &req, int64_t id, ChatPrep &p);
     // The /v1/responses vision path (the chat path's vision block, serve/vision_request.hpp): preprocess the
     // stored turn's images and this turn's (memoized grids, gated decodes), build the prompt with the delta's
     // pads expanded, walk it, fill gen's image fields (image_pos3 / cache_key / prefill_images). session_images

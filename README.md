@@ -24,7 +24,7 @@ Designed for heavy concurrent coding workloads (OpenCode 2, Codex CLI, Cursor) w
 | **Mixed Concurrency (3D + 1P)** | **15.5 tok/s** decode/slot · **2,243.7 tok/s** prefill (p95 **403 ms**) | **10.4 tok/s** decode/slot · **1,257.4 tok/s** prefill (p95 **748 ms**) |
 | **Context Window** | **1M tokens native** (`1,048,576`, Q8 chunked KV cache) | **262,144 native** · **512k with YaRN** (`rope-yarn-factor = 2`, Q8 chunked KV cache) |
 | **Bit-Identity Law & AR Parity** | **100.000% SHA-256 determinism** · **`AR == MTP4` 8/8** | **100.000% SHA-256 determinism** · **`AR == MTP4` 8/8** |
-| **Agent Protocol** | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket |
+| **Agent Protocol** | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket · **Anthropic Messages API (`/v1/messages`)** | **OpenAI Responses API (`/v1/responses`)** over HTTP & WebSocket · **Anthropic Messages API (`/v1/messages`)** |
 
 ---
 
@@ -144,6 +144,7 @@ On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 un
 ## Features
 
 - **OpenAI Chat, Completions & Responses API (`/v1/chat/completions`, `/v1/completions`, `/v1/responses`)** — HTTP (JSON/SSE) and WebSocket routes with stateful sessions (`previous_response_id`), `logprobs` / `top_logprobs`, `min_p`, presence/frequency/repetition penalties, `tool_choice: "required"`, `parallel_tool_calls`, batch / `n` / `best_of` / FIM (`suffix`, `echo`), plus `/tokenize` and `/detokenize`.
+- **Anthropic Messages API (`/v1/messages`, `/v1/messages/count_tokens`)** — JSON and SSE for **Claude Code** and **opencode**: thinking blocks, tool use, base64 images, `stop_sequences`, `tool_choice`, `output_config` effort and JSON schema format, prompt-cache hits reported as `cache_read_input_tokens`. See [Anthropic Messages API](#anthropic-messages-api-claude-code-opencode).
 - **Vision Input** — `image_url` content parts (base64 `data:` URLs) through the in-engine Qwen vision tower, on by default (`vision = on`).
 - **Drop-in `.strixw` Compatibility** — natively loads legacy `.strixw` weight packages and tables out of the box with zero reconversion needed.
 - **Deficit Round Robin (DRR) GpuArbiter** — quantum prefill slicing (`chunk-shared = 1024`, `prefill-yield = 2`) guarantees non-blocking decode streaming during heavy repository prefill.
@@ -206,6 +207,63 @@ fastasfuck natively supports the OpenAI Responses API (`/v1/responses`) over bot
 - **WebSocket Route (`ws://localhost:5300/v1/responses`)**: maintains an active multi-turn connection, streaming granular token events (`response.output_text.delta`, `response.reasoning_text.delta`, `response.function_call_arguments.delta`) and handling non-blocking cancellation (`response.cancel`).
 - **Reasoning Control**: control think blocks dynamically with `reasoning: {"effort": "none" | "low" | "medium" | "high"}`.
 - **Flat & Nested Tool Calls**: natively handles flat and nested tool schemas with seamless `function_call_output` chaining.
+
+---
+
+## Anthropic Messages API (Claude Code, opencode)
+
+fastasfuck serves the Anthropic Messages API — `POST /v1/messages` (JSON or SSE) and `POST /v1/messages/count_tokens` — so **Claude Code** and **opencode** can use it as their backend. A request is translated to a chat completions request and takes the `/v1/chat/completions` path (same template, prompt cache, tool-call parser and vision); the engine's output comes back as Anthropic content blocks and events.
+
+- **Supported**: text, `thinking` (`enabled` with `budget_tokens`; `adaptive` turns thinking on), `tool_use` / `tool_result` with custom tools, base64 `image` blocks, `document` blocks with a text source, `stop_sequences`, `tool_choice` (`auto` / `any` / `tool` / `none`, `disable_parallel_tool_use`), `output_config.effort` and `output_config.format` (JSON schema), `temperature` / `top_p` / `top_k`.
+- **Refused with HTTP 400**: Anthropic-defined tools (`bash_*`, `text_editor_*`, `web_search_*` and other typed or server tools), image and document `url` / `file` sources, PDF documents, and a final assistant turn (prefill).
+- **Client tools**: the clients' own tools — Claude Code's `Bash`, `Read`, `Edit`; opencode's `shell`, `read`, `edit` — are custom tools and are served like any other.
+- **Streaming**: headers and `message_start` go out at once, a `ping` on every keep-alive tick, and the stream always ends with `message_delta` + `message_stop` (or an `error` event). Tool-call arguments stream a whole parameter at a time, so a cut-off call never carries a truncated value.
+- **Usage**: `input_tokens` excludes prompt-cache hits, which are reported as `cache_read_input_tokens` (`cache_creation_input_tokens` is always 0). A prompt past the context is refused with `prompt is too long: N tokens > M maximum`, which both clients take as the cue to compact.
+- **Thinking signatures**: thinking blocks carry a placeholder signature; the server ignores it when the block comes back in the history.
+- **Auth**: with `api-key` set, the key is accepted as `x-api-key` or `Authorization: Bearer`.
+
+**Claude Code** — point it at the server and map every model tier to the served model id:
+
+```sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:5300
+export ANTHROPIC_AUTH_TOKEN=local                  # the server's api-key, anything when api-key = off
+export ANTHROPIC_MODEL=qwen3.8-flash-next
+export ANTHROPIC_DEFAULT_OPUS_MODEL=qwen3.8-flash-next
+export ANTHROPIC_DEFAULT_SONNET_MODEL=qwen3.8-flash-next
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.8-flash-next
+export CLAUDE_CODE_SUBAGENT_MODEL=qwen3.8-flash-next
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144       # the server's context
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=32768
+export CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export CLAUDE_CODE_ATTRIBUTION_HEADER=0
+claude
+```
+
+The model id must not start with `claude-`, or `CLAUDE_CODE_MAX_CONTEXT_TOKENS` is not applied. `CLAUDE_CODE_ATTRIBUTION_HEADER=0` keeps the first system block the same on every turn, so the prompt cache hits.
+
+**opencode** — an `@ai-sdk/anthropic` provider in `opencode.json`:
+
+```json
+{
+  "provider": {
+    "faf": {
+      "npm": "@ai-sdk/anthropic",
+      "options": { "baseURL": "http://127.0.0.1:5300/v1", "apiKey": "local" },
+      "models": {
+        "qwen3.8-flash-next": {
+          "tool_call": true, "reasoning": true, "temperature": true, "attachment": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 131072, "output": 32768 }
+        }
+      }
+    }
+  },
+  "model": "faf/qwen3.8-flash-next"
+}
+```
+
+The provider id must not be `anthropic`, and the model id must not contain `claude`.
 
 ---
 
