@@ -101,7 +101,12 @@ __global__ void __launch_bounds__(kNormThreads)
     const NormRopeJob &jb = a.j[k];
     const int64_t t = b / jb.heads, h = b % jb.heads;
     const T *x = static_cast<const T *>(jb.in) + t * jb.in_ts + h * jb.in_hs;
-    T *o = static_cast<T *>(jb.out) + t * jb.out_ts + h * jb.out_hs;
+    const int64_t pos = jb.out_pos0 + t;
+    T *o = jb.out_block_table
+               ? reinterpret_cast<T *>(static_cast<uint8_t *>(jb.out) +
+                                       (int64_t)jb.out_block_table[pos >> 8] * jb.out_page_stride) +
+                     (pos & 255) * jb.out_ts + h * jb.out_hs
+               : static_cast<T *>(jb.out) + t * jb.out_ts + h * jb.out_hs;
     if (jb.w == nullptr) {
         for (int64_t j = threadIdx.x; j < jb.D; j += blockDim.x) o[j] = x[j];
         return;
@@ -785,6 +790,11 @@ void qk_norm_rope_jobs(const NormRopeJob *jobs, int n, int64_t T, float eps, int
     };
     for (int k = 0; k < n; ++k)
         for (int m = 0; m < n; ++m) {
+            if (jobs[k].out_block_table || jobs[m].out_block_table) {
+                STRIX_CHECK(k == m || jobs[k].out != jobs[m].out, fn, ": paged jobs ", k, " and ", m,
+                            " share the same base pointer");
+                continue;
+            }
             const bool self_in_place = k == m && jobs[k].in == jobs[k].out && jobs[k].in_ts == jobs[k].out_ts &&
                                        jobs[k].in_hs == jobs[k].out_hs;
             STRIX_CHECK(self_in_place || disjoint(outs[k], ins[m]), fn, ": job ", k, "'s out overlaps job ", m, "'s in");
@@ -814,6 +824,8 @@ namespace {
 struct KvArg {
     const void *k = nullptr, *v = nullptr;
     const Kv8View *q8 = nullptr;
+    const int32_t *block_table = nullptr;
+    int64_t page_stride = 0;
 };
 
 // Pointers, alignment and - for the 8-bit view - that it holds every row [0, pos0 + T): storage below g0, the tail
@@ -823,7 +835,11 @@ void check_kv(const char *fn, const KvArg &kv, int64_t capacity, const Attention
         STRIX_CHECK(kv.k != nullptr && kv.v != nullptr, fn, ": null K/V cache (k=", kv.k, ", v=", kv.v, ")");
         STRIX_CHECK(reinterpret_cast<uintptr_t>(kv.k) % 16 == 0 && reinterpret_cast<uintptr_t>(kv.v) % 16 == 0, fn,
                     ": K/V caches (", kv.k, ", ", kv.v, ") must be 16-byte aligned for vector loads");
-        STRIX_CHECK(capacity >= s.pos0 + s.T, fn, ": KV cache capacity ", capacity, " < pos0 + T = ", s.pos0 + s.T);
+        if (kv.block_table) {
+            STRIX_CHECK(capacity == 256 && kv.page_stride > 0, fn, ": paged KV requires page size 256 and page_stride > 0");
+        } else {
+            STRIX_CHECK(capacity >= s.pos0 + s.T, fn, ": KV cache capacity ", capacity, " < pos0 + T = ", s.pos0 + s.T);
+        }
         return;
     }
     const Kv8View &x = *kv.q8;
@@ -836,8 +852,12 @@ void check_kv(const char *fn, const KvArg &kv, int64_t capacity, const Attention
                 ": 8-bit K/V store / tail / new rows must be 16-byte aligned (", (const void *)x.store, ", ", x.tail_in,
                 ", ", x.k_new, ", ", x.v_new, ")");
     STRIX_CHECK(x.W == s.Hk * s.D, fn, ": 8-bit K/V view has rows of ", x.W, " values, the shape Hk * D = ", s.Hk * s.D);
-    STRIX_CHECK(x.capacity % kKv8Group == 0 && x.capacity >= s.pos0 + s.T, fn, ": 8-bit K/V capacity ", x.capacity,
-                ", expected a multiple of ", kKv8Group, " >= pos0 + T = ", s.pos0 + s.T);
+    if (x.block_table) {
+        STRIX_CHECK(x.capacity == 256 && x.page_stride > 0, fn, ": paged 8-bit K/V requires capacity 256 and page_stride > 0");
+    } else {
+        STRIX_CHECK(x.capacity % kKv8Group == 0 && x.capacity >= s.pos0 + s.T, fn, ": 8-bit K/V capacity ", x.capacity,
+                    ", expected a multiple of ", kKv8Group, " >= pos0 + T = ", s.pos0 + s.T);
+    }
     STRIX_CHECK(x.pos0 == s.pos0, fn, ": 8-bit K/V view is for a call at ", x.pos0, ", the shape's pos0 is ", s.pos0);
     STRIX_CHECK(x.capacity * x.W <= (int64_t)UINT32_MAX, fn, ": 8-bit K/V capacity ", x.capacity, " rows of ", x.W,
                 " values - over 2^32 codes, past the readers' 32-bit offsets (kv8_math::Kv8Reader)");
@@ -849,8 +869,9 @@ void check_kv(const char *fn, const KvArg &kv, int64_t capacity, const Attention
                     "(staged_k=", x.staged_k, ", staged_v=", x.staged_v, ")");
         STRIX_CHECK(a16(x.staged_k) && a16(x.staged_v), fn, ": staged K/V (", x.staged_k, ", ", x.staged_v,
                     ") must be 16-byte aligned");
-        STRIX_CHECK(x.staged_rows >= need && x.staged_rows <= x.capacity, fn, ": 8-bit K/V view stages ",
-                    x.staged_rows, " rows, the call's last query needs ", need, " (capacity ", x.capacity, ")");
+        STRIX_CHECK(x.staged_rows >= need && (x.block_table || x.staged_rows <= x.capacity), fn,
+                    ": 8-bit K/V view stages ", x.staged_rows, " rows, the call's last query needs ", need,
+                    " (capacity ", x.capacity, ")");
         // The WMMA kernel's staged loads take 32-bit byte offsets (StagedReader::ks_at); FP32 is the widest dtype.
         STRIX_CHECK(x.staged_rows * x.W * 4 <= (int64_t)UINT32_MAX, fn, ": 8-bit K/V view stages ", x.staged_rows,
                     " rows of ", x.W, " values - over 4 GiB a copy, past the kernels' 32-bit offsets");
@@ -865,7 +886,8 @@ void with_reader(const KvArg &kv, int64_t W, F &&f) {
         if (kv.q8 && kv.q8->staged_k) return f(kv8_math::StagedReader<T>(*kv.q8));
     }
     if (kv.q8) f(kv8_math::Kv8Reader<T>(*kv.q8));
-    else f(kv8_math::PlainReader<T>{static_cast<const T *>(kv.k), static_cast<const T *>(kv.v), W});
+    else f(kv8_math::PlainReader<T>{static_cast<const T *>(kv.k), static_cast<const T *>(kv.v), W, kv.block_table,
+                                   kv.page_stride});
 }
 
 // The staged copy holds K in F16 for the WMMA kernel's F16 scores (kv8_dequant k_f16); the vector kernels read BF16.
@@ -929,9 +951,9 @@ void attention_impl(const void *q, const void *gate, const KvArg &kv, int64_t ca
 
 void attention(const void *q, const void *gate, const void *k_cache, const void *v_cache, int64_t capacity,
                const AttentionShape &s, float scale, void *out, float *workspace, size_t workspace_bytes, Act act,
-               hipStream_t stream) {
-    attention_impl(q, gate, KvArg{k_cache, v_cache, nullptr}, capacity, s, scale, out, workspace, workspace_bytes, act,
-                   stream);
+               hipStream_t stream, const int32_t *block_table, int64_t page_stride) {
+    attention_impl(q, gate, KvArg{k_cache, v_cache, nullptr, block_table, page_stride}, capacity, s, scale, out,
+                   workspace, workspace_bytes, act, stream);
 }
 
 void attention(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s, float scale, void *out,
@@ -1003,9 +1025,9 @@ void attention_gathered_impl(const void *q, const void *gate, const KvArg &kv, i
 void attention_gathered(const void *q, const void *gate, const void *k_cache, const void *v_cache, int64_t capacity,
                         const AttentionShape &s, const int32_t *sel, const int32_t *nsel, int64_t sel_ld, float scale,
                         void *out, float *workspace, size_t workspace_bytes, uint32_t *err, Act act,
-                        hipStream_t stream) {
-    attention_gathered_impl(q, gate, KvArg{k_cache, v_cache, nullptr}, capacity, s, sel, nsel, sel_ld, scale, out,
-                            workspace, workspace_bytes, err, act, stream);
+                        hipStream_t stream, const int32_t *block_table, int64_t page_stride) {
+    attention_gathered_impl(q, gate, KvArg{k_cache, v_cache, nullptr, block_table, page_stride}, capacity, s, sel, nsel,
+                            sel_ld, scale, out, workspace, workspace_bytes, err, act, stream);
 }
 
 void attention_gathered(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s,
@@ -1133,9 +1155,9 @@ size_t attention_wmma_workspace_bytes(const AttentionShape &s) {
 
 void attention_wmma(const void *q, const void *gate, const void *k_cache, const void *v_cache, int64_t capacity,
                     const AttentionShape &s, float scale, void *out, float *workspace, size_t workspace_bytes, Act act,
-                    hipStream_t stream, AttnPrecision precision) {
-    attention_wmma_impl(q, gate, KvArg{k_cache, v_cache, nullptr}, capacity, s, scale, out, workspace, workspace_bytes,
-                        act, stream, precision);
+                    hipStream_t stream, AttnPrecision precision, const int32_t *block_table, int64_t page_stride) {
+    attention_wmma_impl(q, gate, KvArg{k_cache, v_cache, nullptr, block_table, page_stride}, capacity, s, scale, out,
+                        workspace, workspace_bytes, act, stream, precision);
 }
 
 void attention_wmma(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s, float scale,
@@ -1155,9 +1177,10 @@ size_t attention_gathered_wmma_workspace_bytes(const AttentionShape &s, int64_t 
 void attention_gathered_wmma(const void *q, const void *gate, const void *k_cache, const void *v_cache,
                              int64_t capacity, const AttentionShape &s, const int32_t *sel, const int32_t *nsel,
                              int64_t sel_ld, float scale, void *out, float *workspace, size_t workspace_bytes,
-                             uint32_t *err, Act act, hipStream_t stream, AttnPrecision precision) {
-    attention_gathered_wmma_impl(q, gate, KvArg{k_cache, v_cache, nullptr}, capacity, s, sel, nsel, sel_ld, scale, out,
-                                 workspace, workspace_bytes, err, act, stream, precision);
+                             uint32_t *err, Act act, hipStream_t stream, AttnPrecision precision,
+                             const int32_t *block_table, int64_t page_stride) {
+    attention_gathered_wmma_impl(q, gate, KvArg{k_cache, v_cache, nullptr, block_table, page_stride}, capacity, s, sel,
+                                 nsel, sel_ld, scale, out, workspace, workspace_bytes, err, act, stream, precision);
 }
 
 void attention_gathered_wmma(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s,

@@ -26,9 +26,16 @@ __device__ inline void flag(uint32_t *err, int64_t row, int64_t ch) {
 // tail_in (r < pos0: the rows before this call, tail_in row r - g0(pos0)) or from the new rows.
 template <typename T>
 __global__ void kv8_groups_kernel(const T *k_new, const T *v_new, int64_t new_ts, int64_t pos0, const T *tail_in,
-                                  int64_t gb, uint8_t *kc, uint32_t *kp, uint8_t *vc, uint32_t *vp, int64_t W,
-                                  uint32_t *err) {
+                                  int64_t gb, uint8_t *store, int64_t capacity, const int32_t *block_table,
+                                  int64_t page_stride, int64_t W, uint32_t *err) {
     const int64_t c = threadIdx.x, g = gb + blockIdx.x, r0 = g * kKv8Group, t0 = (pos0 / kKv8Group) * kKv8Group;
+    const int64_t rp0 = block_table ? (r0 & 255) : r0;
+    const int64_t gp = block_table ? (rp0 / kKv8Group) : g;
+    uint8_t *ps = block_table ? (store + (int64_t)block_table[r0 >> 8] * page_stride) : store;
+    uint8_t *kc = ps;
+    uint32_t *kp = reinterpret_cast<uint32_t *>(ps + capacity * W);
+    uint8_t *vc = ps + capacity * W + (capacity / kKv8Group) * W * 4;
+    uint32_t *vp = reinterpret_cast<uint32_t *>(vc + capacity * W);
     auto src = [&](bool is_k, int64_t r, int64_t ch) -> float {
         if (r < pos0) return ld(tail_in, (is_k ? 0 : kKv8Group * W) + (r - t0) * W + ch);
         return ld(is_k ? k_new : v_new, (r - pos0) * new_ts + ch);
@@ -44,13 +51,13 @@ __global__ void kv8_groups_kernel(const T *k_new, const T *v_new, int64_t new_ts
         bool ok = true;
         const uint32_t p = kv8_math::params(lo, hi, ok);
         if (!ok) flag(err, r0, c);
-        kp[g * W + c] = p;
+        kp[gp * W + c] = p;
 #pragma unroll
-        for (int i = 0; i < kKv8Group; ++i) kc[(r0 + i) * W + c] = kv8_math::code(x[i], p);
+        for (int i = 0; i < kKv8Group; ++i) kc[(rp0 + i) * W + c] = kv8_math::code(x[i], p);
     }
     // V: one block of one row.
     {
-        const int64_t nb = W / kKv8Block, r = r0 + c / nb, b0 = (c % nb) * kKv8Block;
+        const int64_t nb = W / kKv8Block, r = r0 + c / nb, rp = rp0 + c / nb, b0 = (c % nb) * kKv8Block;
         float x[kKv8Block], lo, hi;
 #pragma unroll
         for (int i = 0; i < kKv8Block; ++i) x[i] = src(false, r, b0 + i);
@@ -60,9 +67,9 @@ __global__ void kv8_groups_kernel(const T *k_new, const T *v_new, int64_t new_ts
         bool ok = true;
         const uint32_t p = kv8_math::params(lo, hi, ok);
         if (!ok) flag(err, r, b0);
-        vp[r * nb + c % nb] = p;
+        vp[rp * nb + c % nb] = p;
 #pragma unroll
-        for (int i = 0; i < kKv8Block; ++i) vc[r * W + b0 + i] = kv8_math::code(x[i], p);
+        for (int i = 0; i < kKv8Block; ++i) vc[rp * W + b0 + i] = kv8_math::code(x[i], p);
     }
 }
 
@@ -79,14 +86,16 @@ __global__ void kv8_tail_kernel(const T *k_new, const T *v_new, int64_t new_ts, 
 }
 
 template <typename T, bool KF16>
-__global__ void kv8_dequant_kernel(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, int64_t n, T *dk,
-                                   T *dv) {
+__global__ void kv8_dequant_kernel(const uint8_t *store, int64_t capacity, const int32_t *block_table,
+                                   int64_t page_stride, int64_t W, int64_t r0, int64_t n, T *dk, T *dv) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n * W) return;
-    const int64_t r = r0 + i / W, ch = i % W;
-    const uint8_t *kc = store;
-    const uint32_t *kp = reinterpret_cast<const uint32_t *>(store + capacity * W);
-    const uint8_t *vc = store + capacity * W + (capacity / kKv8Group) * W * 4;
+    const int64_t row = r0 + i / W, ch = i % W;
+    const uint8_t *ps = block_table ? (store + (int64_t)block_table[row >> 8] * page_stride) : store;
+    const int64_t r = block_table ? (row & 255) : row;
+    const uint8_t *kc = ps;
+    const uint32_t *kp = reinterpret_cast<const uint32_t *>(ps + capacity * W);
+    const uint8_t *vc = ps + capacity * W + (capacity / kKv8Group) * W * 4;
     const uint32_t *vp = reinterpret_cast<const uint32_t *>(vc + capacity * W);
     const float k = kv8_math::value(kc[r * W + ch], kp[(r / kKv8Group) * W + ch]);
     const float v = kv8_math::value(vc[r * W + ch], vp[r * (W / kKv8Block) + ch / kKv8Block]);
@@ -138,15 +147,16 @@ size_t kv8_tail_bytes(int64_t W, Act act) {
 
 void kv8_commit(const void *k_new, const void *v_new, int64_t new_ts, int64_t T, int64_t pos0, const void *tail_in,
                 void *tail_out, uint8_t *store, int64_t capacity, int64_t W, Act act, uint32_t *err,
-                hipStream_t stream) {
+                hipStream_t stream, const int32_t *block_table, int64_t page_stride) {
     const char *fn = "kv8_commit";
     const size_t es = es_of(fn, act);
     check_layout(fn, capacity, W);
     STRIX_CHECK(k_new && v_new && tail_out && store && err && (tail_in || pos0 % kKv8Group == 0), fn,
                 ": null pointer (k_new=", k_new, ", v_new=", v_new, ", tail_in=", tail_in, ", tail_out=", tail_out,
                 ", store=", (const void *)store, ", err=", (const void *)err, ")");
-    STRIX_CHECK(T >= 1 && pos0 >= 0 && pos0 + T <= capacity, fn, ": rows [", pos0, ", ", pos0 + T,
-                ") outside the capacity ", capacity);
+    STRIX_CHECK(T >= 1 && pos0 >= 0 && (block_table ? capacity == 256 : pos0 + T <= capacity), fn, ": rows [", pos0,
+                ", ", pos0 + T, ") outside the capacity ", capacity);
+    STRIX_CHECK(!block_table || page_stride > 0, fn, ": paged mode requires positive page_stride");
     STRIX_CHECK(new_ts >= W, fn, ": new-row stride ", new_ts, " < W = ", W);
     STRIX_CHECK(reinterpret_cast<uintptr_t>(store) % 16 == 0 && reinterpret_cast<uintptr_t>(tail_out) % 16 == 0 &&
                     reinterpret_cast<uintptr_t>(tail_in) % 16 == 0,
@@ -159,14 +169,12 @@ void kv8_commit(const void *k_new, const void *v_new, int64_t new_ts, int64_t T,
                     !overlaps(tail_out, tb, v_new, (size_t)((T - 1) * new_ts + W) * es),
                 fn, ": tail_out overlaps the new rows");
     const int64_t ga = pos0 / kKv8Group, gb = (pos0 + T) / kKv8Group, g1 = gb * kKv8Group, n = pos0 + T - g1;
-    uint8_t *kc = store, *vc = store + capacity * W + (capacity / kKv8Group) * W * 4;
-    uint32_t *kp = reinterpret_cast<uint32_t *>(store + capacity * W), *vp = reinterpret_cast<uint32_t *>(vc + capacity * W);
     if (act == Act::BF16) {
         const auto *kn = static_cast<const uint16_t *>(k_new), *vn = static_cast<const uint16_t *>(v_new),
                    *ti = static_cast<const uint16_t *>(tail_in);
         if (gb > ga)
             hipLaunchKernelGGL(kv8_groups_kernel<uint16_t>, dim3((unsigned)(gb - ga)), dim3((unsigned)W), 0, stream, kn,
-                               vn, new_ts, pos0, ti, ga, kc, kp, vc, vp, W, err);
+                               vn, new_ts, pos0, ti, ga, store, capacity, block_table, page_stride, W, err);
         if (n > 0)
             hipLaunchKernelGGL(kv8_tail_kernel<uint16_t>, dim3((unsigned)((2 * n * W + 255) / 256)), dim3(256), 0,
                                stream, kn, vn, new_ts, pos0, ti, static_cast<uint16_t *>(tail_out), g1, n, W);
@@ -175,7 +183,7 @@ void kv8_commit(const void *k_new, const void *v_new, int64_t new_ts, int64_t T,
                    *ti = static_cast<const float *>(tail_in);
         if (gb > ga)
             hipLaunchKernelGGL(kv8_groups_kernel<float>, dim3((unsigned)(gb - ga)), dim3((unsigned)W), 0, stream, kn,
-                               vn, new_ts, pos0, ti, ga, kc, kp, vc, vp, W, err);
+                               vn, new_ts, pos0, ti, ga, store, capacity, block_table, page_stride, W, err);
         if (n > 0)
             hipLaunchKernelGGL(kv8_tail_kernel<float>, dim3((unsigned)((2 * n * W + 255) / 256)), dim3(256), 0, stream,
                                kn, vn, new_ts, pos0, ti, static_cast<float *>(tail_out), g1, n, W);
@@ -189,7 +197,7 @@ void report_kv8_error(const uint32_t e[3], const char *what) {
 }
 
 void kv8_dequant(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, int64_t r1, void *dst_k, void *dst_v,
-                 Act act, bool k_f16, hipStream_t stream) {
+                 Act act, bool k_f16, hipStream_t stream, const int32_t *block_table, int64_t page_stride) {
     const char *fn = "kv8_dequant";
     es_of(fn, act);
     STRIX_CHECK(!k_f16 || act == Act::BF16, fn, ": F16 K (the WMMA attention's staging) needs BF16 activations, got "
@@ -197,19 +205,24 @@ void kv8_dequant(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, 
     check_layout(fn, capacity, W);
     STRIX_CHECK(store && dst_k && dst_v, fn, ": null pointer (store=", (const void *)store, ", dst_k=", dst_k,
                 ", dst_v=", dst_v, ")");
-    STRIX_CHECK(r0 >= 0 && r0 <= r1 && r1 <= capacity, fn, ": rows [", r0, ", ", r1, ") outside [0, ", capacity, ")");
+    STRIX_CHECK(r0 >= 0 && r0 <= r1 && (block_table ? capacity == 256 : r1 <= capacity), fn, ": rows [", r0, ", ", r1,
+                ") outside [0, ", capacity, ")");
+    STRIX_CHECK(!block_table || page_stride > 0, fn, ": paged mode requires positive page_stride");
     const int64_t n = r1 - r0;
     if (n == 0) return;
     const dim3 grid((unsigned)((n * W + 255) / 256));
     if (k_f16)
         hipLaunchKernelGGL(HIP_KERNEL_NAME(kv8_dequant_kernel<uint16_t, true>), grid, dim3(256), 0, stream, store,
-                           capacity, W, r0, n, static_cast<uint16_t *>(dst_k), static_cast<uint16_t *>(dst_v));
+                           capacity, block_table, page_stride, W, r0, n, static_cast<uint16_t *>(dst_k),
+                           static_cast<uint16_t *>(dst_v));
     else if (act == Act::BF16)
         hipLaunchKernelGGL(HIP_KERNEL_NAME(kv8_dequant_kernel<uint16_t, false>), grid, dim3(256), 0, stream, store,
-                           capacity, W, r0, n, static_cast<uint16_t *>(dst_k), static_cast<uint16_t *>(dst_v));
+                           capacity, block_table, page_stride, W, r0, n, static_cast<uint16_t *>(dst_k),
+                           static_cast<uint16_t *>(dst_v));
     else
         hipLaunchKernelGGL(HIP_KERNEL_NAME(kv8_dequant_kernel<float, false>), grid, dim3(256), 0, stream, store,
-                           capacity, W, r0, n, static_cast<float *>(dst_k), static_cast<float *>(dst_v));
+                           capacity, block_table, page_stride, W, r0, n, static_cast<float *>(dst_k),
+                           static_cast<float *>(dst_v));
     STRIX_HIP_CHECK(hipGetLastError(), fn, ": launch (rows [", r0, ", ", r1, "), W = ", W, ")");
 }
 

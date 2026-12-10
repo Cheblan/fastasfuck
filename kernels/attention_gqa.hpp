@@ -56,6 +56,9 @@ struct NormRopeJob {
     void *out = nullptr;
     int64_t out_ts = 0, out_hs = 0, heads = 0, D = 0;
     const float *w = nullptr;
+    const int32_t *out_block_table = nullptr;
+    int64_t out_page_stride = 0;
+    int64_t out_pos0 = 0;
 };
 constexpr int kMaxNormRopeJobs = 5;
 void qk_norm_rope_jobs(const NormRopeJob *jobs, int n, int64_t T, float eps, int64_t rot_dim, int64_t pos0,
@@ -77,7 +80,7 @@ size_t attention_workspace_bytes(const AttentionShape &s);
 // models); Hq % Hk == 0 with Hq/Hk <= 16 (0.8B: 4, target: 12).
 void attention(const void *q, const void *gate, const void *k_cache, const void *v_cache, int64_t capacity,
                const AttentionShape &s, float scale, void *out, float *workspace, size_t workspace_bytes, Act act,
-               hipStream_t stream);
+               hipStream_t stream, const int32_t *block_table = nullptr, int64_t page_stride = 0);
 // The same over the 8-bit K/V cache (kernels/kv8.hpp): kv holds rows [0, pos0 + T) - each query at position p
 // reads the groups complete at p from the 8-bit storage and rows from kv8_math::exact_from(p) on from the tail
 // before the call / the call's new rows - and kv.capacity stands for the cache's. Values read are the
@@ -96,7 +99,7 @@ size_t attention_gathered_workspace_bytes(const AttentionShape &s, int64_t sel_l
 void attention_gathered(const void *q, const void *gate, const void *k_cache, const void *v_cache, int64_t capacity,
                         const AttentionShape &s, const int32_t *sel, const int32_t *nsel, int64_t sel_ld, float scale,
                         void *out, float *workspace, size_t workspace_bytes, uint32_t *err, Act act,
-                        hipStream_t stream);
+                        hipStream_t stream, const int32_t *block_table = nullptr, int64_t page_stride = 0);
 void attention_gathered(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s,
                         const int32_t *sel, const int32_t *nsel, int64_t sel_ld, float scale, void *out,
                         float *workspace, size_t workspace_bytes, uint32_t *err, Act act, hipStream_t stream);
@@ -114,7 +117,8 @@ enum class AttnPrecision { Exact, Fast };
 size_t attention_wmma_workspace_bytes(const AttentionShape &s);
 void attention_wmma(const void *q, const void *gate, const void *k_cache, const void *v_cache, int64_t capacity,
                     const AttentionShape &s, float scale, void *out, float *workspace, size_t workspace_bytes, Act act,
-                    hipStream_t stream, AttnPrecision precision = AttnPrecision::Exact);
+                    hipStream_t stream, AttnPrecision precision = AttnPrecision::Exact,
+                    const int32_t *block_table = nullptr, int64_t page_stride = 0);
 void attention_wmma(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s, float scale,
                     void *out, float *workspace, size_t workspace_bytes, Act act, hipStream_t stream,
                     AttnPrecision precision = AttnPrecision::Exact);
@@ -123,7 +127,8 @@ void attention_gathered_wmma(const void *q, const void *gate, const void *k_cach
                              int64_t capacity, const AttentionShape &s, const int32_t *sel, const int32_t *nsel,
                              int64_t sel_ld, float scale, void *out, float *workspace, size_t workspace_bytes,
                              uint32_t *err, Act act, hipStream_t stream,
-                             AttnPrecision precision = AttnPrecision::Exact);
+                             AttnPrecision precision = AttnPrecision::Exact, const int32_t *block_table = nullptr,
+                             int64_t page_stride = 0);
 void attention_gathered_wmma(const void *q, const void *gate, const Kv8View &kv, const AttentionShape &s,
                              const int32_t *sel, const int32_t *nsel, int64_t sel_ld, float scale, void *out,
                              float *workspace, size_t workspace_bytes, uint32_t *err, Act act, hipStream_t stream,

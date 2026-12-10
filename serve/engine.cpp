@@ -155,16 +155,6 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
     }
     stats_.slots = n, stats_.slot_request.assign((size_t)n, 0), stats_.slot_live_tokens.assign((size_t)n, 0);
     stats_.slot_snapshot_pos.assign((size_t)n, -1);
-    // The prompt cache's cue that parked records wait for their pages to go back (PromptCache::set_retired_hook):
-    // wakes an idle worker, which drains through the arbiter like any device work. Cleared first in ~Engine.
-    if (cache_ && be_.paged_states())
-        cache_->set_retired_hook([this] {
-            {
-                std::lock_guard<std::mutex> lock(mu_);
-                drain_wanted_ = true;
-            }
-            cv_.notify_all();
-        });
     for (auto &sl : slots_) sl->thread = std::thread([this, s = sl.get()] { worker(*s); });
 }
 
@@ -176,7 +166,6 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, PromptCache *cache, flo
       }()) {}
 
 Engine::~Engine() {
-    if (cache_) cache_->set_retired_hook({});  // first: waits out a running call; after it the writer never calls the engine
     {
         std::lock_guard<std::mutex> lock(mu_);
         stop_ = true;
@@ -197,18 +186,6 @@ Engine::~Engine() {
                 flush_pending_turn(*sl, "the server stops");
             } catch (const std::exception &ex) {
                 slog(LogLevel::Error, "engine shutdown: slot %d's held Turn: %s", sl->index, ex.what());
-            }
-    // The last drain: the writer retires parked records at any time, and once the cache is gone nothing
-    // else will hand them back. The workers are joined (nothing contends) and the backend that owns the
-    // pages outlives the cache by the server's declaration order, so releasing here is sound. Never throw
-    // from a destructor: a refusal is a bug, and it is logged instead of propagating.
-    if (cache_ && be_.paged_states())
-        for (const int64_t id : cache_->take_retired())
-            try {
-                be_.release_parked(0, id);
-            } catch (const std::exception &ex) {
-                slog(LogLevel::Error, "engine shutdown: releasing parked record %lld failed: %s", (long long)id,
-                     ex.what());
             }
 }
 
@@ -489,23 +466,8 @@ void Engine::worker(Slot &sl) {
         {
             std::unique_lock<std::mutex> lock(mu_);
             cv_.wait(lock, [&] {
-                return stop_ || sl.job != nullptr || drain_wanted_;
+                return stop_ || sl.job != nullptr;
             });
-            if (sl.job == nullptr && !stop_ && drain_wanted_) {
-                // The prompt cache retired parked records while no request ran (its margin watch evicted them,
-                // or an eviction write finished): give their pages back now, not at the next request - another
-                // process wanting RAM is why the watch evicted.
-                drain_wanted_ = false;
-                lock.unlock();
-                try {
-                    drain_parked(sl);
-                } catch (const std::exception &ex) {
-                    slog(LogLevel::Error, "slot %d: releasing retired parked records while idle failed: %s - the "
-                         "slot resets before its next job", sl.index, ex.what());
-                    sl.needs_reset = true;
-                }
-                continue;
-            }
             if (sl.job == nullptr) return;  // stopping: an assigned job still runs
             job = std::move(sl.job);
         }
@@ -649,58 +611,6 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
         const int64_t sp = sl.be->snapshot_pos(slot);
         if (sp > best && sp <= lcp && sp < P && sl.be->can_restore_snapshot(slot)) best = sp, how = slot;
     }
-    // A resume point past the in-memory states and every entry (point_wins): its small half over K/V that holds
-    // its tokens - this slot's live state (the conversation's previous version), else an entry of the same
-    // conversation loaded first (a parked one maps its pages back; a copy is imported). The rows past the point
-    // are that longer state's and are overwritten as the prompt goes on. Nothing holds its K/V: the usual resume.
-    if (kp > best && point_wins) {
-        const double t0 = now_s();
-        const bool live = lcp >= kp && sl.be->pos() >= kp;  // (re-checked: the held Turn's save may have reset it)
-        std::string over;
-        size_t bytes = 0;
-        bool ram = true;
-        const bool done = cache_->with_point(prompt, kp, [&](const HostBuffer &small) {
-            if (live) {
-                over = "the slot's live K/V (" + fmt_n(sl.be->pos()) + " tokens)";
-            } else {
-                const std::vector<int32_t> d = cache_->donor(prompt, kp);
-                if (d.empty()) return;
-                const int64_t dn = (int64_t)d.size();
-                bool paged = false, loaded = false;
-                if (cache_->with_paged(d, dn, [&](const HostBuffer &ds, const PagedState &rec) {
-                        sl.be->resume_paged(ds, rec, dn);
-                        bytes += ds.size() + rec.bytes();
-                        paged = true;
-                    }))
-                    loaded = true;
-                else
-                    loaded = cache_->with_state(d, dn, [&](const HostBuffer &state, int64_t from, int64_t to) {
-                        sl.be->import_state(state, to, from);
-                        bytes += state.size();
-                    }, &ram);
-                if (!loaded) return;
-                over = (paged ? "a parked entry's K/V pages (" : "the K/V of an entry (") + fmt_n(dn) + " tokens, " +
-                       (ram ? "RAM" : "disk") + ")";
-            }
-            sl.be->resume_small(small, kp);
-            bytes += small.size();
-        });
-        if (done && !over.empty()) {
-            if (log_enabled(LogLevel::Debug))
-                slog_event(LogLevel::Debug, "resume", "%s of %s tokens from a resume point (a message boundary) over %s; "
-                           "%s MB loaded in %s ms", fmt_n(kp).c_str(), fmt_n(P).c_str(), over.c_str(),
-                           fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
-            sl.seq.assign(prompt.begin(), prompt.begin() + kp);
-            src = ram ? kResumeRam : kResumeDisk;
-            return kp;
-        }
-        // Not used: nothing holds the point's K/V any more, or the point left RAM since the lookup. Either way the
-        // slot is unchanged (a donor loads only inside with_point, after the point is pinned, and a failed lookup
-        // loads nothing), so the usual resume below still holds.
-        if (done && log_enabled(LogLevel::Debug))
-            slog_event(LogLevel::Debug, "resume", "a resume point at %s tokens: no live state or entry holds its K/V",
-                       fmt_n(kp).c_str());
-    }
     // In the prompt cache (RAM, else disk), if it covers more.
     if (cache_) {
         const int64_t dn = cache_->best(prompt, P - 1);
@@ -709,22 +619,8 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
             size_t bytes = 0;
             bool ram = false;
             int64_t delta_from = 0;
-            // A parked entry in the cache's RAM comes back as pages, not bytes: the slot maps them into its
-            // next generation and imports only the small state over them (no multi-GB read, no copy - the point
-            // of the exercise). with_state would refuse it by name, so the paged form is asked first; a miss
-            // there means the entry is on disk (its file has the whole state, being written, or plain RAM -
-            // with_state waits for a write that is running). The resume SPENDS the record, so with_paged's
-            // default `consumed` applies: the entry gives up its paged half in the same pin (what is left is
-            // its file, or nothing) - no second request can hit a spent record.
-            bool paged = false;
-            if (cache_->with_paged(prompt, dn, [&](const HostBuffer &small, const PagedState &rec) {
-                    sl.be->resume_paged(small, rec, dn);
-                    bytes += small.size() + rec.bytes();
-                    paged = true;
-                }))
-                ram = true;
-            const bool loaded = paged || cache_->with_state(prompt, dn, [&](const HostBuffer &state, int64_t from,
-                                                                           int64_t to) {
+            const bool loaded = cache_->with_state(prompt, dn, [&](const HostBuffer &state, int64_t from,
+                                                                   int64_t to) {
                 sl.be->import_state(state, to, from);  // a delta entry: its base (0, base), then the delta (base, dn)
                 bytes += state.size();
                 if (from > 0) delta_from = from;
@@ -732,9 +628,8 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
             if (loaded) {
                 if (log_enabled(LogLevel::Debug)) {
                     const std::string what =
-                        paged                 ? "a parked conversation (its K/V pages mapped back)"
-                          : delta_from > 0    ? "the entry of " + fmt_n(delta_from) + " tokens + a delta"
-                                              : std::string("a whole entry");
+                        delta_from > 0 ? "the entry of " + fmt_n(delta_from) + " tokens + a delta"
+                                       : std::string("a whole entry");
                     slog_event(LogLevel::Debug, "resume", "%s of %s tokens from the prompt cache's %s: %s, %s MB loaded "
                                "in %s ms", fmt_n(dn).c_str(), fmt_n(P).c_str(), ram ? "RAM" : "disk", what.c_str(),
                                fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
@@ -852,87 +747,14 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
     // which is the multi-GB copy per conversation switch this removes from the request path. Turn only, and always
     // whole: the record covers the slot's entire mapped K/V and is good for one hand-back, so the request's three
     // saves cannot share it (a second park of the same slot finds no pages and refuses), and the shallower entries
-    // keep the copy route - which must run before this: a park takes the slot's conversation out, and the export of
-    // a snapshot whose K/V is gone is refused. park_budget_left() is the route question (the atomic refusal inside
-    // the park stays an error, not a control signal).
-    // A Turn a delta could cover (base_n > 0) is held and parked whole too: as a delta copy it came back as its
-    // base's whole state imported plus the delta - multi-GB through host memory on every switch back - where the
-    // parked one maps its pages back.
-    const bool parkable =
-        allow_park && kind == PromptCache::Kind::Turn && sl.be->paged_states() && sl.be->park_budget_left();
-    if (parkable && hold_turn) {
-        // Held, not parked yet: a park spends a K/V generation, and the next turn of the same conversation - the
-        // usual next request - would spend another mapping it back. So the Turn stays in the slot, live, and goes
-        // to the cache only when another conversation needs the slot (resume_point) or the server stops (~Engine).
-        // A continuing conversation spends no generation at all.
-        sl.pending.tokens.assign(tokens, tokens + n);
-        sl.pending.one_shot = one_shot, sl.pending.req_id = req_id;
-        if (log_enabled(LogLevel::Debug))
-            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: held in the slot (to the prompt cache when another "
-                       "conversation needs the slot)", what, fmt_n(n).c_str());
-        return false;
-    }
-    // At the switch: a small state is copied (Options::park_min_bytes - no parked generation spent, less RAM than
-    // its pages), a deep one parked whole.
-    const uint64_t copy_bytes = parkable ? sl.be->snapshot_bytes(slot, 0) : 0;
-    if (parkable && copy_bytes <= options_.park_min_bytes && log_enabled(LogLevel::Debug))
-        slog_event(LogLevel::Debug, "cache", "%s, %s tokens: copied, not parked (%s MB whole: a copy this small spends "
-                   "no parked generation and holds less RAM than the pages)", what, fmt_n(n).c_str(),
-                   fmt_rate(copy_bytes / 1e6, 0).c_str());
-    if (parkable && copy_bytes > options_.park_min_bytes) {
-        PagedSnapshot ps;
-        try {
-            ps = sl.be->park_snapshot(slot);  // parks the pages AND leaves the slot cold
-        } catch (const std::exception &ex) {
-            // Expected: the shared parked budget ran out between the route question and the park (another slot
-            // took the last generation) - park_kv refuses before touching anything, so the slot still holds the
-            // conversation and the copy below saves it. A park_snapshot that throws AFTER the park released its
-            // record itself and left the slot cold; the copy then finds no restorable snapshot and fails the
-            // request clean (no wrong state is ever saved).
-            slog_event(LogLevel::Warning, "cache", "%s, %s tokens: not parked (%s) - saving the copy instead", what,
-                       fmt_n(n).c_str(), ex.what());
-        }
-        if (!ps.paged.empty()) {
-            // The slot is cold now - its conversation lives on only in the record - so the engine's own claim
-            // about it goes too (a stale sl.seq would make a later prompt look like a continuation of live state
-            // that is not there).
-            sl.seq.clear();
-            if (ps.n != n) {  // can't happen (nothing forwards between the save point and here) - but if it did,
-                              // the record describes another state than the key: give it back, never store it
-                const int64_t id = ps.paged.parked_id;
-                try {
-                    sl.be->release_parked(id);
-                } catch (const std::exception &ex) {
-                    slog(LogLevel::Error, "Engine::save_state: releasing parked record %lld failed: %s", (long long)id,
-                         ex.what());
-                }
-                STRIX_CHECK(false, "Engine::save_state: the ", what, " park left the snapshot at ", ps.n,
-                            " tokens, the save point is ", n, " - the record was released, nothing saved");
-            }
-            const double ms = (now_s() - t_e) * 1e3;
-            const LogLevel level = ms > 500 ? LogLevel::Warning : LogLevel::Debug;
-            if (log_enabled(level))
-                slog_event(level, "cache", "%s, %s tokens -> RAM (parked)%s: %s GB of K/V pages + %s MB small handed "
-                           "over, no copy, %s ms", what, fmt_n(n).c_str(),
-                           one_shot ? " only (a one-shot request: never written to disk)" : "",
-                           fmt_rate(ps.paged.bytes() / 1e9, 1).c_str(), fmt_rate(ps.small.size() / 1e6, 0).c_str(),
-                           fmt_rate(ms, 0).c_str());
-            return cache_->put_paged(std::vector<int32_t>(tokens, tokens + n), kind, std::move(ps.small),
-                                     std::move(ps.paged), one_shot, 0, req_id);
-        }
-    }
-    // The replaced turn's buffer first (grown by this turn's few MB), else a spare: a fresh multi-GB buffer costs
-    // ~100 ms per GB of page population on the request path.
+    (void)hold_turn;
+    (void)allow_park;
     HostBuffer state = kind == PromptCache::Kind::System ? HostBuffer() : cache_->take_replaced_buffer(tokens, n, base_n);
     if (state.capacity() == 0) state = cache_->take_buffer();
-    // Room before the buffer grows (PromptCache::make_room_for): else no save - never past the margin. Parked
-    // records the room rule retires go back right here (this thread may hand the GPU work to the arbiter).
     const uint64_t want = sl.be->snapshot_bytes(slot, base_n);
     PromptCache::RoomGrant room;
     if (want > state.capacity()) {
-        room = cache_->make_room_for(want - state.capacity(), [&](const std::vector<int64_t> &ids) {
-            for (const int64_t id : ids) sl.be->release_parked(id);
-        });
+        room = cache_->make_room_for(want - state.capacity());
         if (!room) {
             if (log_enabled(LogLevel::Warning))
                 slog_event(LogLevel::Warning, "cache",
@@ -962,40 +784,13 @@ bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, Pr
 }
 
 bool Engine::points_on(const Slot &sl) const {
-    return cache_ != nullptr && cache_->options().max_points > 0 && cache_->options().ram_tier && sl.be->small_states();
+    (void)sl;
+    return false;
 }
 
 bool Engine::save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, const char *what, int64_t req_id) {
-    STRIX_CHECK(cache_ != nullptr && tokens != nullptr && n >= 1, "Engine::save_point: cache ", (const void *)cache_,
-                ", tokens ", (const void *)tokens, ", n = ", n);
-    const std::vector<int32_t> key(tokens, tokens + n);
-    if (cache_->best_point(key, n) == n) return false;  // held already (an earlier request saved it)
-    const char *skip = sl.be->snapshot_pos(slot) != n     ? "no snapshot there"
-                       : !sl.be->can_restore_snapshot(slot) ? "snapshot no longer valid"
-                                                            : nullptr;
-    if (skip) {
-        if (log_enabled(LogLevel::Debug))
-            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: not saved - %s", what, fmt_n(n).c_str(), skip);
-        return false;
-    }
-    const double t0 = now_s();
-    const uint64_t want = sl.be->small_snapshot_bytes(slot);
-    if (!cache_->make_room_for(want, [&](const std::vector<int64_t> &ids) {
-            for (const int64_t id : ids) sl.be->release_parked(id);
-        })) {
-        if (log_enabled(LogLevel::Debug))
-            slog_event(LogLevel::Debug, "cache", "%s, %s tokens: not saved - no room in RAM for %s MB", what,
-                       fmt_n(n).c_str(), fmt_rate(want / 1e6, 0).c_str());
-        return false;
-    }
-    HostBuffer small;
-    sl.be->export_small_snapshot(slot, small);
-    const size_t bytes = small.size();
-    const bool put = cache_->put_point(key, std::move(small), req_id);
-    if (log_enabled(LogLevel::Debug))
-        slog_event(LogLevel::Debug, "cache", "%s, %s tokens -> RAM (%s MB small state, %s ms)", what, fmt_n(n).c_str(),
-                   fmt_rate(bytes / 1e6, 0).c_str(), fmt_rate((now_s() - t0) * 1e3, 0).c_str());
-    return put;
+    (void)sl; (void)tokens; (void)slot; (void)n; (void)what; (void)req_id;
+    return false;
 }
 
 void Engine::flush_pending_turn(Slot &sl, const char *why, bool allow_park) {
@@ -1004,9 +799,9 @@ void Engine::flush_pending_turn(Slot &sl, const char *why, bool allow_park) {
     sl.pending = PendingTurn();
     STRIX_CHECK(cache_ != nullptr, "Engine::flush_pending_turn: a held Turn without a prompt cache");
     const int64_t n = (int64_t)pt.tokens.size();
-    if (log_enabled(LogLevel::Debug))
-        slog_event(LogLevel::Debug, "cache", "the held Turn of %s tokens (request %lld) goes to the prompt cache: %s",
-                   fmt_n(n).c_str(), (long long)pt.req_id, why);
+        if (log_enabled(LogLevel::Debug))
+            slog_event(LogLevel::Debug, "cache", "the held Turn of %s tokens (request %lld) goes to the prompt cache: %s",
+                       fmt_n(n).c_str(), (long long)pt.req_id, why);
     try {
         save_state(sl, pt.tokens.data(), LmBackend::kTurnSlot, n, PromptCache::Kind::Turn,
                    "the held turn", pt.one_shot, pt.req_id, /*hold_turn=*/false, allow_park);
@@ -1018,15 +813,6 @@ void Engine::flush_pending_turn(Slot &sl, const char *why, bool allow_park) {
         sl.seq.clear();
         sl.be->reset();
     }
-}
-
-void Engine::drain_parked(Slot &sl) {
-    if (cache_ == nullptr) return;
-    // The parked ids the cache no longer holds go back to the session that carved them - HIP work, so it
-    // runs here on the slot's worker, through the arbiter like any other device work (release_parked).
-    // A refusal is a bug (a spent or foreign id - the session checks loudly), not a condition to route
-    // around: let it throw, the worker's guard fails this request clean and resets.
-    for (const int64_t id : cache_->take_retired()) sl.be->release_parked(id);
 }
 
 namespace {
@@ -1401,10 +1187,6 @@ void Engine::run(Job &job, Slot &sl) {
             std::lock_guard<std::mutex> lock(mu_);
             sl.user_pos = -1;
         }
-        // Parked records retired since the last drain go back now, before this request's K/V growth asks
-        // the prompt cache for RAM those pages still hold (they are not cache entries any more - only a
-        // drain can free them).
-        drain_parked(sl);
         // Image prompt (vision, Phase D): resume / cache matching and sl.seq run on the key stream (image_pad
         // runs replaced by content-derived pseudo ids, serve/vision_request.cpp), the forwards on the real
         // ids. Text prompts: both are req.prompt - the path is bit-identical and allocation-free.
@@ -1633,7 +1415,6 @@ void Engine::run(Job &job, Slot &sl) {
                 if (save_sys) save(LmBackend::kSystemSlot, sys, PromptCache::Kind::System, "the system prompt's end");
                 if (ust >= 0) save(LmBackend::kUserSlot, ust, PromptCache::Kind::Checkpoint, "the last user message's start");
                 save(LmBackend::kTurnSlot, cut, PromptCache::Kind::Turn, "the prewarmed prompt");
-                drain_parked(sl);
                 std::lock_guard<std::mutex> lock(mu_);
                 stats_.export_seconds += now_s() - t0;
             }
@@ -2426,10 +2207,6 @@ void Engine::run(Job &job, Slot &sl) {
             // includes it never matches again. The turn itself is a plain Turn, replaced by the tool loop's next.
             if (ust >= 0) save(LmBackend::kUserSlot, ust, PromptCache::Kind::Checkpoint, "the last user message's start");
             save(LmBackend::kTurnSlot, cut, PromptCache::Kind::Turn, "the reply's start");
-            // Hand back the records this request's saves made redundant (the Turn entry a new Turn replaced,
-            // a consumed one a write finished) now, not at the next request: their pages are RAM this
-            // machine wants back.
-            drain_parked(sl);
             std::lock_guard<std::mutex> lock(mu_);
             stats_.export_seconds += now_s() - t0;
         }

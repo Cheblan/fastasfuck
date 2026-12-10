@@ -21,7 +21,7 @@ namespace strix {
 
 Qwen4ExpBackend::Qwen4ExpBackend(const Qwen4ExpModel &model, int64_t capacity, int64_t chunk, bool use_mtp,
                                  int64_t mtp_vocab, const PrecisionOptions &precision, KvFormat kv, int64_t n_seqs,
-                                 int64_t kv_generations)
+                                 int64_t kv_generations, int64_t pool_capacity)
     : model_(model),
       capacity_(capacity),
       chunk_(chunk),
@@ -30,7 +30,8 @@ Qwen4ExpBackend::Qwen4ExpBackend(const Qwen4ExpModel &model, int64_t capacity, i
       precision_(precision),
       kv_(kv),
       n_seqs_(n_seqs),
-      kv_generations_(kv_generations) {
+      kv_generations_(kv_generations),
+      pool_capacity_(pool_capacity) {
     STRIX_CHECK(mtp_vocab >= 0, "Qwen4ExpBackend: mtp_vocab ", mtp_vocab, ", expected >= 0 (0 = the whole vocabulary)");
     build_session();
 }
@@ -39,7 +40,7 @@ void Qwen4ExpBackend::build_session() {
     STRIX_CHECK(session_ == nullptr && snapshots_.empty(), "Qwen4ExpBackend::build_session: a session (",
                 session_ != nullptr, ") or its snapshots (", snapshots_.size(), ") are still there");
     session_ = std::make_unique<Qwen4ExpSession>(model_, capacity_, chunk_, PrefillMath::WmmaBf16, mtp_, kv_, n_seqs_,
-                                                 kv_generations_);
+                                                 kv_generations_, pool_capacity_);
     for (int k = 0; k < (int)n_seqs_; ++k) {  // each conversation's own snapshot slots (a snapshot belongs to one state)
         snapshots_.emplace_back();
         for (int i = 0; i < 4; ++i) snapshots_.back().push_back(session_->make_snapshot(k));
@@ -101,14 +102,6 @@ BackendStats Qwen4ExpBackend::backend_stats() const {
     const Qwen4ExpSession::VisionStats v = session_->vision_stats();
     s.vision_images = v.images, s.vision_patches = v.patches, s.vision_merged_tokens = v.merged_tokens;
     s.vision_tower_seconds = v.tower_seconds, s.vision_tower_max_seconds = v.tower_max_seconds;
-    const int64_t gens = session_->kv_layout().generations;
-    for (int64_t k = 0; k < session_->n_slots(); ++k) {
-        s.kv_generation_used.push_back(session_->kv_generation((int)k));
-        s.kv_generation_capacity.push_back(gens);
-    }
-    // The shared parked budget: one counter across every slot (a park takes it in order, nothing refunds it).
-    s.parked_generation_used = session_->parked_generations_used();
-    s.parked_generation_capacity = session_->parked_generation_capacity();
     return s;
 }
 
@@ -133,83 +126,6 @@ uint64_t Qwen4ExpBackend::snapshot_bytes(int seq, int slot, int64_t from) const 
 
 void Qwen4ExpBackend::import_state(int seq, const HostBuffer &state, int64_t n, int64_t from) {
     session_->import_state(seq, state.data(), state.size(), n, from);
-}
-
-PagedSnapshot Qwen4ExpBackend::park_snapshot(int seq, int slot) {
-    STRIX_CHECK(paged_states(), "Qwen4ExpBackend::park_snapshot: this session has no parked budget ("
-                "kv-generations ", session_->kv_layout().generations, ") - there is nowhere to park a "
-                "conversation's pages");
-    const Qwen4ExpSnapshot &s = snap(seq, slot);
-    STRIX_CHECK(s.pos() >= 1, "Qwen4ExpBackend::park_snapshot: slot ", slot, " of seq ", seq, " was never saved");
-    const int64_t n = s.pos();
-    // The whole paged K/V of this conversation goes, not the rows up to n: the paged arrays are what the record
-    // can name, and a snapshot saved below the slot's position (a checkpoint) has rows past n that come along
-    // for the ride. They cost RAM while the entry lives; a resume that lands at n overwrites them, so the
-    // state the file describes stays exactly the state the file describes.
-    PagedSnapshot out;
-    out.n = n;
-    // The small half first: the park takes the K/V out of the slot, and a snapshot whose K/V is gone is no
-    // longer restorable (export_small_state refuses it rather than rebuild parts of a state that cannot be
-    // resumed), so there is exactly one order these two halves can be read in.
-    out.small.resize(session_->small_state_bytes(n));
-    session_->export_small_state(seq, s, out.small.data(), out.small.size());
-    // Park AND cold: from here the conversation lives on only in the record, so the slot must stop claiming it
-    // (Engine::resume_point tests be->pos() == lcp and would otherwise resume onto empty pages). A caller that means to keep using the slot wants the raw park_kv instead.
-    const int64_t id = session_->park_and_cold(seq, "parked K/V slot " + std::to_string(slot) + " of seq " +
-                                               std::to_string(seq));
-    try {
-        out.paged = session_->paged_state(id, n);  // checked where it is made: the ranges tile the pack's paged half
-    } catch (...) {
-        // The pages are out of the slot and nobody but this frame knows the id: give them back before the
-        // throw, else they stay held (and the parked generation spent) until the process ends. The slot stays
-        // cold - the caller's copy route then finds no restorable snapshot and fails the request clean.
-        try {
-            session_->release_parked(id);
-        } catch (const std::exception &ex) {
-            slog(LogLevel::Error, "Qwen4ExpBackend::park_snapshot: releasing parked id %lld after a failed byte map "
-                 "failed too: %s", (long long)id, ex.what());
-        }
-        throw;
-    }
-    return out;
-}
-
-void Qwen4ExpBackend::resume_paged(int seq, const HostBuffer &small, const PagedState &paged, int64_t n) {
-    STRIX_CHECK(!paged.empty(), "Qwen4ExpBackend::resume_paged: no parked record - a whole state resumes with "
-                "import_state");
-    STRIX_CHECK(paged.state_bytes == session_->state_bytes(n, 0), "Qwen4ExpBackend::resume_paged: the record "
-                "describes ", paged.state_bytes, " state bytes, position ", n, " wants ",
-                session_->state_bytes(n, 0));
-    const size_t want = session_->small_state_bytes(n);
-    STRIX_CHECK(small.size() == want, "Qwen4ExpBackend::resume_paged: ", small.size(), " small bytes, position ",
-                n, " wants ", want);
-    session_->resume_parked(seq, paged.parked_id);  // the pages into this slot's next generation (spends the id)
-    session_->import_small_state(seq, small.data(), small.size(), n);  // and the rest of the state over them
-}
-
-uint64_t Qwen4ExpBackend::small_snapshot_bytes(int seq, int slot) const {
-    const Qwen4ExpSnapshot &s = snap(seq, slot);
-    STRIX_CHECK(s.pos() >= 1, "Qwen4ExpBackend::small_snapshot_bytes: slot ", slot, " of seq ", seq, " was never saved");
-    return (uint64_t)session_->small_state_bytes(s.pos());
-}
-
-void Qwen4ExpBackend::export_small_snapshot(int seq, int slot, HostBuffer &out) {
-    const Qwen4ExpSnapshot &s = snap(seq, slot);
-    STRIX_CHECK(s.pos() >= 1, "Qwen4ExpBackend::export_small_snapshot: slot ", slot, " of seq ", seq, " was never saved");
-    out.resize(session_->small_state_bytes(s.pos()));
-    session_->export_small_state(seq, s, out.data(), out.size());  // refuses a snapshot whose K/V is gone
-}
-
-// The small half over the K/V the seq holds: the same import a parked resume does after mapping its pages
-// (import_small_state), with the rows already in place. Rows at and past n are another state's and are
-// overwritten as the prompt goes on, exactly as a parked record's rows past a checkpoint are.
-void Qwen4ExpBackend::resume_small(int seq, const HostBuffer &small, int64_t n) {
-    STRIX_CHECK(n >= 1 && n <= session_->pos(seq), "Qwen4ExpBackend::resume_small: point at ", n, ", seq ", seq,
-                " holds ", session_->pos(seq), " positions - a point resumes over K/V that covers it");
-    const size_t want = session_->small_state_bytes(n);
-    STRIX_CHECK(small.size() == want, "Qwen4ExpBackend::resume_small: ", small.size(), " small bytes, position ", n,
-                " wants ", want);
-    session_->import_small_state(seq, small.data(), small.size(), n);
 }
 
 std::string Qwen4ExpBackend::state_fingerprint() const {

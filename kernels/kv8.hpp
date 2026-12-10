@@ -70,6 +70,8 @@ struct Kv8View {
     int64_t new_ts = 0, pos0 = 0;
     const void *staged_k = nullptr, *staged_v = nullptr;
     int64_t staged_rows = 0;
+    const int32_t *block_table = nullptr;  // paged mode: page size = capacity (256), page stride = page_stride bytes
+    int64_t page_stride = 0;
 };
 
 // Append T rows at positions pos0 .. pos0 + T - 1: row t's K at k_new[t * new_ts ..] and V at v_new[t * new_ts ..]
@@ -80,7 +82,7 @@ struct Kv8View {
 // wins; report_kv8_error throws) - the stored codes of that group are then meaningless.
 void kv8_commit(const void *k_new, const void *v_new, int64_t new_ts, int64_t T, int64_t pos0, const void *tail_in,
                 void *tail_out, uint8_t *store, int64_t capacity, int64_t W, Act act, uint32_t *err,
-                hipStream_t stream);
+                hipStream_t stream, const int32_t *block_table = nullptr, int64_t page_stride = 0);
 // err's 3 words already on the host.
 void report_kv8_error(const uint32_t e[3], const char *what);
 
@@ -88,6 +90,7 @@ void report_kv8_error(const uint32_t e[3], const char *what);
 // activation dtype, rows W apart. k_f16 (BF16 activations only): K in F16 instead - the WMMA attention's staged copy
 // (Kv8View::staged_k, kv8_math::StagedReader), rounded as its unstaged reader rounds. For tests and that staging.
 void kv8_dequant(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, int64_t r1, void *dst_k, void *dst_v,
-                 Act act, bool k_f16, hipStream_t stream);
+                 Act act, bool k_f16, hipStream_t stream, const int32_t *block_table = nullptr,
+                 int64_t page_stride = 0);
 
 }  // namespace strix::kernels

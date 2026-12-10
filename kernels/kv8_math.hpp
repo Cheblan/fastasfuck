@@ -82,19 +82,24 @@ struct Kv8Reader {
     static constexpr int kVec = 16 / sizeof(T);
     static constexpr bool kStaged = false;  // no plain-load range (StagedReader has one)
     static constexpr bool kKF16 = sizeof(T) == 2;  // k16 (the WMMA attention's F16 K) - BF16 activations only
+    const uint8_t *store;
     const uint8_t *kc;
     const uint32_t *kp;
     const uint8_t *vc;
     const uint32_t *vp;
     const T *tk, *tv, *nk, *nv;
-    int64_t W, t0, pos0, new_ts;
+    const int32_t *block_table;
+    int64_t W, cap, page_stride, t0, pos0, new_ts;
     __host__ __device__ Kv8Reader(const Kv8View &x)
-        : kc(x.store), kp(reinterpret_cast<const uint32_t *>(x.store + x.capacity * x.W)),
+        : store(x.store), kc(x.store), kp(reinterpret_cast<const uint32_t *>(x.store + x.capacity * x.W)),
           vc(x.store + x.capacity * x.W + (x.capacity / kKv8Group) * x.W * 4),
           vp(reinterpret_cast<const uint32_t *>(vc + x.capacity * x.W)), tk(static_cast<const T *>(x.tail_in)),
           tv(static_cast<const T *>(x.tail_in) + kKv8Group * x.W), nk(static_cast<const T *>(x.k_new)),
-          nv(static_cast<const T *>(x.v_new)), W(x.W), t0(x.pos0 / kKv8Group * kKv8Group), pos0(x.pos0),
-          new_ts(x.new_ts) {}
+          nv(static_cast<const T *>(x.v_new)), block_table(x.block_table), W(x.W), cap(x.capacity),
+          page_stride(x.page_stride), t0(x.pos0 / kKv8Group * kKv8Group), pos0(x.pos0), new_ts(x.new_ts) {}
+    __device__ inline const uint8_t *page_store(int64_t row) const {
+        return store + (int64_t)block_table[row >> 8] * page_stride;
+    }
     __device__ inline uint4 exact(const T *tail, const T *fresh, int64_t row, int64_t col) const {
         return row < pos0 ? *reinterpret_cast<const uint4 *>(tail + (row - t0) * W + col)
                           : *reinterpret_cast<const uint4 *>(fresh + (row - pos0) * new_ts + col);
@@ -114,10 +119,18 @@ struct Kv8Reader {
     // 64-bit multiply or signed divide.
     __device__ inline uint4 k(int64_t row, int64_t col, int64_t g0) const {
         if (row >= g0) return exact(tk, nk, row, col);
-        const uint32_t r = (uint32_t)row, cl = (uint32_t)col, w = (uint32_t)W;
+        const uint32_t r = block_table ? (uint32_t)(row & 255) : (uint32_t)row;
+        const uint32_t cl = (uint32_t)col, w = (uint32_t)W;
+        const uint8_t *kc_p = kc;
+        const uint32_t *kp_p = kp;
+        if (block_table) {
+            const uint8_t *ps = page_store(row);
+            kc_p = ps;
+            kp_p = reinterpret_cast<const uint32_t *>(ps + (uint32_t)cap * w);
+        }
         uint32_t c[kVec];
-        codes(kc + (r * w + cl), c);
-        const uint32_t *p = kp + (r / (uint32_t)kKv8Group * w + cl);
+        codes(kc_p + (r * w + cl), c);
+        const uint32_t *p = kp_p + (r / (uint32_t)kKv8Group * w + cl);
         float f[kVec];
 #pragma unroll
         for (int i = 0; i < kVec; ++i) f[i] = value(c[i], p[i]);
@@ -132,10 +145,15 @@ struct Kv8Reader {
     // The pieces of k16 for a reader that loads a row's codes and its params apart (the WMMA attention: codes a tile
     // ahead in registers, params through LDS) - k16_from(kcodes, kparams) is k16 bit for bit.
     __device__ inline uint2 kcodes(int64_t row, int64_t col) const {
-        return *reinterpret_cast<const uint2 *>(kc + ((uint32_t)row * (uint32_t)W + (uint32_t)col));
+        const uint32_t r = block_table ? (uint32_t)(row & 255) : (uint32_t)row;
+        const uint8_t *kc_p = block_table ? page_store(row) : kc;
+        return *reinterpret_cast<const uint2 *>(kc_p + (r * (uint32_t)W + (uint32_t)col));
     }
     __device__ inline const uint32_t *kparams(int64_t row, int64_t col) const {
-        return kp + ((uint32_t)row / (uint32_t)kKv8Group * (uint32_t)W + (uint32_t)col);
+        const uint32_t r = block_table ? (uint32_t)(row & 255) : (uint32_t)row;
+        const uint32_t *kp_p =
+            block_table ? reinterpret_cast<const uint32_t *>(page_store(row) + (uint32_t)cap * (uint32_t)W) : kp;
+        return kp_p + (r / (uint32_t)kKv8Group * (uint32_t)W + (uint32_t)col);
     }
     __device__ inline uint4 kexact(int64_t row, int64_t col) const { return exact(tk, nk, row, col); }
     // 8 codes (uint2, channel col .. col + 7 of one row) and their 8 per-channel param words as F16 values.
@@ -150,10 +168,19 @@ struct Kv8Reader {
     }
     __device__ inline uint4 v(int64_t row, int64_t col, int64_t g0) const {
         if (row >= g0) return exact(tv, nv, row, col);
-        const uint32_t r = (uint32_t)row, cl = (uint32_t)col, w = (uint32_t)W;
+        const uint32_t r = block_table ? (uint32_t)(row & 255) : (uint32_t)row;
+        const uint32_t cl = (uint32_t)col, w = (uint32_t)W;
+        const uint8_t *vc_p = vc;
+        const uint32_t *vp_p = vp;
+        if (block_table) {
+            const uint8_t *ps = page_store(row);
+            const uint32_t c_u = (uint32_t)cap;
+            vc_p = ps + c_u * w + (c_u / (uint32_t)kKv8Group) * w * 4;
+            vp_p = reinterpret_cast<const uint32_t *>(vc_p + c_u * w);
+        }
         uint32_t c[kVec];
-        codes(vc + (r * w + cl), c);
-        const uint32_t p = vp[r * (w / (uint32_t)kKv8Block) + cl / (uint32_t)kKv8Block];
+        codes(vc_p + (r * w + cl), c);
+        const uint32_t p = vp_p[r * (w / (uint32_t)kKv8Block) + cl / (uint32_t)kKv8Block];
         float f[kVec];
 #pragma unroll
         for (int i = 0; i < kVec; ++i) f[i] = value(c[i], p);
@@ -197,8 +224,20 @@ struct PlainReader {
     static constexpr bool kKF16 = false;
     const T *kc, *vc;
     int64_t W;
-    __device__ inline uint4 k(int64_t row, int64_t col, int64_t) const { return *reinterpret_cast<const uint4 *>(kc + row * W + col); }
-    __device__ inline uint4 v(int64_t row, int64_t col, int64_t) const { return *reinterpret_cast<const uint4 *>(vc + row * W + col); }
+    const int32_t *block_table = nullptr;
+    int64_t page_stride = 0;
+    __device__ inline uint4 k(int64_t row, int64_t col, int64_t) const {
+        if (!block_table) return *reinterpret_cast<const uint4 *>(kc + row * W + col);
+        const T *p = reinterpret_cast<const T *>(reinterpret_cast<const uint8_t *>(kc) +
+                                                 (int64_t)block_table[row >> 8] * page_stride);
+        return *reinterpret_cast<const uint4 *>(p + (row & 255) * W + col);
+    }
+    __device__ inline uint4 v(int64_t row, int64_t col, int64_t) const {
+        if (!block_table) return *reinterpret_cast<const uint4 *>(vc + row * W + col);
+        const T *p = reinterpret_cast<const T *>(reinterpret_cast<const uint8_t *>(vc) +
+                                                 (int64_t)block_table[row >> 8] * page_stride);
+        return *reinterpret_cast<const uint4 *>(p + (row & 255) * W + col);
+    }
 };
 
 }  // namespace strix::kernels::kv8_math

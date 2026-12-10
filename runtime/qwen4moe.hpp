@@ -31,8 +31,8 @@
 #include "kernels/norm.hpp"  // Act
 #include "kernels/mtp_pick.hpp"
 #include "runtime/device_buffer.hpp"
+#include "runtime/kv_page_pool.hpp"
 #include "runtime/ngram_rows.hpp"
-#include "runtime/paged_state.hpp"  // PagedState: the host-only view of a parked conversation
 #include "runtime/ngram_table.hpp"
 #include "runtime/ple_hash.hpp"
 #include "runtime/q4_device.hpp"
@@ -58,6 +58,12 @@
 #include <vector>
 
 namespace strix {
+using runtime::KvPagePool;
+using runtime::KvPoolSpec;
+using runtime::kKvPageMask;
+using runtime::kKvPageQsaBlocks;
+using runtime::kKvPageShift;
+using runtime::kKvPageSize;
 
 // Fixed by the architecture (config.json, checked against the tensor shapes at load).
 struct Qwen4MoeDims {
@@ -351,43 +357,6 @@ private:
 // of the image rows: t = the block start, h/w its within-block indices, the walk's rule).
 
 
-// --------------------------------------------------------------------------- the unified K/V reservation (L2a)
-// One slot's paged K/V arrays in reservation order, and their page-aligned carving into one reservation: the
-// single source of truth for the layout, so the engine and anything that checks the hand-off on this GPU build
-// the same one.
-
-// The paged arrays of one slot at `capacity` positions: per attention layer its K / V caches (Act) or the 8-bit
-// store (Q8), its indexer block keys, and with mtp the head's K / V and block keys. `act_bytes` the activation
-// element size (2 / 4).
-std::vector<KvArraySpec> kv_slot_specs(const Qwen4MoeDims &D, size_t act_bytes, int64_t capacity, bool mtp, KvFormat kv);
-
-// `slots` slot regions + one parked-page region (a parked conversation's pages, growth-order step 3 - mapped by
-// nothing yet) carved at page-aligned offsets out of one reservation: the address space a Qwen4MoeSession reserves
-// for all K/V. Address space costs no RAM - pages are only what the buffers map.
-//
-// `generations` (Qwen4MoeSession's kv_generations, the serve config key kv-generations): each slot region holds
-// that many successive generations of the one-slot carve, so a reset's conversation maps its K/V at addresses
-// this process has NEVER used - the one-use addresses that replaced runtime page release, because releasing a
-// page and mapping a new handle at the same address while the process lives reads wrong memory silently on
-// gfx1151. generations = 1 keeps today's shape: one region per slot, its pages reused across conversations,
-// never released while the session lives.
-
-// The most generations g in [1, at_most] whose layout (g slot generations, g parked: the shared budget) fits in
-// `ceiling` bytes of address space; 0 if not even one does.
-int64_t kv_generations_that_fit(const Qwen4MoeDims &D, size_t act_bytes, int64_t capacity, bool mtp, KvFormat kv,
-                                int64_t slots, size_t page_bytes, int64_t at_most,
-                                uint64_t ceiling = kKvReservationVaCeiling);
-
-// One parked conversation's pages: the kept physical handles of one slot's paged arrays and the parked
-// generation they were mapped into. THE SESSION OWNS THESE - a park
-// registers the record and hands out its id (see park_kv), because the cache that holds a parked conversation
-// is host-only code and cannot name a handle (runtime/paged_state.hpp's note). resume_parked maps the pages
-// into a slot's next generation and takes the parked-side mapping down; release_parked unmaps and releases
-// (RAM back; that parked generation's addresses stay spent, like every other generation's). The record names
-// the reservation its pages came from, so an id handed to another session refuses LOUD (hazards "VMM").
-// Move/copy like any value; empty (null reservation) = no record.
-
-
 // The model's dimensions from a faf file's header + index alone (no weights loaded): the layer count and the
 // attention / GDN kind pattern read off the tensors, the rest the qwen4moe family's fixed dims. The model's
 // loader uses it; so does the hand-off check, which needs the real layout without uploading 68 GB.
@@ -440,20 +409,21 @@ struct Qwen4MoeSeqState {
     // Where the last import_state ended (-1: none since reset): a delta import needs its base's import just
     // before - and pos still there (any forward moves it; restores need snapshots, which an import invalidates).
     int64_t imported_at = -1;
-    // Flat static buffers for the full capacity allocated at startup:
-    std::vector<DeviceBuffer<uint8_t>> k_cache, v_cache, block_keys;
+    // Per-slot page table into the session's shared KvPagePool (block_table[pos >> kKvPageShift] -> physical pid).
+    std::vector<int32_t> block_table;
+    DeviceBuffer<int32_t> d_block_table;
+    size_t synced_pages = 0;
+    bool bt_dirty = false;
     std::vector<DeviceBuffer<uint8_t>> tail[2], conv_state;
     std::vector<DeviceBuffer<float>> rec_state;
     int tail_cur = 0;  // the current indexer tails - and with KvFormat::Q8 the current K/V tails
-    // KvFormat::Q8: per attention layer the 8-bit storage and the K/V tails [2] (kv8_tail[tail_cur] current).
-    std::vector<DeviceBuffer<uint8_t>> kv8_store;
+    // KvFormat::Q8: per attention layer the K/V tails [2] (kv8_tail[tail_cur] current).
     std::vector<DeviceBuffer<uint8_t>> kv8_tail[2];
     DeviceBuffer<uint8_t> ple_state;
     PleHistory ple_hist;
     // Rewinds for can_restore: epoch e started when the state rewound to rewind_to[e] (reset() = 0).
     std::vector<int64_t> rewind_to{0};
-    // The MTP head's state (with mtp): the layer's K / V cache, block keys and indexer tails.
-    DeviceBuffer<uint8_t> k_cache_mtp, v_cache_mtp, block_keys_mtp;
+    // The MTP head's state (with mtp): indexer tails and previous streams (MTP K/V & block_keys live in KvPagePool).
     DeviceBuffer<uint8_t> tail_mtp[2], mtp_prev;
     DeviceBuffer<uint8_t> mtp_chain_prev, mtp_chain_tail[2];
     int mtp_tail_cur = 0;
@@ -544,7 +514,7 @@ public:
     // would need were never reserved) - a restart reclaims.
     Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, int64_t max_tokens,
                     PrefillMath prefill_math = PrefillMath::WmmaBf16, bool mtp = false, KvFormat kv = KvFormat::Act,
-                    int64_t n_slots = 1, int64_t kv_generations = kKvGenerationsAuto);
+                    int64_t n_slots = 1, int64_t kv_generations = kKvGenerationsAuto, int64_t pool_capacity = 0);
     PrefillMath prefill_math() const { return prefill_math_; }
     KvFormat kv_format() const { return kv_format_; }
     // The kernel-step precision choices for every forward from now on (default: all exact).
@@ -574,21 +544,11 @@ public:
     }
     void set_on_slot_evicted(std::function<void(int seq)> f) { on_slot_evicted_ = std::move(f); }
     void set_kv_budget(std::function<void(uint64_t bytes)> f) { kv_budget_ = std::move(f); }
-    // The bytes one slot's arrays map at the full capacity (static preallocation).
+    // The bytes the shared KvPagePool occupies (or mapped bytes per slot).
     uint64_t kv_full_bytes() const;
     uint64_t kv_mapped_bytes(int seq) const;
-    int64_t kv_generation(int seq) const { (void)seq; return 1; }
-    bool kv_generation_fresh(int seq) const { (void)seq; return true; }
-    const KvReservationLayout &kv_layout() const { return kv_layout_; }
-    int64_t park_kv(int seq, std::string tally_category);
-    int64_t park_and_cold(int seq, std::string tally_category);
-    void resume_parked(int seq, int64_t parked_id);
-    void release_parked(int64_t parked_id);
-    const ParkedKv &parked(int64_t parked_id) const;
-    PagedState paged_state(int64_t parked_id, int64_t n) const;
-    int64_t parked_generations_used() const { return 0; }
-    int64_t parked_live() const { return 0; }
-    int64_t parked_generation_capacity() const { return 0; }
+    const KvPagePool &kv_pool() const { return *kv_pool_; }
+    KvPagePool &kv_pool() { return *kv_pool_; }
     bool broken() const { return broken_; }  // an earlier call failed midway: only reset() clears it
     int64_t pos() const { return seqs_[0]->pos; }
     int64_t pos(int seq) const;  // slot seq's position (pos() is seq 0's)
@@ -668,29 +628,6 @@ public:
     // are seq 0. The snapshot passed to export_state must be one saved from that slot.
     void export_state(int seq, const Qwen4MoeSnapshot &s, uint8_t *out, size_t bytes, int64_t from = 0);
     void import_state(int seq, const uint8_t *in, size_t bytes, int64_t n, int64_t from = 0);
-
-    // The whole-entry state pack's paged / small split: a parked conversation IS its K/V pages, so its entry holds the pages plus the
-    // state bytes BESIDES them - the small state (the mRoPE header, the n-gram history, the indexer and K/V
-    // tails, the GDN conv/recurrent states, the PLE conv state, the MTP streams). state_paged_ranges names
-    // the ranges the pack takes from paged arrays (which array, which bytes, where in the pack); the rest is
-    // small_state_bytes. export_small_state / import_small_state move exactly that rest, and the two tiles
-    // stitch back into export_state's bytes byte for byte (checked against it, not assumed - a paged entry's
-    // on-disk file must be the same file a HostBuffer entry writes). Whole entries only: a delta's rows
-    // [from, n) don't cover whole arrays, so deltas stay HostBuffer.
-    struct StatePagedRange {
-        int64_t spec = -1;     // the paged array: kv_layout().specs[spec]
-        size_t array_off = 0;  // its byte offset within that array
-        size_t pack_off = 0;   // the range's offset within the whole-entry state pack
-        size_t bytes = 0;
-    };
-    std::vector<StatePagedRange> state_paged_ranges(int64_t n) const;
-    size_t small_state_bytes(int64_t n) const;
-    void export_small_state(int seq, const Qwen4MoeSnapshot &s, uint8_t *out, size_t bytes);
-    void import_small_state(int seq, const uint8_t *in, size_t bytes, int64_t n);
-    // The host-readable bytes of a parked record (the writer reads a paged range straight out of the parked
-    // generation, which park mapped with host access): checked against the record's arrays and their page
-    // spans - a range whose pages are not all there refuses, never reads past a hole.
-    const uint8_t *parked_host(const ParkedKv &parked, int64_t spec, size_t array_off, size_t bytes) const;
 
     // Runs ids at positions pos()..pos()+T-1, advances pos(), returns the last n_logits tokens' logits
     // [n_logits, vocab] FP32. If it throws, the session refuses further calls until reset().
@@ -919,11 +856,13 @@ private:
     std::optional<AblitState> ablit_;
 
     const Qwen4MoeModel &m_;
-    KvReservationLayout kv_layout_;
+    std::unique_ptr<KvPagePool> kv_pool_;
+    std::vector<int> attn_idx_;
     std::vector<std::unique_ptr<Qwen4MoeSeqState>> seqs_;
     void reset_seq_state(Qwen4MoeSeqState &s);  // one state back to position 0 (reset's per-slot part)
     int seq_index(const Qwen4MoeSeqState &s) const;  // which slot s is (checked)
     void ensure_rows(Qwen4MoeSeqState &sq, int64_t end);
+    void sync_block_table(Qwen4MoeSeqState &sq, hipStream_t stream);
     std::function<void(uint64_t)> kv_budget_;
     static uint64_t mem_available_bytes();
     // The slot allocation guard's floor: a unified-memory machine with MemAvailable near 0.5 GB hard-hangs.

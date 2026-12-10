@@ -20,24 +20,17 @@ public:
     // mtp_vocab: the draft's vocabulary (Qwen4MoeSession::set_mtp_vocab), 0 = the whole one.
     // precision: the kernel-step choices (runtime/qwen4exp.hpp PrecisionOptions; all exact by default).
     // kv: the attention layers' K/V cache format (runtime/qwen4exp.hpp KvFormat).
-    // n_seqs: conversations held at once (Qwen4MoeSession's slots, each at the full capacity); 1 = today's serving.
-    // kv_generations: the K/V generations per slot (Qwen4MoeSession; the kv-generations config key, default
-    // kKvGenerationDefault).
+    // n_seqs: conversations held at once (Qwen4MoeSession's slots).
+    // pool_capacity: shared KvPagePool capacity in tokens (0 = capacity * n_seqs).
     Qwen4MoeBackend(const Qwen4MoeModel &model, int64_t capacity, int64_t chunk, bool use_mtp = true,
                     int64_t mtp_vocab = 0, const PrecisionOptions &precision = {}, KvFormat kv = KvFormat::Act,
-                    int64_t n_seqs = 1, int64_t kv_generations = kKvGenerationsAuto);
+                    int64_t n_seqs = 1, int64_t kv_generations = kKvGenerationsAuto, int64_t pool_capacity = 0);
     int64_t capacity() const override { return session_->capacity(); }
     int64_t max_chunk() const override { return session_->max_tokens(); }
     int64_t logits_row() const override { return model_.dims().vocab; }
     int64_t pos() const override { return session_->pos(); }
     uint64_t state_bytes_at(int64_t n) const { return session_->state_bytes(n); }  // a whole saved state at n tokens
-    // Paged slot K/V (Qwen4MoeSession::set_kv_budget / kv_full_bytes): the startup plan's deep-slot term and the
-    // budget its growth asks first.
     uint64_t kv_full_bytes() const { return session_->kv_full_bytes(); }
-    const KvReservationLayout &kv_layout() const { return session_->kv_layout(); }  // the startup log's VA line
-    // Which K/V generation the conversation's slot stands at (the parked budget's other side; the tests and
-    // /health read it - reaching the last one is the switch-count exhaustion refusal).
-    int64_t kv_generation() const { return session_->kv_generation(0); }
     void set_kv_budget(std::function<void(uint64_t)> f);
     void set_draft_vocab_filter(std::string filter) { draft_vocab_filter_ = std::move(filter); }
     void reset() override { session_->reset(); }
@@ -188,30 +181,11 @@ public:
     void export_snapshot(int slot, HostBuffer &out, int64_t from = 0) override { export_snapshot(0, slot, out, from); }
     uint64_t snapshot_bytes(int slot, int64_t from = 0) const override { return snapshot_bytes(0, slot, from); }
     void import_state(const HostBuffer &state, int64_t n, int64_t from = 0) override { import_state(0, state, n, from); }
-    // Pure static contiguous flat KV cache: no VMM paging or parking.
-    bool paged_states() const override { return false; }
     void precommit() { session_->precommit(); }
     bool is_precommitted() const { return session_->is_precommitted(); }
     void set_total_capacity(int64_t tokens) { session_->set_total_capacity(tokens); }
     void set_slot_busy(int seq, bool busy) override { session_->set_slot_busy(seq, busy); }
     void set_on_slot_evicted(std::function<void(int seq)> f) override { session_->set_on_slot_evicted(std::move(f)); }
-    PagedSnapshot park_snapshot(int slot) override { return park_snapshot(0, slot); }
-    void resume_paged(const HostBuffer &small, const PagedState &paged, int64_t n) override {
-        resume_paged(0, small, paged, n);
-    }
-    void release_parked(int64_t parked_id) override { session_->release_parked(parked_id); }
-    bool park_budget_left() const override { return false; }
-    bool small_states() const override { return false; }
-    uint64_t small_snapshot_bytes(int slot) const override { return small_snapshot_bytes(0, slot); }
-    void export_small_snapshot(int slot, HostBuffer &out) override { export_small_snapshot(0, slot, out); }
-    void resume_small(const HostBuffer &small, int64_t n) override { resume_small(0, small, n); }
-    uint64_t small_snapshot_bytes(int seq, int slot) const override;
-    void export_small_snapshot(int seq, int slot, HostBuffer &out) override;
-    void resume_small(int seq, const HostBuffer &small, int64_t n) override;
-    bool park_budget_left(int seq) const override {
-        (void)seq;
-        return false;
-    }
     // Per conversation: its own state and snapshot slots.
     void reset(int seq) override { session_->reset(seq); }
     bool failed() const override { return session_ == nullptr || session_->broken(); }
@@ -222,8 +196,6 @@ public:
     void export_snapshot(int seq, int slot, HostBuffer &out, int64_t from = 0) override;
     uint64_t snapshot_bytes(int seq, int slot, int64_t from = 0) const override;
     void import_state(int seq, const HostBuffer &state, int64_t n, int64_t from = 0) override;
-    PagedSnapshot park_snapshot(int seq, int slot) override;
-    void resume_paged(int seq, const HostBuffer &small, const PagedState &paged, int64_t n) override;
     std::string state_fingerprint() const override;
     std::string describe() const override;
 
@@ -252,7 +224,7 @@ private:
     const int64_t mtp_vocab_;
     const PrecisionOptions precision_;
     const KvFormat kv_;
-    const int64_t n_seqs_, kv_generations_;
+    const int64_t n_seqs_, kv_generations_, pool_capacity_;
     std::string draft_vocab_filter_;
     std::optional<AblitSpec> ablit_;
     std::function<void(uint64_t)> kv_budget_;

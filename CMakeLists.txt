@@ -176,6 +176,7 @@ target_link_libraries(extract_faf_experts PRIVATE strix_formats)
 
 
 add_library(strix_runtime STATIC
+    runtime/kv_page_pool.cpp
     runtime/weight_loader.cpp
     runtime/ple_hash.cpp)
 target_include_directories(strix_runtime PUBLIC "${CMAKE_SOURCE_DIR}")
@@ -368,6 +369,9 @@ target_link_libraries(test_logits_lora PRIVATE strix_model strix_kernels strix_f
 add_executable(test_ablit tools/test_ablit.cpp)
 target_link_libraries(test_ablit PRIVATE strix_serve_model)
 
+add_executable(test_kv_page_pool tools/test_kv_page_pool.cpp)
+target_link_libraries(test_kv_page_pool PRIVATE strix_kernels strix_formats strix_runtime)
+
 add_executable(bench_ht4 tools/bench_ht4.cpp)
 target_link_libraries(bench_ht4 PRIVATE strix_kernels strix_formats strix_runtime)
 
@@ -402,6 +406,7 @@ add_custom_target(tests DEPENDS
     test_lm_head_lora
     test_logits_lora
     test_ablit
+    test_kv_page_pool
 )
 
 
