@@ -196,7 +196,13 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const std::string capture_dir = settings.text("capture-dir");  // empty: no capture
     const bool think_nudge = settings.on("think-nudge");
     const bool think_end_guard = settings.on("think-end-guard");
-    const bool literal_tags = settings.on("literal-tags");
+    const std::string literal_tags_s = settings.text("literal-tags");
+    STRIX_CHECK(literal_tags_s == "auto" || literal_tags_s == "on" || literal_tags_s == "off",
+                "fastasfuck_server: --literal-tags '", literal_tags_s, "', expected auto, on or off");
+    // auto: Qwen4-35B-A3B natively emits </think><tool_call> with no newline between, so its tags are structure
+    // anywhere; Qwen 3.8 Flash Next hallucinates them mid-line, so there they count only after a newline.
+    const bool literal_tags = literal_tags_s == "auto" ? !std::is_same_v<ModelT, Qwen4MoeModel>
+                                                       : literal_tags_s == "on";
     const bool think_close_on_call = settings.on("think-close-on-call");
     ThinkWatch::Policy nudge_policy;
     nudge_policy.rate = settings.number("think-nudge-rate");
