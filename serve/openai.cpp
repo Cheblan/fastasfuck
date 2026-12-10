@@ -42,10 +42,12 @@ const std::string &get_string(const json::Value &v, const char *name) {
 }
 
 // The level the template renders. Qwen4's has high of its own; Flash-Next's does not, and high is its xhigh.
+// OpenAI clients commonly send "medium"; on Qwen4 (whose grid has no medium rung) it lands on high.
 std::string effort_of(const std::string &e, const char *param, ChatTemplate variant) {
     if (variant == ChatTemplate::Qwen4) {
+        if (e == "medium") return "high";
         if (e == "xhigh" || e == "high" || e == "low") return e;
-        bad(param, "'" + std::string(param) + "' is '" + e + "'; supported: xhigh, high, low, off (thinking off), none (thinking off)");
+        bad(param, "'" + std::string(param) + "' is '" + e + "'; supported: xhigh, high, medium (= high), low, off (thinking off), none (thinking off)");
     }
     if (e == "xhigh" || e == "high") return "xhigh";
     if (e == "medium") return "medium";

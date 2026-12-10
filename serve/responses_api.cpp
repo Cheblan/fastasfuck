@@ -197,6 +197,12 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
     }
 
     // Reasoning effort mapping: reasoning: {"effort": "none" | "low" | "medium" | "high"}
+    // OpenAI clients commonly send "medium"; on Qwen4 (whose grid has no medium rung) it lands on high.
+    // Flash-Next has no "high" of its own, where high is its xhigh.
+    const auto map_effort = [variant](const std::string &e) -> std::string {
+        if (variant == ChatTemplate::Qwen4) return e == "medium" ? "high" : e;
+        return e == "high" ? "xhigh" : e;
+    };
     if (const json::Value *re = find_field(body, "reasoning")) {
         if (re->is_object()) {
             if (const json::Value *eff = find_field(*re, "effort"); eff && eff->is_string()) {
@@ -205,7 +211,7 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
                     r.template_options.enable_thinking = false;
                 } else if (effort_str == "low" || effort_str == "medium" || effort_str == "high" || effort_str == "xhigh") {
                     r.template_options.enable_thinking = true;
-                    r.template_options.reasoning_effort = (effort_str == "high" && variant != ChatTemplate::Qwen4) ? "xhigh" : effort_str;
+                    r.template_options.reasoning_effort = map_effort(effort_str);
                 }
             }
         }
@@ -215,7 +221,7 @@ ResponsesRequest parse_responses_request(const json::Value &body, const Sampling
         if (effort_str == "none") r.template_options.enable_thinking = false;
         else if (effort_str == "low" || effort_str == "medium" || effort_str == "high" || effort_str == "xhigh") {
             r.template_options.enable_thinking = true;
-            r.template_options.reasoning_effort = (effort_str == "high") ? "xhigh" : effort_str;
+            r.template_options.reasoning_effort = map_effort(effort_str);
         }
     }
 
@@ -592,13 +598,22 @@ std::vector<int32_t> build_responses_prompt(
     };
 
     if (!tool_outputs.empty()) {
-        delta_str += "<|im_start|>user";
-        for (const auto *item : tool_outputs) {
-            delta_str += "\n<tool_response>\n";
-            append_with_pads(item->output, item->image_at);
-            delta_str += "\n</tool_response>";
+        if (req.template_options.variant == ChatTemplate::Qwen4) {
+            // Qwen4 renders each tool result as its own tool-channel block (no user-turn grouping).
+            for (const auto *item : tool_outputs) {
+                delta_str += "<|im_start|>tool\n";
+                append_with_pads(item->output, item->image_at);
+                delta_str += "\n<|im_end|>\n";
+            }
+        } else {
+            delta_str += "<|im_start|>user";
+            for (const auto *item : tool_outputs) {
+                delta_str += "\n<tool_response>\n";
+                append_with_pads(item->output, item->image_at);
+                delta_str += "\n</tool_response>";
+            }
+            delta_str += "<|im_end|>\n";
         }
-        delta_str += "<|im_end|>\n";
     }
 
     // Handle user/assistant messages in input
@@ -616,8 +631,14 @@ std::vector<int32_t> build_responses_prompt(
     if (req.generate) {
         delta_str += "<|im_start|>assistant\n";
         const bool thinking = req.template_options.enable_thinking.value_or(true);
-        if (thinking) delta_str += "<think>\n";
-        else delta_str += "<think>\n\n</think>\n\n";
+        if (req.template_options.variant == ChatTemplate::Qwen4) {
+            // Qwen4 opens the think block without a trailing newline and closes it inline when thinking is off.
+            delta_str += "<think>";
+            if (!thinking) delta_str += "</think>";
+        } else {
+            if (thinking) delta_str += "<think>\n";
+            else delta_str += "<think>\n\n</think>\n\n";
+        }
     }
 
     std::vector<int32_t> delta_tokens = tok.encode(delta_str, plain_spans);
