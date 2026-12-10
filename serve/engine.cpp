@@ -304,7 +304,7 @@ void Engine::dispatch_locked() {
         double lru_score = 0.0, lru_idle = 0.0, lru_heat_now = 0.0;
         const double bonus_scale = (cache_ && cache_->options().disk) ? 0.2 : 1.0;
         for (auto &sl : slots_) {
-            if (sl->busy) continue;
+            if (sl->busy || sl->evict_requested) continue;
             const size_t n = sl->seq.size();  // an idle slot's tokens don't change (its worker waits for a job)
             if (n == 0) {
                 if (!empty) empty = sl.get();
@@ -492,6 +492,7 @@ void Engine::worker(Slot &sl) {
                 stats_.slot_live_tokens[(size_t)sl.index] = 0;
                 stats_.live_tokens = 0;
                 for (int64_t v : stats_.slot_live_tokens) stats_.live_tokens += v;
+                dispatch_locked();
             }
             cv_.notify_all();
             continue;
@@ -688,7 +689,7 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
     // In the prompt cache (RAM, else disk), if it covers more.
     if (cache_) {
         const int64_t dn = dn_cache;
-        if (dn > best) {
+        if (dn > best && ensure_kv_pages_for(sl, dn)) {
             const double t0 = now_s();
             size_t bytes = 0;
             bool ram = false;

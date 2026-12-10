@@ -363,7 +363,12 @@ bool KvPagePool::ensure_private_page(std::vector<int32_t> &block_table, size_t p
     {
         std::lock_guard<std::mutex> lk(mu_);
         old_pid = block_table[page_idx];
-        if (refcount_[(size_t)old_pid] == 1) return true;
+        if (refcount_[(size_t)old_pid] == 1) {
+            // The caller is about to overwrite positions inside this page; unindex it so no future
+            // prefix lookup can match stale tokens on mutated KV data.
+            invalidate_page_locked(old_pid);
+            return true;
+        }
         if (lru_size_ == 0) return false;
         new_pid = lru_pop_front_locked();
         invalidate_page_locked(new_pid);
