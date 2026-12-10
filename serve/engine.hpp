@@ -399,6 +399,32 @@ public:
     virtual int64_t snapshot_pos(int slot) const = 0;  // -1 if none
     virtual bool can_restore_snapshot(int slot) const = 0;
     virtual void restore_snapshot(int slot) = 0;
+    // Paged KV pool prefix sharing & capacity queries.
+    virtual int64_t kv_pool_free_pages() const { return 0; }
+    virtual int64_t kv_pool_total_pages() const { return 0; }
+    virtual int64_t probe_shared_prefix(const std::vector<int32_t> &tokens, int64_t max_tokens) const {
+        (void)tokens;
+        (void)max_tokens;
+        return 0;
+    }
+    virtual bool publish_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t pos) {
+        check_seq(seq, "publish_shared_prefix");
+        return publish_shared_prefix(tokens, pos);
+    }
+    virtual bool restore_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t n_pages) {
+        check_seq(seq, "restore_shared_prefix");
+        return restore_shared_prefix(tokens, n_pages);
+    }
+    virtual bool publish_shared_prefix(const std::vector<int32_t> &tokens, int64_t pos) {
+        (void)tokens;
+        (void)pos;
+        return false;
+    }
+    virtual bool restore_shared_prefix(const std::vector<int32_t> &tokens, int64_t n_pages) {
+        (void)tokens;
+        (void)n_pages;
+        return false;
+    }
     // States for the prompt cache: a slot's state (KV below its position included) out to host bytes, and host bytes
     // in as the state for positions [0, n) (pos() = n; every slot invalid after). from > 0: a delta - only what changed
     // since position `from` (the KV rows [from, n) and every per-step part; Qwen4ExpSession::state_bytes), imported
@@ -893,6 +919,7 @@ private:
         std::string fatal_pending;    // set by run()'s handler (the slot's thread only)
         bool needs_reset = false;     // the worker's guard saw an error escape the request path: reset before the
                                       // next job (the slot's thread only) - an unclean state must not carry over
+        bool evict_requested = false; // another slot needs KV pages from the pool; under mu_
         bool in_turn = false;         // currently executing a turn (post-queue prefill + decode); under mu_
         bool in_prefill = false;      // currently in prefill phase (begin_turn -> begin_decode/end_turn); under mu_
         bool in_decode = false;       // currently inside decode loop; under mu_
@@ -935,7 +962,8 @@ private:
     // Sets the backend up to prefill from the returned position: the longest reusable prefix among the live state,
     // the two snapshot slots and the prompt cache (restoring / importing / resetting as needed). src: where the
     // state came from (ResumeSource) - the live session, a VRAM snapshot, a prompt cache tier, or nothing.
-    int64_t resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src);
+    int64_t resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src, bool allow_shared = true);
+    bool ensure_kv_pages_for(Slot &sl, int64_t target_tokens);
     // Logs where the prompt left the state it shared the most with (the live session before resume_point, or a
     // prompt cache entry) when that cost >= kResumeLossReportTokens of prefill (serve/resume_loss.hpp).
     // Writes the finished request's tokens and MTP steps to options_.capture_dir (serve/capture.hpp); logs, never

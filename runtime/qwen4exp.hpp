@@ -28,6 +28,7 @@
 #include "kernels/logits_lora.hpp"
 #include "kernels/attention_gqa.hpp"  // AttnPrecision
 #include "kernels/gdn.hpp"        // DrPrecision
+#include "runtime/gdn_branch_cache.hpp"
 #include "kernels/norm.hpp"  // Act
 #include "kernels/mtp_pick.hpp"
 #include "runtime/device_buffer.hpp"
@@ -604,6 +605,11 @@ public:
     uint64_t kv_mapped_bytes(int seq) const;
     const KvPagePool &kv_pool() const { return *kv_pool_; }
     KvPagePool &kv_pool() { return *kv_pool_; }
+    int64_t kv_pool_free_pages() const { return kv_pool_->free_pages(); }
+    int64_t kv_pool_total_pages() const { return kv_pool_->total_pages(); }
+    int64_t probe_shared_prefix(const std::vector<int32_t> &tokens, int64_t max_tokens) const;
+    bool publish_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t pos);
+    bool restore_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t n_pages);
     bool broken() const { return broken_; }  // an earlier call failed midway: only reset() clears it
     int64_t pos() const { return seqs_[0]->pos; }
     int64_t pos(int seq) const;  // slot seq's position (pos() is seq 0's)
@@ -913,6 +919,7 @@ private:
 
     const Qwen4ExpModel &m_;
     std::unique_ptr<KvPagePool> kv_pool_;
+    runtime::GdnBranchCache gdn_branch_cache_;
     std::vector<int> attn_idx_;
     std::vector<std::unique_ptr<Qwen4ExpSeqState>> seqs_;
     void reset_seq_state(Qwen4ExpSeqState &s);  // one state back to position 0 (reset's per-slot part)

@@ -1,4 +1,6 @@
 #include "serve/engine.hpp"
+
+#include "common/kv_pool_error.hpp"
 #include "serve/seq_backend.hpp"
 #include "serve/think_nudge.hpp"
 
@@ -463,13 +465,36 @@ void Engine::worker(Slot &sl) {
     log_context().slot = sl.index;  // this thread's log lines carry the slot (and req=<id> while a request runs)
     for (;;) {
         std::unique_ptr<Job> job;
+        bool do_evict = false;
         {
             std::unique_lock<std::mutex> lock(mu_);
             cv_.wait(lock, [&] {
-                return stop_ || sl.job != nullptr;
+                return stop_ || sl.job != nullptr || sl.evict_requested;
             });
-            if (sl.job == nullptr) return;  // stopping: an assigned job still runs
-            job = std::move(sl.job);
+            if (sl.evict_requested && sl.job == nullptr) {
+                do_evict = true;
+            } else {
+                if (sl.job == nullptr) return;  // stopping: an assigned job still runs
+                job = std::move(sl.job);
+            }
+        }
+        if (do_evict) {
+            const LogScope log_scope(0, sl.index);
+            if (!sl.pending.tokens.empty() && cache_) flush_pending_turn(sl, "KV page pool pressure");
+            sl.be->reset();
+            sl.seq.clear();
+            sl.suffix_acc.reset();
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                sl.turn_pos = -1;
+                sl.user_pos = -1;
+                sl.evict_requested = false;
+                stats_.slot_live_tokens[(size_t)sl.index] = 0;
+                stats_.live_tokens = 0;
+                for (int64_t v : stats_.slot_live_tokens) stats_.live_tokens += v;
+            }
+            cv_.notify_all();
+            continue;
         }
         const LogScope log_scope(job->req.id, sl.index);  // every line until the next job: req=<id> slot=<n>
         bool released = false;  // the slot's busy bookkeeping ran (normal path, fatal path, or the guard)
@@ -580,7 +605,43 @@ std::string Engine::fatal_error() const {
     return fatal_;
 }
 
-int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src) {
+bool Engine::ensure_kv_pages_for(Slot &sl, int64_t target_tokens) {
+    if (sl.be->kv_pool_total_pages() <= 0 || target_tokens <= 0) return true;
+    const int64_t cur_pages = ((int64_t)sl.seq.size() + runtime::kKvPageSize - 1) / runtime::kKvPageSize;
+    const int64_t want_pages = (target_tokens + runtime::kKvPageSize - 1) / runtime::kKvPageSize;
+    const int64_t need_new = want_pages - cur_pages;
+    if (need_new <= 0) return true;
+
+    std::unique_lock<std::mutex> lock(mu_);
+    const double deadline = now_s() + 2.0;
+    const double bonus_scale = (cache_ && cache_->options().disk) ? 0.2 : 1.0;
+    while (sl.be->kv_pool_free_pages() < need_new) {
+        if (stop_) return false;
+        const double now = now_s();
+        Slot *evict = nullptr;
+        double evict_score = 0.0;
+        for (auto &s : slots_) {
+            if (s.get() == &sl || s->busy || s->evict_requested || s->seq.empty()) continue;
+            const double idle = std::max(0.0, now - s->last_used);
+            const double score = slot_evict_effective_idle(idle, (int64_t)s->seq.size(), s->heat, nullptr, bonus_scale);
+            if (!evict || score > evict_score) evict = s.get(), evict_score = score;
+        }
+        if (evict != nullptr) {
+            slog_event(LogLevel::Info, "kv_pool", "evicting idle slot %d (%s tokens) to free KV pages (free %lld < need %lld)",
+                       evict->index, fmt_n((long long)evict->seq.size()).c_str(),
+                       (long long)sl.be->kv_pool_free_pages(), (long long)need_new);
+            evict->evict_requested = true;
+            cv_.notify_all();
+            cv_.wait(lock, [&] { return stop_ || !evict->evict_requested; });
+            continue;
+        }
+        if (stats_.busy <= 1 || now >= deadline) return false;
+        cv_.wait_for(lock, std::chrono::milliseconds(100));
+    }
+    return true;
+}
+
+int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src, bool allow_shared) {
     src = kResumeCold;
     const int64_t P = (int64_t)prompt.size();
     int64_t lcp = 0;
@@ -611,9 +672,22 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
         const int64_t sp = sl.be->snapshot_pos(slot);
         if (sp > best && sp <= lcp && sp < P && sl.be->can_restore_snapshot(slot)) best = sp, how = slot;
     }
+    const int64_t dn_shared = allow_shared ? sl.be->probe_shared_prefix(prompt, P - 1) : 0;
+    const int64_t dn_cache = cache_ ? cache_->best(prompt, P - 1) : 0;
+    if (dn_shared > best && dn_shared >= dn_cache) {
+        if (sl.be->restore_shared_prefix(prompt, dn_shared / runtime::kKvPageSize)) {
+            if (log_enabled(LogLevel::Debug)) {
+                slog_event(LogLevel::Debug, "resume", "%s of %s tokens from the shared GPU page pool",
+                           fmt_n(dn_shared).c_str(), fmt_n(P).c_str());
+            }
+            sl.seq.assign(prompt.begin(), prompt.begin() + dn_shared);
+            src = kResumeVramSys;
+            return dn_shared;
+        }
+    }
     // In the prompt cache (RAM, else disk), if it covers more.
     if (cache_) {
-        const int64_t dn = cache_->best(prompt, P - 1);
+        const int64_t dn = dn_cache;
         if (dn > best) {
             const double t0 = now_s();
             size_t bytes = 0;
@@ -1216,7 +1290,7 @@ void Engine::run(Job &job, Slot &sl) {
             ++live_common;
         const int64_t live_n = (int64_t)sl.seq.size();
         const double t_resume0 = now_s();
-        int64_t start = resume_point(sl, prompt, req.id, resume_src);
+        int64_t start = resume_point(sl, prompt, req.id, resume_src, !has_images);
         cache_load_s = now_s() - t_resume0;  // the state-restore phase (lookup + load; nothing for a live resume)
         if (has_images && start > 0) {  // a state saved mid-image (or a key collision): the image rows would
             bool mid_image = false;     // not be in it - prefill the whole prompt instead
@@ -1330,6 +1404,7 @@ void Engine::run(Job &job, Slot &sl) {
             if (end < P)  // the real ids: the lookahead feeds ple_ngram_ids, and the negative cache-key ids
                 sl.be->set_lookahead(std::vector<int32_t>(req.prompt.begin() + end,  // are matchers, never model
                                   req.prompt.begin() + chunk_end(end)));          // inputs (vision)
+            if (!ensure_kv_pages_for(sl, end)) throw runtime::KvPoolExhaustedError("KV page pool exhausted");
             if (const PrefillImage *im = block_for(pos)) {  // the whole block (chunk_end checked), in one forward
                 STRIX_CHECK(pos == im->row_start && end == im->row_start + im->rows,
                             "Engine::run: the image forward covers rows [", pos, ", ", end, "), the block is [",
@@ -1367,6 +1442,8 @@ void Engine::run(Job &job, Slot &sl) {
                 sl.prefill_tokens += end - pos;
             }
             pos = end;
+            if (!has_images && pos >= runtime::kKvPageSize && (pos & runtime::kKvPageMask) == 0)
+                sl.be->publish_shared_prefix(prompt, pos);
             if (pos == cut) sl.be->save_snapshot(LmBackend::kTurnSlot);
             if (pos == ust) sl.be->save_snapshot(LmBackend::kUserSlot);
             if (save_sys && pos == sys) sl.be->save_snapshot(LmBackend::kSystemSlot);
@@ -1590,6 +1667,10 @@ void Engine::run(Job &job, Slot &sl) {
             if (sink.cancelled()) {
                 reason = "cancelled";
                 break;
+            }
+            if (((int64_t)sl.seq.size() & runtime::kKvPageMask) >= (runtime::kKvPageSize - spec_max - 2)) {
+                if (!ensure_kv_pages_for(sl, (int64_t)sl.seq.size() + spec_max + 2))
+                    throw runtime::KvPoolExhaustedError("KV page pool exhausted");
             }
             // An injection due (the budget's stop or a nudge, below) while a token is carried: forward the carried token
             // alone first - the old rollback path, for this step only - so the injection lands after it. Waiting for a
@@ -2220,6 +2301,14 @@ void Engine::run(Job &job, Slot &sl) {
         sl.seq.clear();
         sl.pending = PendingTurn();
         res.error = e.what();
+        finish("error");
+    } catch (const runtime::KvPoolExhaustedError &e) {
+        slog_event(LogLevel::Warning, "kv_pool", "KV page pool exhausted: %s - resetting slot", e.what());
+        sl.be->reset();
+        sl.seq.clear();
+        sl.pending = PendingTurn();
+        res.error = e.what();
+        res.error_type = kErrorKvBudget;
         finish("error");
     } catch (const KvBudgetExhausted &e) {
         // The K/V generation budget is spent (the policy: refuse cleanly, only a restart reclaims). Every such

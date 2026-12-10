@@ -4,6 +4,7 @@
 #include "common/hip_check.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 namespace strix::runtime {
 
@@ -130,36 +131,111 @@ KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, boo
     }
 
     refcount_.assign((size_t)total_pages_, 0);
-    free_list_.resize((size_t)total_pages_);
+    lru_prev_.assign((size_t)total_pages_, -1);
+    lru_next_.assign((size_t)total_pages_, -1);
+    in_lru_.assign((size_t)total_pages_, 0);
+    chain_hash_.assign((size_t)total_pages_, 0);
+    page_index_.assign((size_t)total_pages_, -1);
+    page_tokens_.resize((size_t)total_pages_);
     for (int64_t i = 0; i < total_pages_; ++i) {
-        free_list_[(size_t)i] = (int32_t)(total_pages_ - 1 - i);
+        lru_push_back_locked((int32_t)i);
     }
+}
+
+void KvPagePool::lru_push_back_locked(int32_t pid) {
+    if (in_lru_[(size_t)pid]) return;
+    lru_prev_[(size_t)pid] = lru_tail_;
+    lru_next_[(size_t)pid] = -1;
+    if (lru_tail_ >= 0) lru_next_[(size_t)lru_tail_] = pid;
+    else lru_head_ = pid;
+    lru_tail_ = pid;
+    in_lru_[(size_t)pid] = 1;
+    ++lru_size_;
+}
+
+void KvPagePool::lru_remove_locked(int32_t pid) {
+    if (!in_lru_[(size_t)pid]) return;
+    const int32_t p = lru_prev_[(size_t)pid];
+    const int32_t n = lru_next_[(size_t)pid];
+    if (p >= 0) lru_next_[(size_t)p] = n;
+    else lru_head_ = n;
+    if (n >= 0) lru_prev_[(size_t)n] = p;
+    else lru_tail_ = p;
+    lru_prev_[(size_t)pid] = -1;
+    lru_next_[(size_t)pid] = -1;
+    in_lru_[(size_t)pid] = 0;
+    --lru_size_;
+}
+
+int32_t KvPagePool::lru_pop_front_locked() {
+    const int32_t pid = lru_head_;
+    STRIX_CHECK(pid >= 0, "KvPagePool::lru_pop_front_locked: empty");
+    lru_remove_locked(pid);
+    return pid;
+}
+
+void KvPagePool::invalidate_page_locked(int32_t pid) {
+    const uint64_t h = chain_hash_[(size_t)pid];
+    if (h != 0) {
+        auto it = prefix_map_.find(h);
+        if (it != prefix_map_.end()) {
+            auto &v = it->second;
+            v.erase(std::remove(v.begin(), v.end(), pid), v.end());
+            if (v.empty()) prefix_map_.erase(it);
+        }
+        chain_hash_[(size_t)pid] = 0;
+        page_index_[(size_t)pid] = -1;
+        page_tokens_[(size_t)pid].clear();
+    }
+}
+
+int32_t KvPagePool::find_page_locked(uint64_t h, int32_t page_idx, const int32_t *tokens) const {
+    auto it = prefix_map_.find(h);
+    if (it == prefix_map_.end()) return -1;
+    for (int32_t pid : it->second) {
+        if (page_index_[(size_t)pid] != page_idx) continue;
+        const auto &pt = page_tokens_[(size_t)pid];
+        if (pt.size() == (size_t)kKvPageSize &&
+            std::memcmp(pt.data(), tokens, (size_t)kKvPageSize * sizeof(int32_t)) == 0) {
+            return pid;
+        }
+    }
+    return -1;
 }
 
 int64_t KvPagePool::free_pages() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return (int64_t)free_list_.size();
+    return lru_size_;
 }
 
 int64_t KvPagePool::used_pages() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return total_pages_ - (int64_t)free_list_.size();
+    return total_pages_ - lru_size_;
+}
+
+int64_t KvPagePool::cached_pages() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    int64_t n = 0;
+    for (int32_t pid = lru_head_; pid >= 0; pid = lru_next_[(size_t)pid]) {
+        if (chain_hash_[(size_t)pid] != 0) ++n;
+    }
+    return n;
 }
 
 bool KvPagePool::ensure_pages(std::vector<int32_t> &block_table, int64_t tokens) {
     if (tokens <= 0) return true;
     const int64_t need = (tokens + kKvPageSize - 1) / kKvPageSize;
     if ((int64_t)block_table.size() >= need) return true;
-    const size_t add = (size_t)(need - (int64_t)block_table.size());
+    const int64_t add = need - (int64_t)block_table.size();
 
     std::lock_guard<std::mutex> lk(mu_);
-    if (free_list_.size() < add) return false;
+    if (lru_size_ < add) return false;
     block_table.reserve((size_t)need);
-    for (size_t i = 0; i < add; ++i) {
-        const int32_t pid = free_list_.back();
-        free_list_.pop_back();
+    for (int64_t i = 0; i < add; ++i) {
+        const int32_t pid = lru_pop_front_locked();
         STRIX_CHECK(refcount_[(size_t)pid] == 0, "KvPagePool::ensure_pages: free page ", pid, " has refcount ",
                     refcount_[(size_t)pid]);
+        invalidate_page_locked(pid);
         refcount_[(size_t)pid] = 1;
         block_table.push_back(pid);
     }
@@ -177,7 +253,7 @@ void KvPagePool::truncate_pages(std::vector<int32_t> &block_table, int64_t keep_
         STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::truncate_pages: invalid pid ", pid);
         STRIX_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::truncate_pages: pid ", pid, " already has refcount 0");
         if (--refcount_[(size_t)pid] == 0) {
-            free_list_.push_back(pid);
+            lru_push_back_locked(pid);
         }
     }
 }
@@ -194,7 +270,7 @@ void KvPagePool::release_page(int32_t pid) {
     STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::release_page: invalid pid ", pid);
     STRIX_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::release_page: pid ", pid, " already has refcount 0");
     if (--refcount_[(size_t)pid] == 0) {
-        free_list_.push_back(pid);
+        lru_push_back_locked(pid);
     }
 }
 
@@ -202,6 +278,106 @@ int32_t KvPagePool::refcount(int32_t pid) const {
     std::lock_guard<std::mutex> lk(mu_);
     STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::refcount: invalid pid ", pid);
     return refcount_[(size_t)pid];
+}
+
+uint64_t KvPagePool::hash_page(uint64_t prev_hash, const int32_t *tokens) {
+    uint64_t h = prev_hash != 0 ? prev_hash : 0x9e3779b97f4a7c15ULL;
+    for (int64_t i = 0; i < kKvPageSize; ++i) {
+        uint64_t x = (uint64_t)(uint32_t)tokens[i] + 0x9e3779b97f4a7c15ULL;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        x = x ^ (x >> 31);
+        h ^= x + 0x517cc1b727220a95ULL + (h << 6) + (h >> 2);
+    }
+    return h == 0 ? 1 : h;
+}
+
+uint64_t KvPagePool::publish_pages(const std::vector<int32_t> &block_table, const int32_t *tokens,
+                                   int64_t n_complete_pages) {
+    if (n_complete_pages <= 0) return 0;
+    STRIX_CHECK((int64_t)block_table.size() >= n_complete_pages, "KvPagePool::publish_pages: block_table size ",
+                block_table.size(), " < ", n_complete_pages);
+    std::lock_guard<std::mutex> lk(mu_);
+    uint64_t h = 0;
+    for (int64_t k = 0; k < n_complete_pages; ++k) {
+        const int32_t *ptok = tokens + k * kKvPageSize;
+        h = hash_page(h, ptok);
+        const int32_t pid = block_table[(size_t)k];
+        if (chain_hash_[(size_t)pid] == h && page_index_[(size_t)pid] == (int32_t)k) continue;
+        if (find_page_locked(h, (int32_t)k, ptok) >= 0) continue;
+        invalidate_page_locked(pid);
+        chain_hash_[(size_t)pid] = h;
+        page_index_[(size_t)pid] = (int32_t)k;
+        page_tokens_[(size_t)pid].assign(ptok, ptok + kKvPageSize);
+        prefix_map_[h].push_back(pid);
+    }
+    return h;
+}
+
+void KvPagePool::probe_prefix(const int32_t *tokens, int64_t n_tokens,
+                              std::vector<uint64_t> &out_chain_hashes) const {
+    out_chain_hashes.clear();
+    const int64_t n_pages = n_tokens / kKvPageSize;
+    if (n_pages <= 0) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    uint64_t h = 0;
+    for (int64_t k = 0; k < n_pages; ++k) {
+        const int32_t *ptok = tokens + k * kKvPageSize;
+        h = hash_page(h, ptok);
+        if (find_page_locked(h, (int32_t)k, ptok) < 0) break;
+        out_chain_hashes.push_back(h);
+    }
+}
+
+bool KvPagePool::acquire_shared_prefix(const int32_t *tokens, int64_t n_pages, std::vector<int32_t> &out_pids) {
+    out_pids.clear();
+    if (n_pages <= 0) return true;
+    std::lock_guard<std::mutex> lk(mu_);
+    out_pids.reserve((size_t)n_pages);
+    uint64_t h = 0;
+    for (int64_t k = 0; k < n_pages; ++k) {
+        const int32_t *ptok = tokens + k * kKvPageSize;
+        h = hash_page(h, ptok);
+        const int32_t pid = find_page_locked(h, (int32_t)k, ptok);
+        if (pid < 0) {
+            for (int32_t p : out_pids) {
+                if (--refcount_[(size_t)p] == 0) lru_push_back_locked(p);
+            }
+            out_pids.clear();
+            return false;
+        }
+        if (refcount_[(size_t)pid] == 0) lru_remove_locked(pid);
+        ++refcount_[(size_t)pid];
+        out_pids.push_back(pid);
+    }
+    return true;
+}
+
+bool KvPagePool::ensure_private_page(std::vector<int32_t> &block_table, size_t page_idx, hipStream_t stream,
+                                     bool *replaced) {
+    if (replaced) *replaced = false;
+    STRIX_CHECK(page_idx < block_table.size(), "KvPagePool::ensure_private_page: page_idx ", page_idx,
+                " >= size ", block_table.size());
+    int32_t old_pid = -1;
+    int32_t new_pid = -1;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        old_pid = block_table[page_idx];
+        if (refcount_[(size_t)old_pid] == 1) return true;
+        if (lru_size_ == 0) return false;
+        new_pid = lru_pop_front_locked();
+        invalidate_page_locked(new_pid);
+        refcount_[(size_t)new_pid] = 1;
+        block_table[page_idx] = new_pid;
+    }
+    STRIX_HIP_CHECK(hipMemcpyAsync(slab_.get() + (size_t)new_pid * page_bytes_,
+                                   slab_.get() + (size_t)old_pid * page_bytes_, page_bytes_,
+                                   hipMemcpyDeviceToDevice, stream),
+                    "KvPagePool::ensure_private_page: D2D copy");
+    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "KvPagePool::ensure_private_page: sync");
+    release_page(old_pid);
+    if (replaced) *replaced = true;
+    return true;
 }
 
 void KvPagePool::sync_block_table(const std::vector<int32_t> &host, DeviceBuffer<int32_t> &dev, size_t &synced_pages,

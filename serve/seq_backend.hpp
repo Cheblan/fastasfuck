@@ -260,6 +260,13 @@ public:
     int64_t snapshot_pos(int slot) const override;
     bool can_restore_snapshot(int slot) const override;
     void restore_snapshot(int slot) override;
+    int64_t kv_pool_free_pages() const override { return be().kv_pool_free_pages(); }
+    int64_t kv_pool_total_pages() const override { return be().kv_pool_total_pages(); }
+    int64_t probe_shared_prefix(const std::vector<int32_t> &tokens, int64_t max_tokens) const override {
+        return be().probe_shared_prefix(tokens, max_tokens);
+    }
+    bool publish_shared_prefix(const std::vector<int32_t> &tokens, int64_t pos) override;
+    bool restore_shared_prefix(const std::vector<int32_t> &tokens, int64_t n_pages) override;
     void export_snapshot(int slot, HostBuffer &out, int64_t from = 0) override;
     uint64_t snapshot_bytes(int slot, int64_t from = 0) const override;
     void import_state(const HostBuffer &state, int64_t n, int64_t from = 0) override;
