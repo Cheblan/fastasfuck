@@ -345,7 +345,17 @@ void count_tokens(httplib::Client &cli, int64_t billed_prompt) {
     const json::Value c = json::Value::parse(res->body);
     STRIX_CHECK(c.as_object("count").size() == 1 && get(c, "input_tokens").as_int("n") == billed_prompt,
                 "count_tokens: ", c.dump(), " vs billed ", billed_prompt);
-    std::printf("[PASS] 4. count_tokens == billed prompt (%lld tokens)\n", (long long)billed_prompt);
+
+    // Low max_tokens without explicit thinking triggers thinking_left_out identically on both endpoints.
+    json::Value low = json::Value::parse(
+        R"({"model":"test-model","max_tokens":128,"stream":false,"system":[{"type":"text","text":"You are helpful."}],"tools":[{"name":"ask","description":"Ask a question","input_schema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}],"messages":[{"role":"user","content":"hi"}]})");
+    auto res_low_cnt = cli.Post("/v1/messages/count_tokens", low.dump(), "application/json");
+    STRIX_CHECK(res_low_cnt && res_low_cnt->status == 200, "count_tokens low: ",
+                res_low_cnt ? res_low_cnt->status : -1);
+    const int64_t low_cnt = get(json::Value::parse(res_low_cnt->body), "input_tokens").as_int("n");
+    STRIX_CHECK(low_cnt < billed_prompt, "expected thinking_left_out shrink: ", low_cnt, " vs ", billed_prompt);
+    std::printf("[PASS] 4. count_tokens == billed prompt (%lld tokens, low-budget %lld)\n", (long long)billed_prompt,
+                (long long)low_cnt);
 }
 
 // 5. An api key: missing -> the Anthropic 401 body; x-api-key accepted.

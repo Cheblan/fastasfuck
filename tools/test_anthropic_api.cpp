@@ -385,9 +385,13 @@ void test_refusals() {
                "missing model");
     expect_400([] { anthropic_to_chat(J(R"({"model":"m","max_tokens":5,"messages":[]})")); }, "messages", "no messages");
     expect_400([] { anthropic_to_chat(body(R"([{"role":"tool","content":"x"}])")); }, "messages[0].role", "bad role");
-    // count_tokens: no max_tokens needed.
+    // count_tokens: no max_tokens needed, but keeps max_tokens if provided (for thinking_left_out parity).
     const json::Value c = anthropic_to_chat(J(R"({"model":"m","messages":[{"role":"user","content":"hi"}]})"), true);
     STRIX_CHECK(!c.find("max_tokens") && !parsed(c).max_tokens, "count_tokens: ", c.dump());
+    const json::Value cm =
+        anthropic_to_chat(J(R"({"model":"m","max_tokens":128,"messages":[{"role":"user","content":"hi"}]})"), true);
+    STRIX_CHECK(get(cm, "max_tokens").as_int("mt") == 128 && parsed(cm).max_tokens == 128, "count_tokens mt: ",
+                cm.dump());
 }
 
 // What the clients send: Claude Code's shape (system blocks, history with thinking / tool_use / tool_result and a

@@ -122,8 +122,8 @@ void send_error(httplib::Response &res, int status, const std::string &msg, cons
 }
 
 // An Anthropic Messages error (serve/anthropic_api.hpp): its own body shape, and the x-should-retry the clients' SDK
-// follows (without it, it retries any 5xx): true on a 503 - the server busy for now (the image preprocess slots all
-// taken) - false on a failure only a restart clears (permanent: the K/V generation budget spent, the GPU failed).
+// follows (without it, it retries any 5xx): true on a 503 - the server busy for now (KV page pool / image
+// preprocess saturation) - false on a permanent engine failure (the GPU context failed).
 void send_anthropic_error(httplib::Response &res, int status, const std::string &msg, bool permanent = false) {
     res.status = status;
     res.set_content(anthropic_error_body(status, msg), "application/json");
@@ -907,8 +907,10 @@ void HttpServer::routes() {
                     }
                 if (it.kind == QueueSink::Item::Kind::Done) break;
             }
-            if (it.result.finish_reason == "error")  // api_error: a spent K/V budget isn't the server busy (overloaded)
-                return send_anthropic_error(res, 500, it.result.error, it.result.error_type == kErrorKvBudget);
+            if (it.result.finish_reason == "error") {
+                const int st = engine_error_status(it.result);
+                return send_anthropic_error(res, st, it.result.error, /*permanent=*/st != 503);
+            }
             res.set_content(anthropic_message_body(msg_id, p.cr.model, reasoning, content, calls, it.result, p.clamped),
                             "application/json");
             return;
@@ -943,8 +945,9 @@ void HttpServer::routes() {
                     break;
                 }
                 case QueueSink::Item::Kind::Done:
-                    send(it.result.finish_reason == "error" ? AnthropicStream::error(500, it.result.error)
-                                                            : stream.finish(it.result, clamped));
+                    send(it.result.finish_reason == "error"
+                             ? AnthropicStream::error(engine_error_status(it.result), it.result.error)
+                             : stream.finish(it.result, clamped));
                     out.done();
                     return true;
                 }

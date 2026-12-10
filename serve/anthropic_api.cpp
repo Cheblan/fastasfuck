@@ -338,11 +338,8 @@ json::Value anthropic_to_chat(const json::Value &body, bool count_tokens) {
     if (!body.is_object()) bad("", std::string("the request body must be a JSON object, got ") + json::type_name(body.type()));
     json::Value out = json::Value::object();
     out.set("model", json::Value::string(string_field(body, "model", "")));
-    if (!count_tokens) {
-        const json::Value *mt = field(body, "max_tokens");
-        if (!mt) bad("max_tokens", "'max_tokens' is required");
-        out.set("max_tokens", *mt);
-    }
+    if (const json::Value *mt = field(body, "max_tokens")) out.set("max_tokens", *mt);
+    else if (!count_tokens) bad("max_tokens", "'max_tokens' is required");
     out.set("messages", translate_messages(body));
     if (const json::Value *v = field(body, "tools")) out.set("tools", translate_tools(*v));
     if (const json::Value *v = field(body, "tool_choice")) {
