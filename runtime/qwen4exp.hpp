@@ -150,7 +150,7 @@ public:
         QWeightView qkv, o_proj;
         const float *q_norm = nullptr, *k_norm = nullptr, *idx_q_norm = nullptr, *idx_k_norm = nullptr;
         // MoE: the routed experts stacked (+ the shared one as #512 unless separate).
-        QWeightView gate_up, down;  // routed experts stacked [E*N, K]: Q4 or Q5 (the expert kernels')
+        QWeightView gate_up, down;  // routed experts stacked [E*N, K]: Q4, Q5 or Q8 (the expert kernels')
         QWeightView shared_gate_up, shared_down;  // shared_separate() only
         const uint16_t *router = nullptr;  // BF16 [513, d]
         // PLE (ple_layer only)

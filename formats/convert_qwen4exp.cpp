@@ -467,9 +467,10 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec) {
         }
     }
     for (const char *c : {"exp_gu", "exp_down"})
-        STRIX_CHECK(by[c].bits == 4 || (by[c].bits == 5 && by[c].G >= 32), "convert --layout: ", c, "=", by[c].str(),
-                    " - the experts gather/combine kernels take Q4 or Q5; Q6 / Q8 are available for the dense classes ",
-                    "(Q8 also for the HC mixes)");
+        STRIX_CHECK(by[c].bits == 4 || (by[c].bits == 5 && by[c].G >= 32) || by[c].bits == 8, "convert --layout: ",
+                    c, "=", by[c].str(),
+                    " - the experts gather/combine kernels take Q4, Q5 or Q8; Q6 is available for the dense classes ",
+                    "(and Q8 also for the HC mixes)");
     for (const char *c : {"hc_down", "hc_up"})
         STRIX_CHECK(by[c].bits != 6 && by[c].bits != 5, "convert --layout: ", c, "=", by[c].str(),
                     " - no Q5 / Q6 kernel for the HC mixes yet (Q5 / Q6 are available for the dense projections: ",

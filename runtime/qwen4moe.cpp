@@ -3125,11 +3125,11 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         show(L + "mlp_w_in", w_in_.get(), D.H, ProbeType::F32);
         const float mlp_w = ablit_ ? ablit_->mlp_w[(size_t)i] : 0.0f;
         const bool fold_shared = sep && fuse_inv && T >= kGroupedMinTokens;
-        const bool q45_gu = l.gate_up.bits == 4 || l.gate_up.bits == 5;
-        const bool q45_dn = l.down.bits == 4 || l.down.bits == 5;
+        const bool f16_gu = l.gate_up.bits == 4 || l.gate_up.bits == 5 || l.gate_up.bits == 8;
+        const bool f16_dn = l.down.bits == 4 || l.down.bits == 5 || l.down.bits == 8;
         const kernels::MoeMath em =
-            moe_math == kernels::MoeMath::WmmaBf16 && q45_gu && q45_dn ? kernels::MoeMath::WmmaF16 : moe_math;
-        const bool fused_gather = (T < kGroupedMinTokens) || (em == kernels::MoeMath::WmmaF16 && q45_gu);
+            moe_math == kernels::MoeMath::WmmaBf16 && f16_gu && f16_dn ? kernels::MoeMath::WmmaF16 : moe_math;
+        const bool fused_gather = (T < kGroupedMinTokens) || (em == kernels::MoeMath::WmmaF16 && f16_gu);
         const bool overlap_shared = sep && !probe && fused_gather && T <= 64 && sh_stream_ != nullptr &&
                                     l.shared_gate_up.bits != 10 && l.shared_down.bits != 10;
         if (overlap_shared) {
@@ -3191,12 +3191,12 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         };
         bool h_f16 = false;
         if (T >= kGroupedMinTokens) {
-            // Q4 and Q5 experts on the matrix units take F16 (with fused SwiGLU and h_f16).
+            // Q4, Q5 and Q8 experts on the matrix units take F16 (with fused SwiGLU and h_f16).
             kernels::moe_group_routes(route_ids_.get(), T, A, Estack, group_ws_.get(), group_ws_bytes_,
                                       l_expert_err, stream_);
-            const bool fused = em == kernels::MoeMath::WmmaF16 && q45_gu;
-            // h as F16 bits between the fused gather and a Q4/Q5 down: the down's x conversion done once (bit-identical)
-            h_f16 = fused && q45_dn && act == Act::BF16;
+            const bool fused = em == kernels::MoeMath::WmmaF16 && f16_gu;
+            // h as F16 bits between the fused gather and a Q4/Q5/Q8 down: the down's x conversion done once (bit-identical)
+            h_f16 = fused && f16_dn && act == Act::BF16;
             if (fused) {  // SwiGLU in the gather's epilogue
                 kernels::linear_qw_experts_gather_grouped_swiglu(u_.get(), l.gate_up, Estack, group_ws_.get(),
                                                                  group_ws_bytes_, T, A, hh_.get(), act, em, stream_,
