@@ -178,6 +178,23 @@ public:
     int64_t snapshot_pos(int slot) const override { return snapshot_pos(0, slot); }
     bool can_restore_snapshot(int slot) const override { return can_restore_snapshot(0, slot); }
     void restore_snapshot(int slot) override { restore_snapshot(0, slot); }
+    int64_t kv_pool_free_pages() const override { return session_ ? session_->kv_pool_free_pages() : 0; }
+    int64_t kv_pool_total_pages() const override { return session_ ? session_->kv_pool_total_pages() : 0; }
+    int64_t probe_shared_prefix(const std::vector<int32_t> &tokens, int64_t max_tokens) const override {
+        return session_ ? session_->probe_shared_prefix(tokens, max_tokens) : 0;
+    }
+    bool publish_shared_prefix(const std::vector<int32_t> &tokens, int64_t pos) override {
+        return publish_shared_prefix(0, tokens, pos);
+    }
+    bool restore_shared_prefix(const std::vector<int32_t> &tokens, int64_t n_pages) override {
+        return restore_shared_prefix(0, tokens, n_pages);
+    }
+    bool publish_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t pos) override {
+        return session_ ? session_->publish_shared_prefix(seq, tokens, pos) : false;
+    }
+    bool restore_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t n_pages) override {
+        return session_ ? session_->restore_shared_prefix(seq, tokens, n_pages) : false;
+    }
     void export_snapshot(int slot, HostBuffer &out, int64_t from = 0) override { export_snapshot(0, slot, out, from); }
     uint64_t snapshot_bytes(int slot, int64_t from = 0) const override { return snapshot_bytes(0, slot, from); }
     void import_state(const HostBuffer &state, int64_t n, int64_t from = 0) override { import_state(0, state, n, from); }

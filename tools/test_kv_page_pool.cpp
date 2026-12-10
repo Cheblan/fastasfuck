@@ -369,6 +369,104 @@ void test_shuffled_page_bit_identity_kv8() {
     std::printf("  [PASS] test_shuffled_page_bit_identity_kv8 (0-ULP)\n");
 }
 
+void test_prefix_sharing_and_resurrection() {
+    KvPoolSpec spec;
+    spec.n_attn_layers = 1;
+    spec.act = kernels::Act::BF16;
+    spec.kv_q8 = true;
+    spec.W = 256;
+    KvPagePool pool(spec, /*pool_capacity_tokens=*/1024, /*precommit=*/false);
+
+    std::vector<int32_t> toks(512);
+    for (int i = 0; i < 512; ++i) toks[(size_t)i] = 1000 + i;
+
+    std::vector<int32_t> slot0, slot1, slot2;
+    STRIX_CHECK(pool.ensure_pages(slot0, 512), "alloc slot0");
+    STRIX_CHECK(pool.free_pages() == 2, "2 free after slot0");
+    const uint64_t h = pool.publish_pages(slot0, toks.data(), 2);
+    STRIX_CHECK(h != 0, "publish hash");
+
+    std::vector<uint64_t> hashes;
+    pool.probe_prefix(toks.data(), 512, hashes);
+    STRIX_CHECK(hashes.size() == 2 && hashes[1] == h, "probe_prefix matched 2 pages");
+
+    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 2, slot1), "acquire slot1");
+    STRIX_CHECK(slot1 == slot0, "zero-copy same physical pages");
+    STRIX_CHECK(pool.free_pages() == 2, "sharing costs 0 extra pages");
+    STRIX_CHECK(pool.refcount(slot0[0]) == 2 && pool.refcount(slot0[1]) == 2, "refcount == 2");
+
+    pool.release_all(slot0);
+    STRIX_CHECK(pool.refcount(slot1[0]) == 1 && pool.free_pages() == 2, "slot1 still owns");
+
+    pool.release_all(slot1);
+    STRIX_CHECK(pool.free_pages() == 4 && pool.cached_pages() == 2, "cached in free_lru");
+
+    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 2, slot2), "resurrect slot2");
+    STRIX_CHECK(pool.free_pages() == 2 && pool.cached_pages() == 0, "resurrected from free_lru");
+    STRIX_CHECK(pool.refcount(slot2[0]) == 1 && pool.refcount(slot2[1]) == 1, "refcount == 1");
+    pool.release_all(slot2);
+    std::printf("  [PASS] test_prefix_sharing_and_resurrection\n");
+}
+
+void test_cow_ensure_private_page() {
+    KvPoolSpec spec;
+    spec.n_attn_layers = 1;
+    spec.act = kernels::Act::BF16;
+    spec.kv_q8 = false;
+    spec.W = 64;
+    KvPagePool pool(spec, /*pool_capacity_tokens=*/1024, /*precommit=*/false);
+
+    hipStream_t stream = nullptr;
+    STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream");
+
+    std::vector<int32_t> toks(256, 42);
+    std::vector<int32_t> slot0, slot1;
+    STRIX_CHECK(pool.ensure_pages(slot0, 256), "alloc slot0");
+    std::vector<uint8_t> pattern(pool.page_bytes());
+    for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = (uint8_t)(i * 131 + 7);
+    STRIX_HIP_CHECK(hipMemcpyAsync(pool.slab_base() + (size_t)slot0[0] * pool.page_bytes(), pattern.data(),
+                                   pattern.size(), hipMemcpyHostToDevice, stream),
+                    "h2d pattern");
+    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    pool.publish_pages(slot0, toks.data(), 1);
+    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 1, slot1), "acquire slot1");
+    STRIX_CHECK(pool.refcount(slot0[0]) == 2, "refcount == 2");
+
+    const int32_t shared_pid = slot0[0];
+    bool replaced = false;
+    STRIX_CHECK(pool.ensure_private_page(slot1, 0, stream, &replaced), "CoW");
+    STRIX_CHECK(replaced && slot1[0] != shared_pid, "CoW allocated new page");
+    STRIX_CHECK(pool.refcount(shared_pid) == 1 && pool.refcount(slot1[0]) == 1, "both private");
+
+    std::vector<uint8_t> got(pool.page_bytes());
+    STRIX_HIP_CHECK(hipMemcpy(got.data(), pool.slab_base() + (size_t)slot1[0] * pool.page_bytes(), got.size(),
+                              hipMemcpyDeviceToHost),
+                    "d2h cow");
+    assert_exact_bytes(pattern.data(), got.data(), got.size(), "cow_page_copy");
+
+    pool.release_all(slot0);
+    pool.release_all(slot1);
+    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
+    std::printf("  [PASS] test_cow_ensure_private_page\n");
+}
+
+void test_pool_exhaustion_no_crash() {
+    KvPoolSpec spec;
+    spec.n_attn_layers = 1;
+    spec.act = kernels::Act::BF16;
+    spec.kv_q8 = true;
+    spec.W = 256;
+    KvPagePool pool(spec, /*pool_capacity_tokens=*/1024, /*precommit=*/false);
+
+    std::vector<int32_t> slot0, slot1;
+    STRIX_CHECK(pool.ensure_pages(slot0, 768), "slot0 takes 3 pages");
+    STRIX_CHECK(!pool.ensure_pages(slot1, 512), "slot1 cannot take 2 pages when 1 free");
+    STRIX_CHECK(slot1.empty() && pool.free_pages() == 1, "slot1 unchanged on failure");
+    pool.release_all(slot0);
+    STRIX_CHECK(pool.free_pages() == 4, "all 4 free after release");
+    std::printf("  [PASS] test_pool_exhaustion_no_crash\n");
+}
+
 }  // namespace
 
 int main() {
@@ -376,6 +474,9 @@ int main() {
     test_pool_lifecycle();
     test_shuffled_page_bit_identity_plain();
     test_shuffled_page_bit_identity_kv8();
+    test_prefix_sharing_and_resurrection();
+    test_cow_ensure_private_page();
+    test_pool_exhaustion_no_crash();
     std::printf("All KvPagePool tests passed!\n");
     return 0;
 }
