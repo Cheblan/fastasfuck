@@ -329,6 +329,10 @@ target_link_libraries(test_suffix_draft PRIVATE strix_serve)
 # Suffix drafting through Engine's decode loop on a fake copying model, host only: test_suffix_engine <tokenizer.json>.
 add_executable(test_suffix_engine tools/test_suffix_engine.cpp)
 target_link_libraries(test_suffix_engine PRIVATE strix_serve)
+# Drafting policies replayed on recorded agent turns (tools/make_suffix_replay_corpus.py), host only:
+# bench_suffix_replay <tokenizer.json> <corpus.jsonl>.
+add_executable(bench_suffix_replay tools/bench_suffix_replay.cpp)
+target_link_libraries(bench_suffix_replay PRIVATE strix_serve)
 
 add_executable(test_responses_api tools/test_responses_api.cpp)
 target_link_libraries(test_responses_api PRIVATE strix_serve)

@@ -1,16 +1,18 @@
-// Unit tests for serve/suffix_draft.hpp (SuffixIndex, SuffixAcceptance). Host-only; no GPU.
+// Unit tests for serve/suffix_draft.hpp (SuffixIndex, SuffixAcceptance, HeadRate). Host-only; no GPU.
 //
 // Usage: test_suffix_draft
 
 #include "common/check.hpp"
 #include "serve/suffix_draft.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <vector>
 
 namespace {
 
+using strix::HeadRate;
 using strix::SuffixAcceptance;
 using strix::SuffixIndex;
 using strix::strip_line_numbers;
@@ -101,33 +103,99 @@ void test_sync_truncates() {
 }
 
 void test_acceptance_and_length() {
-    // Flat cost: the longest chain wins for any a > 0; steep cost and low a: one draft.
-    auto flat = [](int64_t) { return 10.0; };
-    STRIX_CHECK(SuffixAcceptance::best_len(0.9, 10, flat) == 10, "flat cost: longest chain");
-    auto steep = [](int64_t rows) { return 25.0 + 4.4 * (double)(rows - 1); };  // the 125B solo verify curve
-    STRIX_CHECK(SuffixAcceptance::best_len(0.3, 10, steep) == 1, "steep cost, low acceptance: 1 draft");
-    const int64_t k_hi = SuffixAcceptance::best_len(0.95, 10, steep);
-    STRIX_CHECK(k_hi >= 8, "steep cost, high acceptance: a long chain (", k_hi, ")");
-    double r1 = 0, r2 = 0;
-    SuffixAcceptance::best_len(0.6, 10, steep, &r1);
-    SuffixAcceptance::best_len(0.9, 10, steep, &r2);
-    STRIX_CHECK(r2 > r1, "higher acceptance, higher rate");
+    {
+        using A = SuffixAcceptance;
+        // best_len over the positions' chances. Flat cost: the longest chain for any chance > 0; a steep cost and
+        // unlikely positions: one draft.
+        auto flat = [](int64_t) { return 10.0; };
+        auto steep = [](int64_t rows) { return 25.0 + 4.4 * (double)(rows - 1); };  // the 125B solo verify curve
+        double p[A::kMaxLen];
+        auto fill = [&](double first, double entry, double run) {
+            for (int i = 0; i < A::kMaxLen; ++i) p[i] = i == 0 ? first : i == 1 ? entry : run;
+        };
+        fill(0.9, 0.9, 0.9);
+        STRIX_CHECK(A::best_len(p, 10, flat) == 10, "flat cost: longest chain");
+        double r1 = 0, r2 = 0;
+        A::best_len(p, 10, steep, &r2);
+        fill(0.3, 0.3, 0.3);
+        STRIX_CHECK(A::best_len(p, 10, steep) == 1, "steep cost, unlikely positions: 1 draft");
+        fill(0.6, 0.6, 0.6);
+        A::best_len(p, 10, steep, &r1);
+        STRIX_CHECK(r2 > r1, "likelier positions, higher rate");
+        fill(0.95, 0.95, 0.95);
+        const int64_t k_hi = A::best_len(p, 10, steep);
+        STRIX_CHECK(k_hi >= 8, "steep cost, likely positions: a long chain (", k_hi, ")");
+        // A doubtful entry before a sure run still pays for the whole chain; an unlikely position ends it before itself.
+        fill(0.97, 0.5, 0.99);
+        STRIX_CHECK(A::best_len(p, 10, steep) == 10, "a weak entry, a sure run: the whole chain");
+        fill(0.97, 0.95, 0.97);
+        p[4] = 0.05;
+        STRIX_CHECK(A::best_len(p, 10, steep) == 4, "the chain ends before an unlikely position");
 
-    SuffixAcceptance acc;
-    const double p0 = acc.rate(0, 2);
-    for (int i = 0; i < 50; ++i) acc.observe(0, 2, 8, 8, false);
-    STRIX_CHECK(acc.rate(0, 2) > p0 && acc.rate(0, 2) > 0.95, "all accepted: rate up (", acc.rate(0, 2), ")");
-    for (int i = 0; i < 200; ++i) acc.observe(0, 2, 8, 0, false);
-    STRIX_CHECK(acc.rate(0, 2) < 0.15, "all rejected: rate down (", acc.rate(0, 2), ")");
-    STRIX_CHECK(acc.rate(1, 2) == p0, "regimes are separate");
-    const double c0 = acc.rate(0, 4);
-    acc.observe(0, 4, 8, 3, true);
-    STRIX_CHECK(acc.rate(0, 4) > c0, "censored round records no rejection");
-    STRIX_CHECK(SuffixAcceptance::bucket(3) == 0 && SuffixAcceptance::bucket(4) == 1 &&
-                    SuffixAcceptance::bucket(64) == SuffixAcceptance::kBuckets - 1,
-                "buckets");
-    acc.reset();
-    STRIX_CHECK(acc.rate(0, 2) == p0, "reset restores prior rate");
+        // The model by position: the head's draft, the entry, the run.
+        A acc;
+        double q0[4], q[4], other[4];
+        acc.steps(0, 2, 0, 4, q0);
+        STRIX_CHECK(q0[0] > q0[1] && q0[1] < q0[2] && q0[2] == q0[3], "priors: the entry is the weakest position");
+        for (int i = 0; i < 50; ++i) acc.observe(0, 2, 0, 8, 8, false);
+        acc.steps(0, 2, 0, 4, q);
+        STRIX_CHECK(q[1] > q0[1] && q[1] > 0.95 && q[2] > 0.95, "all accepted: entry and run up (", q[1], ", ", q[2], ")");
+        for (int i = 0; i < 200; ++i) acc.observe(0, 2, 0, 8, 1, false);  // the head's draft accepted, the entry not
+        acc.steps(0, 2, 0, 4, q);
+        STRIX_CHECK(q[1] < 0.15 && q[2] > 0.95 && q[0] > 0.95, "rejected at the entry: the entry alone falls (", q[0],
+                    ", ", q[1], ", ", q[2], ")");
+        acc.steps(1, 2, 0, 4, other);
+        STRIX_CHECK(std::equal(q0, q0 + 4, other), "regimes are separate");
+        acc.steps(0, 3, 0, 4, other);
+        double fresh3[4];
+        A().steps(0, 3, 0, 4, fresh3);
+        STRIX_CHECK(other[1] == fresh3[1] && other[2] == fresh3[2], "classes are separate");
+        double c0[4];
+        acc.steps(0, 4, 0, 4, c0);
+        acc.observe(0, 4, 0, 8, 3, true);
+        acc.steps(0, 4, 0, 4, q);
+        STRIX_CHECK(q[1] > c0[1] && q[2] > c0[2], "a censored round records no rejection");
+        acc.steps(0, 5, 0, 4, other);
+        acc.observe(0, 5, 0, 8, 0, true);  // nothing judged
+        acc.steps(0, 5, 0, 4, q);
+        STRIX_CHECK(std::equal(q, q + 4, other), "a censored round with nothing accepted records nothing");
+        STRIX_CHECK(A::match_class(3) == 0 && A::match_class(4) == 1 && A::match_class(64) == A::kPrefix - 1 &&
+                        A::kPrefix == A::kClasses - 1,
+                    "classes");
+        acc.reset();
+        acc.steps(0, 2, 0, 4, q);
+        STRIX_CHECK(std::equal(q, q + 4, q0), "reset restores the priors");
+
+        // Line starts. A request whose chains are rejected at every line start (a diff): such a position's chance falls,
+        // the positions inside a line keep theirs. Accepted there (a file written out): no penalty.
+        const uint32_t at3 = 1u << 3;
+        A diff, file;
+        for (int i = 0; i < 30; ++i) diff.observe(0, 3, at3, 8, 3, false), file.observe(0, 3, at3, 8, 8, false);
+        double in[5], ln[5];
+        diff.steps(0, 3, 0, 5, in), diff.steps(0, 3, at3, 5, ln);
+        STRIX_CHECK(ln[3] < 0.2 * in[3] && ln[2] == in[2] && ln[4] == in[4], "rejected line starts: ", ln[3], " of ", in[3]);
+        STRIX_CHECK(in[3] > fresh3[2], "a rejection at a line start is not the run's (", in[3], ")");
+        file.steps(0, 3, 0, 5, in), file.steps(0, 3, at3, 5, ln);
+        STRIX_CHECK(std::equal(in, in + 5, ln), "accepted line starts: no penalty");
+    }
+    {
+        // A query that ends before the sequence does (the line cursor asks where an output line ended): H = the first qn
+        // tokens + extra; the query's own position and later ones are no earlier occurrence.
+        const std::vector<int32_t> seq{1, 2, 3, 4, 9, 1, 2, 3, 4, 7, 5, 5};
+        SuffixIndex own;
+        own.append(seq);
+        const SuffixIndex::Match mq = own.find(4, 3, 8);
+        STRIX_CHECK(mq.len == 4 && mq.next == 4, "find with qn: len ", mq.len, ", next ", mq.next);
+        STRIX_CHECK(own.find(4, 3, 3).len == 0, "find with qn: nothing before the first occurrence");
+        STRIX_CHECK(own.token(4) == 9 && own.token(-1) == -1 && own.token(own.size()) == -1, "token()");
+        // Another index (the lookup view) under the same query; its continuation stops where the view ends.
+        SuffixIndex view;
+        view.append({1, 2, 3, 4});
+        const SuffixIndex::Match mv = view.find_against(seq, 4, 3, 8);
+        std::vector<int32_t> cont{42};
+        STRIX_CHECK(mv.len == 4 && mv.next == 4 && view.continuation(mv, -1, 5, cont) == 0 && cont.empty(),
+                    "a match at the view's end has no continuation");
+    }
 
     SuffixIndex mm;
     for (int32_t t : {10, 20, 30, 99, 10, 20}) mm.push(t);
@@ -158,6 +226,43 @@ void test_acceptance_and_length() {
     STRIX_CHECK(cont.size() == 1 && cont[0] == 5, "continuation stops at sentinel");
 }
 
+// The head's rate a suffix chain must beat: its full chain, then the mean of its rounds, then their EMA.
+void test_head_rate() {
+    HeadRate h;
+    h.observe(1.0, 20.0, 0.15);
+    STRIX_CHECK(!h.started() && h.rate() == 0.0, "HeadRate: nothing before start()");
+    h.start(8.0, 64.0);  // 7 drafts and their verify
+    STRIX_CHECK(h.started() && std::abs(h.rate() - 8.0 / 64.0) < 1e-12, "HeadRate: starts at the full chain");
+    h.observe(2.0, 24.0, 0.15);  // the start counts as one round: (8 + 2) / 2 tokens, (64 + 24) / 2 ms
+    STRIX_CHECK(std::abs(h.rate() - 5.0 / 44.0) < 1e-12, "HeadRate: one round, rate ", h.rate());
+    h.observe(2.0, 24.0, 0.15);  // (8 + 2 + 2) / 3 tokens, (64 + 24 + 24) / 3 ms
+    STRIX_CHECK(std::abs(h.rate() - 12.0 / 112.0) < 1e-12, "HeadRate: two rounds, rate ", h.rate());
+    for (int i = 0; i < 100; ++i) h.observe(2.0, 24.0, 0.15);
+    STRIX_CHECK(std::abs(h.rate() - 2.0 / 24.0) < 1e-6, "HeadRate: converges to the rounds' rate, ", h.rate());
+    h.observe(8.0, 64.0, 1.0);
+    STRIX_CHECK(std::abs(h.rate() - 8.0 / 64.0) < 1e-12, "HeadRate: decay 1 keeps the last round alone");
+    // What the start decides, on Qwen4-35B-A3B's verify curve (ms by rows, gfx1151) with 0.73 ms a draft step and
+    // mtp-draft 7: a fresh request takes a chain only where a long repeat proposes it; after two rounds of a head
+    // that keeps one draft of two, a short repeat's chain as well.
+    const double verify[] = {0, 15.26, 18.06, 21.17, 24.18, 27.30, 32.47, 35.36, 37.79, 39.20, 41.17, 43.21};
+    const double step = 0.73;
+    const auto cost = [&](int64_t rows) { return verify[rows] + step; };
+    const auto chain = [&](int64_t match_len) {
+        double p[SuffixAcceptance::kMaxLen], r = 0;
+        SuffixAcceptance().steps(0, SuffixAcceptance::match_class(match_len), 0, 10, p);
+        SuffixAcceptance::best_len(p, 10, cost, &r);
+        return r;
+    };
+    HeadRate fresh;
+    fresh.start(8.0, verify[8] + 7 * step);
+    STRIX_CHECK(chain(12) < fresh.rate() && chain(20) < fresh.rate() && fresh.rate() < chain(40),
+                "a fresh request: the head's full chain ", fresh.rate(), ", chains ", chain(12), " ", chain(20), " ",
+                chain(40));
+    fresh.observe(2.0, verify[3] + 2 * step, 0.15), fresh.observe(2.0, verify[3] + 2 * step, 0.15);
+    STRIX_CHECK(chain(12) > fresh.rate() && chain(4) < fresh.rate(), "a weak head: ", fresh.rate(), ", chains ",
+                chain(12), " ", chain(4));
+}
+
 }  // namespace
 
 int main() {
@@ -166,6 +271,7 @@ int main() {
     test_against_brute_force();
     test_sync_truncates();
     test_acceptance_and_length();
+    test_head_rate();
     std::printf("test_suffix_draft: all tests passed\n");
     return 0;
 }

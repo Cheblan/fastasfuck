@@ -13,12 +13,15 @@
 // recent among equals. Append is O(1); truncation undoes appends newest first (head_[h] = prev_[p]), O(removed).
 // Memory: 8 bytes per indexed token + the 4 MiB head table.
 //
-// SuffixAcceptance: per-slot Beta-smoothed per-token acceptance of suffix drafts, by match-length bucket and by
-// regime (greedy / sampled), exponentially decayed so it follows the request mix. SuffixAcceptance::best_len picks
-// the draft length maximizing expected emitted tokens per verify millisecond under a geometric acceptance model:
-// E(k) = (1 - a^(k+1)) / (1 - a) tokens for a verify of k + 1 rows costing cost(k + 1) ms - the MoE verify cost grows
-// with the rows (the union of the routed experts), so a longer chain only pays while a stays high
-// (SpecDec++, arXiv 2405.19715; MoESD, arXiv 2505.19645).
+// SuffixAcceptance: per-slot Beta-smoothed acceptance of suffix drafts, by regime (greedy / sampled), exponentially
+// decayed so it follows the request. A chain is not accepted evenly along its length, so the model is by position:
+// the first token is the MTP head's own draft, the second is the entry (does the copy follow at all - the weakest
+// point of a short repeat), the rest is the run (a copy under way), each by what proposed the chain; a position that
+// starts a line carries one more factor, learned per request (a file written out copies across line ends, a diff
+// starts every line with a mark of its own). SuffixAcceptance::best_len picks the draft length maximizing expected
+// emitted tokens per verify millisecond: E(k) = 1 + p0 + p0 p1 + ... + p0 .. p(k-1) tokens for a verify of k + 1
+// rows costing cost(k + 1) ms - the MoE verify cost grows with the rows (the union of the routed experts), so a
+// longer chain only pays while its positions stay likely (SpecDec++, arXiv 2405.19715; MoESD, arXiv 2505.19645).
 //
 // Drafts never change what is emitted: every drafted token is checked against the target's own logits by the verify
 // (greedy: equal to the argmax; T > 0: Leviathan with q = a point mass on the draft). Only the speed depends on them.
@@ -108,6 +111,7 @@ public:
     SuffixIndex() : head_((size_t)1 << kHashBits, -1) {}
 
     int64_t size() const { return (int64_t)tok_.size(); }
+    int32_t token(int64_t q) const { return q >= 0 && q < size() ? tok_[(size_t)q] : -1; }  // -1: outside, a separator
 
     // Make the index cover exactly `seq`: keeps the common prefix, undoes the rest, appends seq's tail. O(common
     // prefix) to find it plus O(changed tokens).
@@ -155,10 +159,12 @@ public:
     }
 
     // The longest earlier occurrence of the suffix of H = `query_seq` + `extra` inside this index's `tok_`.
-    Match find_against(const std::vector<int32_t> &query_seq, int32_t extra, int min_match = kMinMatch) const {
+    // qn >= 0: H = the first qn tokens of `query_seq` + `extra` (a query that ends before the sequence does).
+    Match find_against(const std::vector<int32_t> &query_seq, int32_t extra, int min_match = kMinMatch,
+                       int64_t qn = -1) const {
         Match best;
         const int req_len = std::max(kMinMatch, min_match);
-        const int64_t qn = (int64_t)query_seq.size();
+        if (qn < 0) qn = (int64_t)query_seq.size();
         if (qn + 1 < req_len || tok_.empty()) return best;
         int32_t gram[kMinMatch];
         for (int i = 0; i < kMinMatch - 1; ++i) gram[i] = query_seq[(size_t)(qn - (kMinMatch - 1) + i)];
@@ -178,8 +184,8 @@ public:
 
     // The longest earlier occurrence of the suffix of H = the indexed tokens + `extra` (the token about to be
     // verified - not indexed yet). Its continuation starts at H[next], next <= size() (H[size()] is `extra`).
-    Match find(int32_t extra, int min_match = kMinMatch) const {
-        return find_against(tok_, extra, min_match);
+    Match find(int32_t extra, int min_match = kMinMatch, int64_t qn = -1) const {
+        return find_against(tok_, extra, min_match, qn);
     }
 
     // Up to `max` continuation tokens of m into out (H = the indexed tokens + extra, as in find).
@@ -209,12 +215,14 @@ private:
 
 class SuffixAcceptance {
 public:
-    static constexpr int kBuckets = 6;  // match length 3, 4-5, 6-9, 10-17, 18-33, 34+
-    static constexpr int kRegimes = 2;  // greedy, sampled
-    static constexpr double kPriorWeight = 6.0;
-    static constexpr double kDecay = 0.97;  // per observed round, in its bucket
+    // What proposed a chain: a repeat, by its length (3, 4-5, 6-9, 10-17, 18-33, 34+ tokens), or a source line
+    // under a line prefix (serve/engine.cpp).
+    static constexpr int kPrefix = 6, kClasses = 7;
+    static constexpr int kRegimes = 2;      // greedy, sampled
+    static constexpr int kMaxLen = 23;      // the longest chain (config suffix-draft-max)
+    static constexpr double kDecay = 0.97;  // per observed round, in the cells it touched
 
-    static int bucket(int64_t match_len) {
+    static int match_class(int64_t match_len) {
         if (match_len <= 3) return 0;
         if (match_len <= 5) return 1;
         if (match_len <= 9) return 2;
@@ -225,32 +233,55 @@ public:
 
     void reset() { *this = SuffixAcceptance{}; }
 
-    // Per-token acceptance estimate (posterior mean).
-    double rate(int regime, int b) const {
-        const Cell &c = cells_[regime][b];
-        return (c.hits + kPrior[b] * kPriorWeight) / (c.trials + kPriorWeight);
+    // p[i], i < n: the chance that chain position i is accepted given the ones before it were. Position 0 is the
+    // MTP head's own draft (a chain is taken when it starts with it), position 1 the entry - does the copy follow
+    // -, later ones the run. Bit i of line_starts: position i starts a line (the token before it ends one) - such
+    // a position is accepted `line` times as often as it would be inside a line (1 where a file is written out, 0
+    // where each line starts with a mark of its own: a diff).
+    void steps(int regime, int cls, uint32_t line_starts, int64_t n, double *p) const {
+        const double first = first_[regime].rate(kFirstPrior, kFirstWeight);
+        const double entry = entry_[regime][cls].rate(kPrior[cls][0], kEntryWeight);
+        const double run = run_[regime][cls].rate(kPrior[cls][1], kRunWeight);
+        const double line = std::min(1.0, line_[regime].rate(1.0, kLineWeight));
+        for (int64_t i = 0; i < n; ++i) {
+            p[i] = i == 0 ? first : (i == 1 ? entry : run) * ((line_starts >> i) & 1u ? line : 1.0);
+        }
     }
 
-    // A verified suffix round: `drafted` tokens drafted, the first `accepted` of them accepted (a chain: the token
-    // after the last accepted one was rejected unless accepted == drafted). `censored`: the round stopped accepting
-    // for another reason (end of turn, budget) - no rejection is recorded.
-    void observe(int regime, int b, int64_t drafted, int64_t accepted, bool censored) {
-        Cell &c = cells_[regime][b];
-        c.hits *= kDecay, c.trials *= kDecay;
-        c.hits += (double)accepted;
-        c.trials += (double)accepted + (accepted < drafted && !censored ? 1.0 : 0.0);
+    // A chain scored against the target's tokens - a verified suffix round, or a declined chain against what the
+    // head's round revealed: of `drafted` positions the first `accepted` matched; the next one did not unless
+    // accepted == drafted or `censored` (the scoring stopped for another reason: end of turn, budget, no more known
+    // tokens) - then no rejection is recorded.
+    void observe(int regime, int cls, uint32_t line_starts, int64_t drafted, int64_t accepted, bool censored) {
+        // The positions with an outcome.
+        const int64_t judged = std::min<int64_t>(accepted + (accepted < drafted && !censored ? 1 : 0), kMaxLen);
+        if (judged <= 0) return;
+        double inside[kMaxLen];  // the chances inside a line: what the line factor is measured against
+        steps(regime, cls, 0, judged, inside);
+        Cell *touched[4] = {nullptr, nullptr, nullptr, nullptr};
+        const auto add = [&](int slot, Cell &c, double hit, double trial) {
+            if (touched[slot] == nullptr) c.hits *= kDecay, c.trials *= kDecay, touched[slot] = &c;
+            c.hits += hit, c.trials += trial;
+        };
+        for (int64_t i = 0; i < judged; ++i) {
+            const double hit = i < accepted ? 1.0 : 0.0;
+            if (i == 0) add(0, first_[regime], hit, 1.0);
+            else if ((line_starts >> i) & 1u) add(1, line_[regime], hit, inside[i]);  // accepted against expected
+            else if (i == 1) add(2, entry_[regime][cls], hit, 1.0);
+            else add(3, run_[regime][cls], hit, 1.0);
+        }
     }
 
-    // The draft length in [1, max_len] maximizing E(k) / cost(k + 1) with per-token acceptance a; writes the rate
-    // (tokens per cost unit) it achieves. cost: verify rows -> ms, increasing.
+    // The draft length in [1, max_len] maximizing E(k) / cost(k + 1), E(k) = 1 + p0 + p0 p1 + ... + p0 .. p(k-1)
+    // tokens for a verify of k + 1 rows; writes the rate (tokens per cost unit) it achieves. cost: verify rows ->
+    // ms, increasing.
     template <typename Cost>
-    static int64_t best_len(double a, int64_t max_len, Cost &&cost, double *best_rate = nullptr) {
-        a = std::clamp(a, 0.0, 0.999);
+    static int64_t best_len(const double *p, int64_t max_len, Cost &&cost, double *best_rate = nullptr) {
         int64_t best_k = 0;
-        double best = 0.0, e = 1.0, ak = 1.0;
+        double best = 0.0, e = 1.0, s = 1.0;
         for (int64_t k = 1; k <= max_len; ++k) {
-            ak *= a;
-            e += ak;  // E(k) = 1 + a + ... + a^k
+            s *= std::clamp(p[k - 1], 0.0, 0.999);
+            e += s;
             const double c = (double)cost(k + 1);
             const double r = c > 0.0 ? e / c : 0.0;
             if (r > best) best = r, best_k = k;
@@ -262,9 +293,41 @@ public:
 private:
     struct Cell {
         double hits = 0, trials = 0;
+        double rate(double prior, double weight) const { return (hits + prior * weight) / (trials + weight); }
     };
-    static constexpr double kPrior[kBuckets] = {0.45, 0.55, 0.65, 0.75, 0.82, 0.88};
-    Cell cells_[kRegimes][kBuckets]{};
+    // Priors, each worth `weight` observations. {entry, run} by class: below what replayed edits of four
+    // repositories show (tools/bench_suffix_replay), since a request that copies less than those costs rows until
+    // its own counts take over.
+    static constexpr double kPrior[kClasses][2] = {{0.55, 0.72}, {0.64, 0.74}, {0.72, 0.78}, {0.82, 0.86},
+                                                   {0.90, 0.91}, {0.95, 0.96}, {0.85, 0.95}};
+    static constexpr double kFirstPrior = 0.97, kFirstWeight = 12.0, kEntryWeight = 4.0, kRunWeight = 12.0,
+                            kLineWeight = 3.0;
+    Cell first_[kRegimes]{}, line_[kRegimes]{};
+    Cell entry_[kRegimes][kClasses]{}, run_[kRegimes][kClasses]{};
+};
+
+// The MTP head's rate a suffix chain's rate must beat (SuffixAcceptance::best_len): tokens per ms over the rounds
+// of one request in which a chain agreed with the head's first draft and was declined - the rounds the two compete
+// for (a head round with no chain on offer, prose, says nothing about the head where one is). Only such a round
+// measures the head, while the declined chain is scored on it as well: so the estimate starts at the most the head
+// can do, its full chain, and a request opens with head rounds that bring it down to what the head does - a low
+// start would hand the rounds to the chains and never be corrected. The start counts as one round; the mean of the
+// rounds becomes an EMA once `decay` outweighs a round's share.
+class HeadRate {
+public:
+    bool started() const { return ms_ > 0.0; }
+    void start(double tokens, double ms) { tokens_ = tokens, ms_ = ms, rounds_ = 0; }
+    // A head round's tokens and ms (ignored before start()).
+    void observe(double tokens, double ms, double decay) {
+        if (!started()) return;
+        const double a = std::max(decay, 1.0 / (double)(++rounds_ + 1));
+        tokens_ += a * (tokens - tokens_), ms_ += a * (ms - ms_);
+    }
+    double rate() const { return ms_ > 0.0 ? tokens_ / ms_ : 0.0; }
+
+private:
+    double tokens_ = 0, ms_ = 0;
+    int64_t rounds_ = 0;
 };
 
 }  // namespace strix
