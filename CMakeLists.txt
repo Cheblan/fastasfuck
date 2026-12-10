@@ -315,6 +315,7 @@ add_executable(bench_arbiter_prefill tools/bench_arbiter_prefill.cpp)
 target_link_libraries(bench_arbiter_prefill PRIVATE strix_serve)
 add_executable(test_server_config tools/test_server_config.cpp)
 target_link_libraries(test_server_config PRIVATE strix_serve)
+target_compile_definitions(test_server_config PRIVATE STRIX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # common/log.hpp, host only: level filter, text / journal / colour prefixes, req / slot context, json escaping.
 add_executable(test_log tools/test_log.cpp)
 target_link_libraries(test_log PRIVATE strix_serve)

@@ -45,6 +45,7 @@ const char *placeholder(ConfigOption::Kind k) {
     case ConfigOption::Kind::PathOrOff: return "PATH|off";
     case ConfigOption::Kind::Text: return "TEXT";
     case ConfigOption::Kind::TextOrOff: return "TEXT|off";
+    case ConfigOption::Kind::AutoOnOff: return "auto|on|off";
     }
     return "?";
 }
@@ -102,6 +103,9 @@ void ServerSettings::validate(size_t i, const std::string &value, const std::str
     case ConfigOption::Kind::Number: parse_double(value, what, o.lo, o.hi); break;
     case ConfigOption::Kind::OnOff:
         STRIX_CHECK(value == "on" || value == "off", what, " = '", value, "'; expected on or off");
+        break;
+    case ConfigOption::Kind::AutoOnOff:
+        STRIX_CHECK(value == "auto" || value == "on" || value == "off", what, " = '", value, "'; expected auto, on or off");
         break;
     case ConfigOption::Kind::Path:
     case ConfigOption::Kind::PathOrOff:
@@ -219,6 +223,14 @@ bool ServerSettings::on(const std::string &name) const {
     const size_t i = index(name, "on");
     STRIX_CHECK(options_[i].kind == ConfigOption::Kind::OnOff, "ServerSettings::on: '", name, "' isn't an on|off option");
     return settings_[i].value == "on";
+}
+
+bool ServerSettings::auto_on(const std::string &name, bool fallback) const {
+    const size_t i = index(name, "auto_on");
+    STRIX_CHECK(options_[i].kind == ConfigOption::Kind::AutoOnOff, "ServerSettings::auto_on: '", name,
+                "' isn't an auto|on|off option");
+    const std::string &v = settings_[i].value;
+    return v == "auto" ? fallback : v == "on";
 }
 
 const std::string &ServerSettings::text(const std::string &name) const {
@@ -428,8 +440,8 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "the thinking nudge into a think block going in circles (serve/think_nudge.hpp); off for like-for-like comparisons"},
         {"think-end-guard", K::OnOff, 0, 0, "on",
          "no end of turn while the think block or a tool call is open (Engine::Options::think_end_guard); off for like-for-like comparisons"},
-        {"literal-tags", K::OnOff, 0, 0, "on",
-         "a </think> / <tool_call> / </tool_call> token not right after a newline is text (OutputParser::Config::literal_tags); off for like-for-like comparisons"},
+        {"literal-tags", K::AutoOnOff, 0, 0, "auto",
+         "a </think> / <tool_call> / </tool_call> token not right after a newline is text (OutputParser::Config::literal_tags): auto (the model's own: off on Qwen4-35B-A3B, which emits </think><tool_call> without a newline; on on Qwen 3.8 Flash Next), on, off"},
         {"think-close-on-call", K::OnOff, 0, 0, "on",
          "a tool call begun inside the think block gets </think> fed ahead of it, so it runs (Engine::Options::think_close_on_call); off for like-for-like comparisons"},
         {"think-nudge-rate", K::Number, 0.01, 1, "0.25",
