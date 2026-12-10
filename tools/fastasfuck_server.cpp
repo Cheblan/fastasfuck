@@ -396,7 +396,6 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         mi.row_cache_min_rows = std::min<int64_t>(mi.row_cache_rows, NgramTableRows::kDefaultCacheRows);
         mi.slots = total_slots;
         mi.slot_bytes = backend.state_bytes_at(slot_capacity);
-        mi.kv_unmapped = 0;
         const MemoryPlan plan = plan_memory(mi);
         for (const std::string &l : plan.info) slog(LogLevel::Debug, "%s", l.c_str());
         if (plan.refuse) {

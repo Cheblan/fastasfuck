@@ -452,9 +452,7 @@ struct Qwen4ExpSeqState {
     // indexer keys exist with `mtp`; the K/V layout is `kv`); everything starts at position 0. `chain_rows`:
     // the row count of the session's forward workspaces - the draft chain swaps its stream buffer against the
     // shared mtp_x_, so they must be the same size.
-    // The paged K/V arrays are carved out of the session's one shared reservation (kv_res, at slot's region
-    // layout.slot_offset(slot) - all slots' K/V and the parked region in one reservation, so pages can move
-    // between them): every array kv_slot_specs names exists in `layout`.
+    // The K/V arrays live in the session's KvPagePool; the state holds the slot's block table (host + device).
     Qwen4ExpSeqState(const Qwen4ExpModel &model, int64_t capacity, int64_t chain_rows, bool mtp, KvFormat kv,
                      int64_t slot, PrefillMath prefill_math = PrefillMath::WmmaBf16);
     ~Qwen4ExpSeqState();
@@ -470,7 +468,6 @@ struct Qwen4ExpSeqState {
     std::vector<int32_t> block_table;
     DeviceBuffer<int32_t> d_block_table;
     size_t synced_pages = 0;
-    bool bt_dirty = false;
     std::vector<DeviceBuffer<uint8_t>> tail[2], conv_state;
     std::vector<DeviceBuffer<float>> rec_state;
     int tail_cur = 0;  // the current indexer tails - and with KvFormat::Q8 the current K/V tails
@@ -568,13 +565,8 @@ public:
     // unchanged; the multi-sequence build addresses slots by run). mtp: keep the MTP draft head's state (its KV
     // cache, filled for every position a forward runs) so forward_mtp can draft; needs a model with the head.
     // Off, forward_mtp throws and forwards skip that work. kv: the attention layers' K/V cache format.
-    // kv_generations: the generations per slot region of the K/V reservation (KvReservationLayout above - the
-    // one-use addresses a reset walks forward through). >= 2: every reset releases the finished conversation's
-    // pages and the next maps fresh ones at never-mapped addresses; 1: the pages stay mapped and are reused.
-    // The reservation's virtual size is slots x kv_generations x the slot carve (+ the parked region); the served
-    // default kKvGenerationDefault is the decided budget, the config key kv-generations. Past the last generation
-    // a reset refuses cleanly and the slot is spent: every later growth or switch on it refuses too (the pages it
-    // would need were never reserved) - a restart reclaims.
+    // kv_generations: unused (kept for the backends' signature). pool_capacity: the KvPagePool's tokens shared by
+    // all slots (0 = capacity x n_slots); a slot may grow to capacity while the pool has free pages.
     Qwen4ExpSession(const Qwen4ExpModel &model, int64_t capacity, int64_t max_tokens,
                     PrefillMath prefill_math = PrefillMath::WmmaBf16, bool mtp = false, KvFormat kv = KvFormat::Act,
                     int64_t n_slots = 1, int64_t kv_generations = kKvGenerationsAuto, int64_t pool_capacity = 0);
@@ -926,6 +918,7 @@ private:
     void reset_seq_state(Qwen4ExpSeqState &s);  // one state back to position 0 (reset's per-slot part)
     int seq_index(const Qwen4ExpSeqState &s) const;  // which slot s is (checked)
     void ensure_rows(Qwen4ExpSeqState &sq, int64_t end);
+    void truncate_rows(Qwen4ExpSeqState &sq, int64_t keep);  // pages past keep back to the pool
     void sync_block_table(Qwen4ExpSeqState &sq, hipStream_t stream);
     std::function<void(uint64_t)> kv_budget_;
     static uint64_t mem_available_bytes();

@@ -166,6 +166,52 @@ struct Kv8Reader {
         }
         return make_uint4(o[0], o[1], o[2], o[3]);
     }
+    // Row handles: one row's code and param bases resolved once (the page lookup and its 64-bit multiply included),
+    // so a caller that loads several column chunks of the same row pays for the address once. The *_at loads are
+    // k16 / v value for value - only where the address is computed moves. Quantized rows only (row < g0).
+    static constexpr bool kRows = true;
+    struct Row {
+        const uint8_t *c = nullptr;   // the row's codes (channel 0)
+        const uint32_t *p = nullptr;  // K: the row's group params (channel 0); V: the row's block params
+    };
+    __device__ inline Row krow(int64_t row) const {
+        const uint32_t w = (uint32_t)W;
+        if (block_table) {
+            const uint8_t *ps = page_store(row);
+            const uint32_t r = (uint32_t)(row & 255);
+            return {ps + r * w, reinterpret_cast<const uint32_t *>(ps + (uint32_t)cap * w) + r / (uint32_t)kKv8Group * w};
+        }
+        const uint32_t r = (uint32_t)row;
+        return {kc + r * w, kp + r / (uint32_t)kKv8Group * w};
+    }
+    __device__ inline Row vrow(int64_t row) const {
+        const uint32_t w = (uint32_t)W, nb = w / (uint32_t)kKv8Block;
+        if (block_table) {
+            const uint8_t *ps = page_store(row);
+            const uint32_t c_u = (uint32_t)cap, r = (uint32_t)(row & 255);
+            const uint8_t *vc_p = ps + c_u * w + (c_u / (uint32_t)kKv8Group) * w * 4;
+            return {vc_p + r * w, reinterpret_cast<const uint32_t *>(vc_p + c_u * w) + r * nb};
+        }
+        const uint32_t r = (uint32_t)row;
+        return {vc + r * w, vp + r * nb};
+    }
+    __device__ inline uint2 kcodes_at(const Row &x, int64_t col) const {
+        return *reinterpret_cast<const uint2 *>(x.c + (uint32_t)col);
+    }
+    __device__ inline uint4 k16_at(const Row &x, int64_t col) const {
+        static_assert(kVec == 8, "Kv8Reader::k16_at: BF16 activations only");
+        return k16_from(kcodes_at(x, col), x.p + (uint32_t)col);
+    }
+    __device__ inline uint4 v_at(const Row &x, int64_t col) const {
+        uint32_t c[kVec];
+        codes(x.c + (uint32_t)col, c);
+        const uint32_t p = x.p[(uint32_t)col / (uint32_t)kKv8Block];
+        float f[kVec];
+#pragma unroll
+        for (int i = 0; i < kVec; ++i) f[i] = value(c[i], p);
+        return pack<T>(f);
+    }
+    __device__ inline uint4 vexact(int64_t row, int64_t col) const { return exact(tv, nv, row, col); }
     __device__ inline uint4 v(int64_t row, int64_t col, int64_t g0) const {
         if (row >= g0) return exact(tv, nv, row, col);
         const uint32_t r = block_table ? (uint32_t)(row & 255) : (uint32_t)row;
@@ -200,6 +246,7 @@ struct StagedReader {
         : base(x), sk(static_cast<const T *>(x.staged_k)), sv(static_cast<const T *>(x.staged_v)) {}
     // ks / vs: a row known to lie below g0 (a caller that tested it once for many loads), the staged copy with no test.
     static constexpr bool kStaged = true;
+    static constexpr bool kRows = false;
     static constexpr bool kKF16 = true;
     __device__ inline uint4 ks(int64_t row, int64_t col) const { return *reinterpret_cast<const uint4 *>(sk + row * base.W + col); }
     __device__ inline uint4 vs(int64_t row, int64_t col) const { return *reinterpret_cast<const uint4 *>(sv + row * base.W + col); }
@@ -221,6 +268,7 @@ struct StagedReader {
 template <typename T>
 struct PlainReader {
     static constexpr bool kStaged = false;
+    static constexpr bool kRows = false;
     static constexpr bool kKF16 = false;
     const T *kc, *vc;
     int64_t W;
