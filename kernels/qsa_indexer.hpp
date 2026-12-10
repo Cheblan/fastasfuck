@@ -47,7 +47,8 @@ std::vector<std::pair<size_t, size_t>> qsa_block_keys_used_ranges(int64_t cap_bl
 void qsa_block_keys(const void *raw, int64_t raw_ts, int64_t T, int64_t pos0, const void *tail_in, void *tail_out,
                     int64_t D, const float *k_norm, float eps, const float *inv_freq, int64_t rot_dim,
                     void *block_keys, int64_t cap_blocks, Act act, hipStream_t stream, float cos_sin_scale = 1.0f,
-                    const MropePos &pos3 = {}, int64_t rope_delta = 0);
+                    const MropePos &pos3 = {}, int64_t rope_delta = 0, const int32_t *block_table = nullptr,
+                    int64_t page_stride = 0);
 
 // q: normed + roped indexer queries, (t, h, d) at q[t*q_ts + h*q_hs + d], H heads (<= 8) x D (% 8 == 0,
 // <= 256). scores [T, ld] F32: row t has its (pos0 + t + 1) / 4 complete blocks' scores; the rest of the
@@ -58,7 +59,7 @@ void qsa_block_keys(const void *raw, int64_t raw_ts, int64_t T, int64_t pos0, co
 enum class ScoresPath { Auto, Scalar, Wmma };
 void qsa_scores(const void *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t pos0, int64_t H, int64_t D,
                 const void *block_keys, int64_t cap_blocks, float *scores, int64_t ld, Act act, hipStream_t stream,
-                ScoresPath path = ScoresPath::Auto);
+                ScoresPath path = ScoresPath::Auto, const int32_t *block_table = nullptr, int64_t page_stride = 0);
 
 // sel [T, k] int32: the selected block indices of each query, ascending (gathered attention accumulates in this
 // order, so a fixed one keeps its result reproducible run to run); nsel [T] their count (min(k, complete

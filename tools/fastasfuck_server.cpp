@@ -152,12 +152,6 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     if (total_capacity > 0) {
         STRIX_CHECK(slot_capacity <= total_capacity,
                     "startup: slot-capacity (", slot_capacity, ") cannot exceed total-capacity (", total_capacity, ")");
-        if (kv_precommit) {
-            STRIX_CHECK(total_slots * slot_capacity <= total_capacity,
-                        "startup: kv-precommit: total-slots (", total_slots, ") * slot-capacity (", slot_capacity,
-                        " = ", total_slots * slot_capacity, " tokens) exceeds total-capacity (", total_capacity,
-                        "); to use dynamic oversubscription across slots, set kv-precommit = off");
-        }
     }
     const int64_t chunk = settings.integer("chunk");
     const int64_t chunk_shared = settings.integer("chunk-shared");
@@ -345,18 +339,18 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
 
     const int64_t kv_generations = 1;
     BackendT backend(model, slot_capacity, chunk, use_mtp, /*mtp_vocab=*/0, precision, kv_format, total_slots,
-                     kv_generations);
+                     kv_generations, total_capacity);
     backend.set_draft_vocab_filter(filter_spec.canonical);
     if (ablit_spec) {
         backend.set_ablit(*ablit_spec);
         slog(LogLevel::Debug, "startup: uncensor on (%s, hidden=%lld, layers=%zu)", uncensor_spec_path.c_str(),
              (long long)ablit_spec->hidden, ablit_spec->attn_w.size());
     }
-    if (total_capacity > 0) backend.set_total_capacity(total_capacity);
     if (kv_precommit) {
         backend.precommit();
-        slog(LogLevel::Debug, "startup: KV cache: statically pre-committed full capacity (%s tokens per slot, %lld slots, total %s tokens)",
-             fmt_n(slot_capacity).c_str(), (long long)total_slots, fmt_n(slot_capacity * total_slots).c_str());
+        slog(LogLevel::Debug, "startup: KV cache: statically pre-committed KvPagePool (%s pool tokens, max %s/slot, %lld slots)",
+             fmt_n(total_capacity > 0 ? total_capacity : slot_capacity * total_slots).c_str(),
+             fmt_n(slot_capacity).c_str(), (long long)total_slots);
     }
     if (total_slots > 1)
         slog(LogLevel::Debug, "startup: %lld slots: %lld conversations at once, each at slot-capacity %s (total-capacity: %s, kv-precommit: %s)",
@@ -402,7 +396,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         mi.row_cache_min_rows = std::min<int64_t>(mi.row_cache_rows, NgramTableRows::kDefaultCacheRows);
         mi.slots = total_slots;
         mi.slot_bytes = backend.state_bytes_at(slot_capacity);
-        mi.kv_unmapped = backend.is_precommitted() ? 0 : backend.kv_full_bytes();
+        mi.kv_unmapped = 0;
         const MemoryPlan plan = plan_memory(mi);
         for (const std::string &l : plan.info) slog(LogLevel::Debug, "%s", l.c_str());
         if (plan.refuse) {
@@ -455,18 +449,9 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
                  (long long)cache_gib, used / gib, margin / gib,
                  free <= margin ? "; below the free margin: no entry is written" : "");
     }
-    // K/V first: a slot's K/V growth asks the prompt cache for the RAM - spares go,
-    // then RAM-tier entries leave (least recently used first) - and is refused only when that can't keep the margin.
-    // Without a prompt cache the session's own floor check stands.
     if (cache)
-        // The growth runs inside a session call (this thread holds the GPU), so parked records the room rule
-        // retires go back right here, straight on the backend - else their pages would stay held until the
-        // engine's next drain while this growth waits on that very RAM.
-        backend.set_kv_budget([c = cache.get(), &backend](uint64_t bytes) {
-            const auto release = [&backend](const std::vector<int64_t> &ids) {
-                for (const int64_t id : ids) backend.release_parked(id);
-            };
-            STRIX_CHECK(c->make_room_for(bytes, release), "K/V growth of ", bytes >> 20, " MiB refused: the prompt cache can't ",
+        backend.set_kv_budget([c = cache.get()](uint64_t bytes) {
+            STRIX_CHECK(c->make_room_for(bytes), "K/V growth of ", bytes >> 20, " MiB refused: the prompt cache can't ",
                         "keep its RAM margin after it (MemAvailable ", c->mem_available_now() >> 20, " MiB) - every ",
                         "slot together holds more K/V than this machine has room for");
         });

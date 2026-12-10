@@ -15,7 +15,6 @@
 
 #include "common/check.hpp"
 #include "common/log.hpp"
-#include "runtime/paged_state.hpp"  // PagedState, in the paged-state calls below
 #include "serve/capture.hpp"
 #include "serve/output_parser.hpp"
 #include "serve/prompt_cache.hpp"
@@ -112,15 +111,6 @@ struct VisionPrefill {
 struct PrefillImage {
     VisionPrefill prefill;
     int64_t row_start = -1, rows = 0;
-};
-
-// A snapshot's state in its parked form (LmBackend::park_snapshot). The small half is an ordinary host buffer
-// - the mRoPE header, the n-gram history, the per-layer tails; the big half is the conversation's own K/V pages,
-// named by an id the session that parked them knows (runtime/paged_state.hpp).
-struct PagedSnapshot {
-    HostBuffer small;
-    PagedState paged;
-    int64_t n = -1;  // the position the parked conversation stands at
 };
 
 class LmBackend {
@@ -417,90 +407,6 @@ public:
     // The bytes export_snapshot(slot, out, from) will size out to (the prompt cache makes room for them first).
     virtual uint64_t snapshot_bytes(int slot, int64_t from = 0) const = 0;
     virtual void import_state(const HostBuffer &state, int64_t n, int64_t from = 0) = 0;
-    // The paged form of export_snapshot / import_state: take a snapshot's K/V
-    // out as the physical pages it already occupies - no host copy - plus the small state the pages do not
-    // cover. This is the whole point of the slice: the multi-GB export that a conversation switch used to pay
-    // in host memory becomes a handful of MB. A paged state is WHOLE (`from` = 0): a delta's rows [from, n) are
-    // not whole paged arrays. The record may cover MORE rows than the entry's pack describes (a conversation
-    // saved at a checkpoint is shorter than its slot's position) - the extra rows cost RAM while the entry
-    // lives and are simply overwritten on resume, which is what the file's smaller state can mean.
-    // Backends whose K/V is not paged answer paged_states() false and are never asked.
-    virtual bool paged_states() const { return false; }
-    // The snapshot's state in two halves: `small` the bytes that are not parked pages (in pack order, so the
-    // file's state region is `small` with the parked ranges stitched in) and `paged` the record + those ranges.
-    virtual PagedSnapshot park_snapshot(int slot) {
-        STRIX_CHECK(false, "LmBackend::park_snapshot: this backend (", describe(), ") has no paged states - "
-                    "paged_states() is false, so nothing here can park a conversation");
-    }
-    // ... and back: the pages mapped into the seq's next generation, the small half imported over them, pos() =
-    // n. Every other slot's snapshot is invalid afterwards, exactly as after an import_state.
-    virtual void resume_paged(const HostBuffer &small, const PagedState &paged, int64_t n) {
-        (void)small, (void)paged, (void)n;
-        STRIX_CHECK(false, "LmBackend::resume_paged: this backend (", describe(), ") has no paged states");
-    }
-    // Resume points (upstream #32 / #33): a snapshot's small half alone - the per-step state (GDN, conv and
-    // indexer tails, PLE, MTP streams, the mRoPE header) without a single K/V row, ~0.11 GB however deep. The K/V
-    // rows below a point are the same for every state that starts with the same tokens, so a point resumes over
-    // any K/V that holds them: the live slot, or a longer entry of the same conversation loaded first. That is
-    // what lets a client edit an old message and resume just before the edit, not at the system prompt.
-    // small_states() false (the default): the backend has none and is never asked.
-    virtual bool small_states() const { return false; }
-    // The bytes export_small_snapshot(slot, out) sizes out to.
-    virtual uint64_t small_snapshot_bytes(int slot) const {
-        (void)slot;
-        STRIX_CHECK(false, "LmBackend::small_snapshot_bytes: this backend (", describe(), ") has no small states");
-    }
-    virtual void export_small_snapshot(int slot, HostBuffer &out) {  // resizes out
-        (void)slot, (void)out;
-        STRIX_CHECK(false, "LmBackend::export_small_snapshot: this backend (", describe(), ") has no small states");
-    }
-    // A point's small half over the K/V this seq holds now: pos() >= n and its rows [0, n) are the point's - the
-    // CALLER guarantees that (the same tokens: Engine::resume_point checks them; the backend cannot). pos() = n
-    // after, every snapshot invalid, as after an import_state.
-    virtual void resume_small(const HostBuffer &small, int64_t n) {
-        (void)small, (void)n;
-        STRIX_CHECK(false, "LmBackend::resume_small: this backend (", describe(), ") has no small states");
-    }
-    virtual uint64_t small_snapshot_bytes(int seq, int slot) const {
-        check_seq(seq, "small_snapshot_bytes");
-        return small_snapshot_bytes(slot);
-    }
-    virtual void export_small_snapshot(int seq, int slot, HostBuffer &out) {
-        check_seq(seq, "export_small_snapshot");
-        export_small_snapshot(slot, out);
-    }
-    virtual void resume_small(int seq, const HostBuffer &small, int64_t n) {
-        check_seq(seq, "resume_small");
-        resume_small(small, n);
-    }
-    // Eviction of a paged entry: the pages go back to the pool they came from (RAM returns; that parked
-    // generation's addresses stay spent, like every released generation's).
-    virtual void release_parked(int64_t parked_id) {
-        (void)parked_id;
-        STRIX_CHECK(false, "LmBackend::release_parked: this backend (", describe(), ") has no paged states");
-    }
-    // Room for one more park: the shared parked budget has a generation left AND this slot has the next
-    // generation a park advances its cursor into. The save path asks to CHOOSE its route (park vs the host
-    // copy) - the exhaustion refusal inside park_snapshot is atomic but is an error, and an error message is
-    // not a control signal. False from backends without a paged seam, and past either budget.
-    virtual bool park_budget_left() const { return false; }
-    virtual bool park_budget_left(int seq) const {
-        check_seq(seq, "park_budget_left");
-        return park_budget_left();
-    }
-    // The seq-checked forms (how the engine's per-sequence view reaches them, as with the calls above).
-    virtual PagedSnapshot park_snapshot(int seq, int slot) {
-        check_seq(seq, "park_snapshot");
-        return park_snapshot(slot);
-    }
-    virtual void resume_paged(int seq, const HostBuffer &small, const PagedState &paged, int64_t n) {
-        check_seq(seq, "resume_paged");
-        resume_paged(small, paged, n);
-    }
-    virtual void release_parked(int seq, int64_t parked_id) {
-        check_seq(seq, "release_parked");
-        release_parked(parked_id);
-    }
     // What a saved state fits: model, weights, layout, activation dtype (PromptCache refuses others).
     virtual std::string state_fingerprint() const = 0;
     virtual std::string describe() const = 0;  // for /health and logs
@@ -1037,20 +943,11 @@ private:
     void capture(Slot &sl, const GenerationRequest &req, const std::vector<CaptureStep> &steps, const std::string &reason);
     void report_resume_loss(const std::vector<int32_t> &prompt, int64_t start, int64_t live_common, int64_t live_n,
                             int64_t id);
-    // Hand back the parked records the prompt cache has retired. Giving pages back is HIP work on the session
-    // that carved them, so the cache - host-only - only lists the ids (PromptCache::take_retired) and the
-    // engine drains them on a worker, through the arbiter like any other device work. At the start of a
-    // request (so its K/V growth can use that RAM) and again after its saves.
-    void drain_parked(Slot &sl);
-    // One prompt-cache save of the slot's snapshot `slot` at n (tokens[0, n) its key): the park route for a whole
-    // Turn, else the host copy. hold_turn: a Turn the park route would take is held in the slot instead
-    // (Slot::pending) - the request-end save; flush_pending_turn passes false. True when an entry was put.
+    // One prompt-cache save of the slot's snapshot `slot` at n (tokens[0, n) its key).
+    // hold_turn: a Turn is held in the slot instead (Slot::pending) - the request-end save; flush_pending_turn passes false. True when an entry was put.
     bool save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, PromptCache::Kind kind, const char *what,
                     bool one_shot, int64_t req_id, bool hold_turn, bool allow_park = true);
-    // Resume points (PromptCache "Resume points"): on when the cache keeps them and the backend has small states.
     bool points_on(const Slot &sl) const;
-    // One resume point: the small half of the slot's snapshot `slot` at n (tokens[0, n) its key) into the cache.
-    // Skipped (logged) when the snapshot is not there or no longer valid, or the RAM rule has no room. True if put.
     bool save_point(Slot &sl, const int32_t *tokens, int slot, int64_t n, const char *what, int64_t req_id);
     // Parks the held Turn into the prompt cache (why: for the log) - before another conversation takes the slot,
     // and at shutdown. A failure loses that entry and resets the slot; it never fails the caller's request.
@@ -1081,7 +978,6 @@ private:
     std::condition_variable cv_;
     std::deque<Job> queue_;
     bool stop_ = false;
-    bool drain_wanted_ = false;  // the prompt cache's retired hook fired: an idle worker drains (under mu_)
     std::string fatal_;  // the GpuFatalError's text once one was thrown; under mu_
     EngineStats stats_;
     int64_t active_turns_ = 0, active_decodes_ = 0;

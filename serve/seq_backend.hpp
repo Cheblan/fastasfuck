@@ -263,18 +263,6 @@ public:
     void export_snapshot(int slot, HostBuffer &out, int64_t from = 0) override;
     uint64_t snapshot_bytes(int slot, int64_t from = 0) const override;
     void import_state(const HostBuffer &state, int64_t n, int64_t from = 0) override;
-    // The paged seam, through the arbiter like any other GPU call (parking and releasing are HIP work on the
-    // session's reservation - they must not run beside another sequence's step).
-    bool paged_states() const override { return arb_.backend().paged_states(); }
-    PagedSnapshot park_snapshot(int slot) override;
-    void resume_paged(const HostBuffer &small, const PagedState &paged, int64_t n) override;
-    void release_parked(int64_t parked_id) override;
-    // A read, so a Hint: poisoned false = take the host-copy route (the safe default when the GPU is poisoned).
-    bool park_budget_left() const override;
-    bool small_states() const override { return arb_.backend().small_states(); }
-    uint64_t small_snapshot_bytes(int slot) const override;
-    void export_small_snapshot(int slot, HostBuffer &out) override;
-    void resume_small(const HostBuffer &small, int64_t n) override;
     std::string state_fingerprint() const override { return be().state_fingerprint(); }
     std::string describe() const override { return be().describe() + ", seq " + std::to_string(seq_); }
 

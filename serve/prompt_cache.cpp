@@ -301,14 +301,6 @@ PromptCache::~PromptCache() {
     lock.unlock();
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
-    // The shutdown flush retires records of its own writes, and nothing drains this list after the cache is
-    // gone: the engine's last drain ran earlier, so those parked pages go with the process. The backend that
-    // owns them outlives this destructor (declaration order), so nothing dangles - but a shutdown that lost
-    // more than the flush's own writes means the serving drain was not running, and that deserves a line.
-    const std::vector<int64_t> left = take_retired();
-    if (!left.empty())
-        slog(LogLevel::Warning, "prompt cache: %s parked records were retired by the shutdown flush - their "
-             "pages stay mapped until the process ends", fmt_n((long long)left.size()).c_str());
 }
 
 uint64_t PromptCache::mem_available() const {
@@ -458,11 +450,7 @@ bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
         std::unique_lock<std::mutex> lock(mu_);
         // A part whose eviction write is giving its RAM back reads as zero pages: wait for the file (the writer
         // notifies idle_cv_ after every write), then it is a disk part. The entry may be gone after the wait.
-        // The same wait covers a paged entry mid-write: its parked pages leave RAM only as the gather finishes
-        // (write_entry drops both halves the moment the file is there), and until then neither half is a
-        // state this path can hand - so a resume that came from with_paged's miss on a queued entry waits
-        // for the write and reads the file, exactly as it does for a releasing whole entry.
-        const auto waits = [](const Entry &f) { return f.releasing || (!f.paged.empty() && f.queued); };
+        const auto waits = [](const Entry &f) { return f.releasing; };
         bool logged = false;
         const double deadline = now_s() + 120;
         for (;;) {
@@ -491,15 +479,7 @@ bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
             p.e->last_used = ++clock_, p.e->touched_s = now_s(), p.e->no_room = false;
             STRIX_CHECK(p.e->in_ram() || !p.e->path.empty(), "PromptCache::with_state: the entry of ",
                         p.e->tokens.size(), " tokens is neither in RAM nor on disk");
-            // A paged entry's small buffer without its parked pages is not a state - importing it would restore
-            // a corrupt conversation - so it is refused by name, never quietly served: read it with with_paged
-            // while it is in RAM. A file means the gather already ran, and the file has the whole state: that
-            // is what this path reads (the write itself was waited for above; a paged entry keeps no RAM past it).
-            STRIX_CHECK(p.e->paged.empty() || !p.e->path.empty(),
-                        "PromptCache::with_state: the ", fmt_n((long long)p.e->tokens.size()),
-                        "-token entry is paged: its state's big ranges are parked pages that only with_paged can "
-                        "hand (its file, if it has one, has the whole state)");
-            if (p.e->in_ram() && p.e->paged.empty()) ++p.e->readers;
+            if (p.e->in_ram()) ++p.e->readers;
             else p.path = p.e->path, p.file_bytes = p.e->file_bytes;
         }
     }
@@ -588,7 +568,7 @@ HostBuffer PromptCache::take_buffer() {
     if (want > 0 && !spare_fits && !gov_.room_now(want)) {
         Entry *lru = nullptr;
         for (const EntryPtr &e : entries_)
-            if (e->ram.capacity() >= want && e->paged.empty() && !e->path.empty() && e->readers == 0 && !e->queued &&
+            if (e->ram.capacity() >= want && !e->path.empty() && e->readers == 0 && !e->queued &&
                 (!lru || e->last_used < lru->last_used))
                 lru = e.get();
         if (lru) {
@@ -615,7 +595,7 @@ HostBuffer PromptCache::take_replaced_buffer(const int32_t *tokens, int64_t n, i
     int best = -1;
     for (size_t i = 0; i < entries_.size(); ++i) {
         const Entry &e = *entries_[i];
-        if (e.kind != Kind::Turn || (int64_t)e.tokens.size() >= n || !e.in_ram() || !e.paged.empty() ||
+        if (e.kind != Kind::Turn || (int64_t)e.tokens.size() >= n || !e.in_ram() ||
             e.readers > 0 || e.queued ||
             e.dependents > 0 || (int64_t)e.tokens.size() == keep_n)  // a base stays: its deltas need it
             continue;
@@ -664,8 +644,6 @@ void PromptCache::keep_spare_locked(HostBuffer b) {
 void PromptCache::drop_ram_locked(Entry &e, bool to_spare) {
     if (e.ram_cost() == 0) return;
     ram_bytes_ -= e.ram_cost();
-    if (!e.paged.empty())  // its parked pages wait in retired_ for their owner (take_retired; never HIP here)
-        retired_.push_back(e.paged.parked_id), e.paged = PagedState();
     HostBuffer b = std::move(e.ram);
     if (to_spare) keep_spare_locked(std::move(b));
     else trash_.push_back(std::move(b));
@@ -708,11 +686,6 @@ int64_t PromptCache::delta_base(const int32_t *tokens, int64_t n, Kind kind) con
     for (const EntryPtr &e : entries_) {
         const int64_t b = (int64_t)e->tokens.size();
         if (e->base || e->dead || b <= best || b >= n) continue;  // whole entries only; deltas don't chain
-        // A paged entry never bases a delta: with_state would refuse it by name (its state's big ranges are
-        // parked pages), and a resume from the delta must be able to import its base - so the base has to be
-        // a state this cache can hand over as bytes. A turn that would land on a parked conversation saves
-        // whole (and may become the next parked record itself).
-        if (!e->paged.empty()) continue;
         // A Checkpoint's base is never a Turn: the next turn replaces a Turn, and the checkpoint would go with it.
         if (kind == Kind::Checkpoint && e->kind == Kind::Turn) continue;
         if (std::memcmp(e->tokens.data(), tokens, (size_t)b * 4) == 0) best = b;
@@ -724,35 +697,14 @@ int64_t PromptCache::delta_base(const int32_t *tokens, int64_t n, Kind kind) con
 
 bool PromptCache::put(std::vector<int32_t> tokens, Kind kind, HostBuffer state, bool ram_only, int64_t base_n,
                       int64_t saved_by) {
-    return put_impl(std::move(tokens), kind, std::move(state), PagedState(), ram_only, base_n, saved_by);
+    return put_impl(std::move(tokens), kind, std::move(state), ram_only, base_n, saved_by);
 }
 
-bool PromptCache::put_paged(std::vector<int32_t> tokens, Kind kind, HostBuffer small, PagedState paged,
-                            bool ram_only, int64_t base_n, int64_t saved_by) {
-    STRIX_CHECK(!paged.empty(), "PromptCache::put_paged: ", tokens.size(),
-                " tokens with no parked record - a whole state goes through put()");
-    STRIX_CHECK(!small.empty(), "PromptCache::put_paged: a paged entry of ", tokens.size(),
-                " tokens with no small-state buffer");
-    // The two halves must be the whole state exactly: the writer gathers from them and cannot notice a byte that
-    // is in neither. (paged_state checked the tiling; this checks what the CALLER brought.)
-    size_t ranges = 0;
-    for (const PagedChunk &c : paged.chunks) {
-        STRIX_CHECK(c.bytes > 0 && c.host != nullptr, "PromptCache::put_paged: a range at state byte ", c.state_off,
-                    " with ", c.bytes, " bytes at host ", static_cast<const void *>(c.host),
-                    " (", tokens.size(), " tokens; expected bytes > 0 and an address)");
-        ranges += c.bytes;
-    }
-    STRIX_CHECK(ranges + small.size() == paged.state_bytes, "PromptCache::put_paged: ", ranges, " parked + ",
-                small.size(), " small bytes, the state is ", paged.state_bytes, " (", tokens.size(), " tokens)");
-    return put_impl(std::move(tokens), kind, std::move(small), std::move(paged), ram_only, base_n, saved_by);
-}
-
-bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer state, PagedState paged, bool ram_only,
+bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer state, bool ram_only,
                            int64_t base_n, int64_t saved_by) {
-    const uint64_t page_bytes = paged.bytes();  // RAM this entry holds besides its buffer, until it is given back
     STRIX_CHECK(saved_by >= 0, "PromptCache::put: saved_by request id ", saved_by, ", expected >= 0");
-    STRIX_CHECK(!tokens.empty() && !(state.empty() && paged.empty()), "PromptCache::put: ", tokens.size(),
-                " tokens, ", state.size(), " buffer + ", page_bytes, " parked state bytes");
+    STRIX_CHECK(!tokens.empty() && !state.empty(), "PromptCache::put: ", tokens.size(),
+                " tokens, ", state.size(), " buffer bytes");
     STRIX_CHECK(kind == Kind::System || kind == Kind::Turn || kind == Kind::Checkpoint, "PromptCache::put: kind ",
                 (uint32_t)kind, ", expected 1..3");
     STRIX_CHECK(base_n >= 0 && base_n < (int64_t)tokens.size() && (base_n == 0 || kind != Kind::System),
@@ -767,7 +719,6 @@ bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer st
             slog(LogLevel::Warning, "prompt cache: dropped a %s-token delta: its %s-token base is gone",
                  fmt_n((long long)tokens.size()).c_str(), fmt_n(base_n).c_str());
             keep_spare_locked(std::move(state));
-            if (!paged.empty()) retired_.push_back(paged.parked_id), paged = PagedState();  // never stored
             hb.take(this);
             return false;
         }
@@ -778,13 +729,12 @@ bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer st
         Entry &e = *entries_[(size_t)i];
         e.last_used = ++clock_, e.touched_s = now_s(), e.no_room = false;  // already there
         if (!ram_only && opt_.disk) e.ram_only = false;  // a request that may continue it wants it on disk too
-        if (!e.in_ram() && !e.dead && (paged.empty() || e.dependents == 0)) {  // on disk only: this copy saves the next hit a read
-            ram_bytes_ += state.capacity() + page_bytes;
-            e.ram = std::move(state), e.paged = std::move(paged);
+        if (!e.in_ram() && !e.dead) {  // on disk only: this copy saves the next hit a read
+            ram_bytes_ += state.capacity();
+            e.ram = std::move(state);
             make_room_locked();
-        } else {  // it has a state already (or paged over a base with deltas): this copy is surplus, and its pages go back
+        } else {  // it has a state already: this copy is surplus
             keep_spare_locked(std::move(state));
-            if (!paged.empty()) retired_.push_back(paged.parked_id), paged = PagedState();
         }
         hb.take(this);
         return true;
@@ -824,16 +774,16 @@ bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer st
         }
     }
     // The spares to keep ready follow whole states (a delta's few hundred MB would shrink them below the next rebase).
-    if (!base) prefault_bytes_ = state.size() + page_bytes + opt_.prefault_headroom;
+    if (!base) prefault_bytes_ = state.size() + opt_.prefault_headroom;
     auto e = std::make_shared<Entry>();
     e->tokens = std::move(tokens), e->kind = kind, e->last_used = ++clock_, e->touched_s = now_s();
     e->ram_only = ram_only || !opt_.disk, e->saved_by = saved_by;
     if (base) {
         e->base = base, ++base->dependents;
-        ++stats_.delta_puts, stats_.delta_bytes += (int64_t)(state.size() + page_bytes);
+        ++stats_.delta_puts, stats_.delta_bytes += (int64_t)state.size();
     }
-    ram_bytes_ += state.capacity() + page_bytes;
-    e->ram = std::move(state), e->paged = std::move(paged);
+    ram_bytes_ += state.capacity();
+    e->ram = std::move(state);
     entries_.push_back(std::move(e));
     make_room_locked();
     hb.take(this);
@@ -878,8 +828,7 @@ bool PromptCache::disk_room_locked(uint64_t need, uint64_t last_used) {
         STRIX_CHECK(lru != nullptr, "PromptCache: ", disk_bytes_, " bytes on disk, ", need, " more wanted under a cap of ",
                     cap, ", and no entry left to evict (the evictable count said ", evictable, ")");
         ++stats_.evicted;
-        const bool ram_keeps =
-            (lru->in_ram() && !lru->drop_ram && (lru->paged.empty() || lru->dependents == 0)) || lru->queued;
+        const bool ram_keeps = (lru->in_ram() && !lru->drop_ram) || lru->queued;
         if (ram_keeps) unlink_locked(*lru), lru->no_room = true;  // RAM keeps it
         else remove_locked((size_t)find_locked(lru));
     }
@@ -907,88 +856,6 @@ void PromptCache::enqueue_locked(const EntryPtr &e, Why why) {
     cv_.notify_one();
 }
 
-PromptCache::Spill PromptCache::spill_parked(double max_seconds) {
-    STRIX_CHECK(max_seconds > 0 && max_seconds <= 3600, "PromptCache::spill_parked: max_seconds ", max_seconds,
-                ", expected (0, 3600]");
-    const double t0 = now_s();
-    Spill out;
-    Handback hb;
-    std::unique_lock<std::mutex> lock(mu_);
-    STRIX_CHECK(!shutting_down_ && !stop_, "PromptCache::spill_parked: the cache is shutting down");
-    std::vector<EntryPtr> todo;
-    for (const EntryPtr &e : entries_)
-        if (!e->paged.empty()) todo.push_back(e);
-    std::vector<EntryPtr> gone;  // one-shot entries: never written by design - they leave
-    std::vector<std::pair<EntryPtr, uint64_t>> sent;  // the ones queued, and their parked page bytes
-    for (const EntryPtr &e : todo) {
-        if (e->ram_only) {
-            gone.push_back(e);
-            continue;
-        }
-        sent.emplace_back(e, e->paged.bytes());
-        e->drop_ram = true;  // a refused write (no disk room) removes it rather than keep the pages
-        if (!e->queued && e->path.empty()) enqueue_locked(e, Why::Renew);
-    }
-    for (const EntryPtr &e : gone)
-        if (const int i = find_locked(e.get()); i >= 0) {
-            STRIX_CHECK(e->readers == 0, "PromptCache::spill_parked: a one-shot parked entry of ", e->tokens.size(),
-                        " tokens is being read - nothing should run during a K/V renewal");
-            remove_locked((size_t)i);
-            ++out.dropped;
-        }
-    cv_.notify_all();
-    const auto holds_pages = [&] {
-        for (const EntryPtr &e : entries_)
-            if (!e->paged.empty()) return true;
-        return false;
-    };
-    idle_cv_.wait_for(lock, std::chrono::duration<double>(max_seconds),
-                      [&] { return (queue_.empty() && !writing_) || !holds_pages(); });
-    // What is still paged now could not be written (refused for room, failed) or was still queued at the
-    // deadline: it leaves (a queued job finds it dead and skips it). One under a reader - its write running at
-    // the deadline - cannot: its pages are in use, and it is reported as left.
-    for (size_t i = 0; i < entries_.size();) {
-        const EntryPtr e = entries_[i];
-        if (e->paged.empty()) {
-            ++i;
-            continue;
-        }
-        if (e->readers > 0) {
-            ++out.left, ++i;
-            continue;
-        }
-        remove_locked(i);
-    }
-    for (const auto &[e, b] : sent) {
-        if (!e->dead && !e->path.empty()) ++out.written, out.bytes += b;
-        if (e->dead) ++out.dropped;  // refused for room, failed, or removed just above
-    }
-    out.seconds = now_s() - t0;
-    hb.take(this);
-    return out;
-}
-
-void PromptCache::set_retired_hook(std::function<void()> hook) {
-    std::lock_guard<std::mutex> lock(hook_mu_);
-    retired_hook_ = std::move(hook);
-}
-
-void PromptCache::poke_retired() {
-    bool any = false;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        any = !retired_.empty();
-    }
-    if (!any) return;
-    std::lock_guard<std::mutex> lock(hook_mu_);
-    if (!retired_hook_) return;
-    try {
-        retired_hook_();
-    } catch (const std::exception &e) {
-        slog(LogLevel::Error, "prompt cache: the retired-records hook threw: %s", e.what());
-    }
-}
-
 bool PromptCache::evictable_locked() const {
     if (!spares_.empty() || !points_.empty()) return true;
     for (const EntryPtr &e : entries_)
@@ -997,25 +864,11 @@ bool PromptCache::evictable_locked() const {
 }
 
 PromptCache::RoomGrant PromptCache::make_room_for(uint64_t bytes, const RetiredRelease &release_retired) {
+    (void)release_retired;
     STRIX_CHECK(bytes < (1ull << 40), "PromptCache::make_room_for: ", bytes, " bytes, expected < 1 TiB");
     if (bytes == 0) return RoomGrant(nullptr, 0);
-    // Parked records already retired go back first (their pages are RAM the reading below should see), then
-    // after every eviction pass. Off-lock: the releaser does HIP work.
-    const auto release_now = [&] {
-        if (!release_retired) return;
-        const std::vector<int64_t> ids = take_retired();
-        if (!ids.empty()) release_retired(ids);
-    };
-    // Entries the RAM rule sends to disk give their RAM back only as the writer writes them (seconds), so the first
-    // check after the rule often comes up short although the room is on its way - and a refused load re-prefills its
-    // whole prompt. So while evicted entries are still being written, wait for them, up to room_wait_seconds; refuse
-    // only when nothing more is leaving or the wait runs out.
-    // The rule decides on the reading that found the shortfall: on separate reads the rule could see "enough" (and
-    // evict nothing) where the check, a few MiB of MemAvailable movement later, saw "short" - a refusal with the RAM
-    // tier full of entries free to leave.
     const double deadline = now_s() + opt_.room_wait_seconds;
     for (;;) {
-        release_now();
         if (gov_.try_reserve(bytes)) return RoomGrant(&gov_, bytes);  // room now: booked
         const uint64_t avail = gov_.available();  // the one reading the rule and the shortfall both see
         {
@@ -1024,7 +877,6 @@ PromptCache::RoomGrant PromptCache::make_room_for(uint64_t bytes, const RetiredR
             make_room_locked(bytes, avail);
             hb.take(this);
         }  // the evicted buffers are unmapped here, before MemAvailable is read again
-        release_now();  // and the evicted parked records' pages given back
         if (gov_.try_reserve(bytes)) return RoomGrant(&gov_, bytes);  // the evicted buffers were unmapped before this reading
         std::unique_lock<std::mutex> lock(mu_);
         const double left = deadline - now_s();
@@ -1221,10 +1073,6 @@ void PromptCache::write_idle_locked(double now) {
         if (!e->in_ram() || !e->path.empty() || e->queued || e->no_room || e->ram_only ||
             now - e->touched_s < opt_.idle_seconds)
             continue;
-        // A paged entry under a read is being RESUMED: the hand maps its parked pages into a slot and takes
-        // the parked mapping down, so a gather started now would read pages that are leaving the address
-        // space. (The RAM half of an ordinary pinned entry is immutable - a paged one is not.) Next scan.
-        if (!e->paged.empty() && e->readers > 0) continue;
         const uint64_t total = write_bytes_locked(*e);
         const uint64_t free = disk_free();
         const uint64_t fs_cap = disk_bytes_ + (free > opt_.disk_free_margin ? free - opt_.disk_free_margin : 0);
@@ -1364,8 +1212,8 @@ std::vector<int32_t> PromptCache::donor(const std::vector<int32_t> &prompt, int6
     for (const EntryPtr &e : entries_) {
         if (e->dead || e->releasing || (int64_t)e->tokens.size() < n) continue;
         if (std::memcmp(e->tokens.data(), prompt.data(), (size_t)n * 4) != 0) continue;
-        const int rank = !e->paged.empty() ? 0 : e->in_ram() ? 1 : !e->path.empty() ? 2 : 3;
-        if (rank == 3) continue;  // neither in RAM nor on disk (being made): nothing to load
+        const int rank = e->in_ram() ? 0 : !e->path.empty() ? 1 : 2;
+        if (rank == 2) continue;  // neither in RAM nor on disk (being made): nothing to load
         if (rank < best_rank || (rank == best_rank && e->tokens.size() < best->tokens.size())) best = e.get(), best_rank = rank;
     }
     return best ? best->tokens : std::vector<int32_t>();
@@ -1459,7 +1307,6 @@ void PromptCache::writer() {
             hb.take(this);
         }
         idle_cv_.notify_all();
-        poke_retired();  // an eviction write's record retired once its file was complete
     }
 }
 
@@ -1497,108 +1344,7 @@ void PromptCache::watch_margin(std::unique_lock<std::mutex> &lock) {
     hb.take(this);
     lock.unlock();
     hb.trash.clear();  // unmapped outside the lock
-    poke_retired();    // parked records this pass retired: an idle owner drains them now, not at its next request
     lock.lock();
-}
-
-bool PromptCache::with_paged(const std::vector<int32_t> &prompt, int64_t n,
-                             const std::function<void(const HostBuffer &, const PagedState &)> &use, bool consumed) {
-    STRIX_CHECK(n >= 1 && static_cast<size_t>(n) <= prompt.size(), "PromptCache::with_paged: ", n,
-                " tokens of a ", prompt.size(), "-token prompt");
-    STRIX_CHECK(static_cast<bool>(use), "PromptCache::with_paged: no consumer");
-    EntryPtr e;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (const int i = find_locked(prompt.data(), n); i >= 0) {
-            Entry &f = *entries_[(size_t)i];
-            // Pinned for the call: an eviction or a finishing write must not take the pages back from under a
-            // resume that is mapping them (the same reason a RAM read holds its readers count - upstream #14).
-            if (!f.paged.empty() && f.readers == 0 && !f.queued) {
-                f.last_used = ++clock_, f.touched_s = now_s(), f.no_room = false;
-                ++f.readers, e = entries_[(size_t)i];
-            }
-        }
-    }
-    if (!e) return false;  // no entry, on disk (its file has the whole state), or a write has it
-    try {
-        use(e->ram, e->paged);
-    } catch (...) {
-        std::lock_guard<std::mutex> lock(mu_);
-        release_locked(*e);
-        throw;
-    }
-    std::lock_guard<std::mutex> lock(mu_);
-    if (consumed) {
-        // The record is spent: `use` mapped its pages into a slot as that conversation's live K/V. The entry
-        // can hold neither half - the pages are not the cache's RAM any more and the small bytes alone are not
-        // a state - so what survives of it is its file, or nothing. No retired id: the record was spent by
-        // the resume, not left over for its owner to release (a second with_paged on the spent id would have
-        // failed the next request in resume_paged - this is what makes a parked entry good for one resume).
-        const uint64_t held = e->ram_cost();  // both halves leave the RAM tally right now (read before clearing)
-        e->paged = PagedState();
-        ram_bytes_ -= held;
-        if (e->ram.capacity() > 0) trash_.push_back(std::move(e->ram));  // unmapped off-lock
-        if (e->path.empty() && !e->dead && !e->queued) {
-            // No file yet: the state this entry described now lives only in the slot's pages - it goes (a
-            // miss later, never a half state; the next turn's save replaces it anyway).
-            if (const int i = find_locked(e.get()); i >= 0) remove_locked(static_cast<size_t>(i), false);
-        }
-    }
-    release_locked(*e);
-    return true;
-}
-
-std::vector<int64_t> PromptCache::take_retired() {
-    std::lock_guard<std::mutex> lock(mu_);
-    std::vector<int64_t> out;
-    out.swap(retired_);
-    return out;
-}
-
-uint64_t PromptCache::write_paged_state(int fd, const Entry &e, uint64_t state_at, const std::string &path) const {
-    const PagedState &pg = e.paged;
-    STRIX_CHECK(!pg.chunks.empty() && pg.state_bytes >= 1, path, ": a paged entry with no ranges");
-    StrixHasher hash(pg.state_bytes);
-    constexpr size_t kPiece = 64ull << 10;  // a few syscalls per GB, a buffer that is not a second state
-    HostBuffer scratch(kPiece);
-    // The pack in order: whatever the next chunk does not cover comes from the small buffer. Both cursors only
-    // move forward, and every byte written is a byte of one of the two - so the sums at the end are the check
-    // that the two halves really tiled the state and nothing was read from a hole.
-    // A range may straddle a piece: inside one (state_off <= at < its end) the read continues at its offset.
-    for (size_t k = 0; k < pg.chunks.size(); ++k)
-        STRIX_CHECK(pg.chunks[k].bytes > 0 && pg.chunks[k].host != nullptr, path, ": paged range ", k, " of ",
-                    pg.chunks.size(), " at state byte ", pg.chunks[k].state_off, " has ", pg.chunks[k].bytes,
-                    " bytes", pg.chunks[k].host ? "" : " and no host address", " (expected bytes > 0 and an address)");
-    size_t at = 0, small_at = 0, ci = 0;
-    auto fill = [&](uint8_t *dst, size_t want) {
-        for (size_t got = 0; got < want;) {
-            const bool from_chunk = ci < pg.chunks.size() && at >= pg.chunks[ci].state_off;
-            const size_t upto = from_chunk ? pg.chunks[ci].state_off + pg.chunks[ci].bytes
-                                           : (ci < pg.chunks.size() ? pg.chunks[ci].state_off : pg.state_bytes);
-            STRIX_CHECK(at < upto, path, ": nothing covers state byte ", at, " of the paged entry");
-            const size_t take = std::min({upto - at, want - got, pg.state_bytes - at});
-            STRIX_CHECK(from_chunk || small_at + take <= e.ram.size(), path, ": state byte ", at, " wants small bytes [",
-                        small_at, ", +", take, "), the entry has ", e.ram.size());
-            const uint8_t *src = from_chunk ? pg.chunks[ci].host + (at - pg.chunks[ci].state_off) : e.ram.data() + small_at;
-            std::memcpy(dst + got, src, take);
-            got += take, at += take;
-            if (from_chunk) {
-                if (at == pg.chunks[ci].state_off + pg.chunks[ci].bytes) ++ci;  // that range is spent
-            } else small_at += take;
-        }
-    };
-    for (uint64_t off = 0; off < pg.state_bytes; off += scratch.capacity()) {
-        const size_t real = static_cast<size_t>(std::min<uint64_t>(scratch.capacity(), pg.state_bytes - off));
-        std::memset(scratch.data(), 0, scratch.capacity());  // past `real` is padding the truncate cuts away
-        fill(scratch.data(), real);
-        hash.update(scratch.data(), real);  // the padding is not part of the state, and is not hashed
-        write_all(fd, scratch.data(), align4k(real), state_at + off, path);
-    }
-    STRIX_CHECK(at == pg.state_bytes && ci == pg.chunks.size(), path, ": the paged state came to ", at,
-                " bytes over ", ci, " of ", pg.chunks.size(), " ranges");
-    STRIX_CHECK(small_at == e.ram.size(), path, ": the paged state used ", small_at, " small bytes, the entry has ",
-                e.ram.size());
-    return hash.final();
 }
 
 void PromptCache::write_entry(Job &job) {
@@ -1635,7 +1381,6 @@ void PromptCache::write_entry(Job &job) {
         ++e.readers;  // the RAM copy stays put while the file is written
         e.queued = true;
     }
-    const uint64_t parked_bytes = e.paged.bytes();  // for the log line: this write's whole point
     const uint64_t token_hash = strix_hash64(e.tokens.data(), n * 4);
     char name[64];
     std::snprintf(name, sizeof name, "%016llx-%llu.pcache", (unsigned long long)token_hash, (unsigned long long)n);
@@ -1659,13 +1404,12 @@ void PromptCache::write_entry(Job &job) {
         // The state's hash: the whole-buffer path has it before it writes. A paged entry's bytes are gathered as
         // they go out, so its header - the one thing that must carry that hash - is written AFTER its state.
         put(40, token_hash);
-        const bool paged = !e.paged.empty();
-        if (!paged) put(48, strix_hash64(e.ram.data(), state_bytes));
+        put(48, strix_hash64(e.ram.data(), state_bytes));
         std::memcpy(h + kFpAt, fingerprint_.data(), fingerprint_.size());
         put(kBaseAt, base_n);
         put(kHeaderHashAt, strix_hash64(h, kHeaderHashAt));
         std::memcpy(h + kHeaderBytes, e.tokens.data(), n * 4);
-        if (tail && !paged) std::memcpy(h + state_at, e.ram.data() + body, tail);
+        if (tail) std::memcpy(h + state_at, e.ram.data() + body, tail);
         const int fd = ::open(partial.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_DIRECT, 0644);
         STRIX_CHECK(fd >= 0, partial, ": create failed: ", std::strerror(errno));
         try {
@@ -1674,16 +1418,10 @@ void PromptCache::write_entry(Job &job) {
                 flags |= FS_NOCOMP_FL;
                 (void)::ioctl(fd, FS_IOC_SETFLAGS, &flags);
             }
-            if (!paged) {
-                write_all(fd, h, state_at, 0, partial);
-                if (releasing) released = write_all_releasing(fd, e.ram, body, state_at, partial);
-                else write_all(fd, e.ram.data(), body, state_at, partial);
-                if (tail) write_all(fd, h + state_at, 4096, state_at + body, partial);
-            } else {
-                put(48, write_paged_state(fd, e, state_at, partial));
-                put(kHeaderHashAt, strix_hash64(h, kHeaderHashAt));
-                write_all(fd, h, state_at, 0, partial);  // 4 KiB at 0: aligned, it lands in front of the state
-            }
+            write_all(fd, h, state_at, 0, partial);
+            if (releasing) released = write_all_releasing(fd, e.ram, body, state_at, partial);
+            else write_all(fd, e.ram.data(), body, state_at, partial);
+            if (tail) write_all(fd, h + state_at, 4096, state_at + body, partial);
             STRIX_CHECK(::ftruncate(fd, (off_t)total) == 0, partial, ": truncate to ", total, " bytes failed: ",
                         std::strerror(errno));
             STRIX_CHECK(::fsync(fd) == 0, partial, ": fsync failed: ", std::strerror(errno));
@@ -1715,14 +1453,6 @@ void PromptCache::write_entry(Job &job) {
         std::error_code ec;
         fs::remove(path, ec);
     } else if (ok) {
-        if (!e.paged.empty()) {
-            // Its file has the state now, so holding the copy is pure cost: the pages go back to their owner and
-            // the small bytes with them (half a state is not a state - with_state would refuse it anyway). If a
-            // read took it meanwhile the drop defers to its last release, as a whole entry's eviction does
-            // (upstream #14) - the pages must not go while someone is mapping them into a slot.
-            e.drop_ram = true;
-            if (e.readers == 1) drop_ram_locked(e, true);
-        }
         e.path = path, e.file_bytes = total;
         disk_bytes_ += total;
         if (log_enabled(LogLevel::Debug)) {
@@ -1730,10 +1460,7 @@ void PromptCache::write_entry(Job &job) {
             const std::string freeing =
                 releasing && released > 0
                     ? ", " + fmt_rate(released / 1e9, 1) + " GB gave back RAM as it wrote"
-                    : parked_bytes > 0
-                          ? ", " + fmt_rate(parked_bytes / 1e9, 1) + " GB of parked pages given back (that parked "
-                            "generation's addresses are spent)"
-                          : "";
+                    : "";
             const std::string delta = base_n > 0 ? "; a delta on the " + fmt_n((long long)base_n) + "-token entry" : "";
             slog(LogLevel::Debug, "prompt cache: wrote a %s entry of %s tokens%s to disk, %s MB in %s s%s; why: %s%s",
                  kind_name(e.kind), fmt_n((long long)n).c_str(), by.c_str(), fmt_rate(total / 1e6, 0).c_str(),

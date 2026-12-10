@@ -84,7 +84,6 @@
 #include <thread>
 #include <vector>
 
-#include "runtime/paged_state.hpp"  // PagedState: the host-only view of a parked conversation
 #include "serve/host_buffer.hpp"
 #include "serve/memory_governor.hpp"
 
@@ -215,32 +214,6 @@ public:
     // about the entry later (0: none).
     bool put(std::vector<int32_t> tokens, Kind kind, HostBuffer state, bool ram_only = false, int64_t base_n = 0,
              int64_t saved_by = 0);
-    // The paged form: the state's big ranges are the parked pages `paged` describes
-    // and `small` is the rest of it - together exactly the bytes put() would have been handed as one buffer, so
-    // the entry's file is byte for byte the same (write_paged_state gathers them back into order). The point is
-    // the request path: those bytes never pass through a host buffer, so switching conversations copies ~10 MB
-    // per save instead of multiple GB. Same rules as put (a duplicate refreshes, turns are replaced, RAM is made
-    // room for); the record's bytes count in the RAM tier from this call until it is given back - through
-    // take_retired(), the only way a parked record ever leaves this cache: the cache is host-only and never
-    // touches the pages, its owner releases the ids it drains. Resume: with_paged, or the file once written.
-    bool put_paged(std::vector<int32_t> tokens, Kind kind, HostBuffer small, PagedState paged,
-                   bool ram_only = false, int64_t base_n = 0, int64_t saved_by = 0);
-    // The ids of parked records no entry holds anymore (written, evicted, dropped, or surplus in a duplicate
-    // put). Releasing one is HIP work on the session that carved the pages, so the cache never does it - the
-    // engine drains this list while it holds the GPU, through the arbiter like any other device work. The
-    // pages come back a moment late instead of never; a parked id must never outlive that session (the
-    // server's declaration order: backend before cache, the cache's writer flushed before the backend goes).
-    std::vector<int64_t> take_retired();
-    // Hands a paged entry that is IN RAM to `use` (its small bytes + the record's byte map), synchronously, on
-    // the caller's thread: the resume maps the parked pages into a slot's next generation and imports the
-    // small half. The entry is pinned (readers) for the call, so nothing evicts its pages mid-read. False =
-    // no entry, or it is on disk (its file holds the whole state - with_state reads that), or a write has it.
-    // `consumed` (default: yes): use mapped the record's pages into a slot - a parked record is handed back
-    // exactly once, so the entry gives up its paged half inside the same pin. What can remain of it is the
-    // file (which has the whole state); with no file yet, the entry is gone (a miss later, never a half
-    // state). A caller that only reads the byte map passes false.
-    bool with_paged(const std::vector<int32_t> &prompt, int64_t n,
-                    const std::function<void(const HostBuffer &, const PagedState &)> &use, bool consumed = true);
     // Resume points (upstream #32 / #33). A client that edits a message it sent long ago (an agent pruning old tool
     // output, a front-end dropping old screenshots, an edited message) leaves no entry that matches past the edit
     // but the system prompt's: the recurrent state can only resume where it was saved. A point is a saved state's
@@ -342,32 +315,15 @@ public:
     };
     RoomGrant make_room_for(uint64_t bytes, const RetiredRelease &release_retired = {});
     // Called on the writer thread, off the cache's lock, when parked ids wait in the retired list after the
-    // writer's own work (a margin-watch eviction, a finished eviction write): the owner's cue to drain them while
-    // it is idle. The hook must not call back into this cache. Set {} to clear it - that waits for a call in
-    // progress, so the owner may go away right after.
-    void set_retired_hook(std::function<void()> hook);
-    // What holds the RAM tier, for the line after a refusal: entries (in use by a reader or the writer / queued for a
-    // write / free to leave), spares, bytes still leaving. Free-to-leave entries left after a refusal are a bug.
     std::string ram_summary() const;
     uint64_t mem_available_now() const { return mem_available(); }  // MemAvailable (or the test's probe), bytes
     // The RAM budget owner (floor, the rule, one reading at a time): the governor every consumer of this memory
-    // answers to - K/V growth and the RAM tier decide on the same number through it, and parking will ask it too.
+    // answers to - K/V growth and the RAM tier decide on the same number through it.
     const MemoryGovernor &governor() const { return gov_; }
     uint64_t disk_free_now() const { return disk_free(); }          // free bytes on the directory's filesystem
     void give_back(HostBuffer b);
     // Queues the idle rule's writes now (the writer also does this on its own every few seconds).
     void write_idle();
-    // The soft K/V reset's first half (Engine::renew_kv): every entry whose state is parked pages is written to
-    // disk now - no budget, like the shutdown rule - and its record retired (take_retired), or, when it cannot be
-    // (a one-shot entry, no disk room, a failed write), it leaves the cache. Waits up to max_seconds for the
-    // writes. After a call with left == 0 no entry holds a parked record, which is what lets the session that
-    // owns the pages be destroyed; left > 0 (a write still running at the deadline) = do not destroy it.
-    struct Spill {
-        int64_t written = 0, dropped = 0, left = 0;
-        uint64_t bytes = 0;  // the parked page bytes of the entries now on disk
-        double seconds = 0;
-    };
-    Spill spill_parked(double max_seconds);
     void flush();  // waits until no write is queued or running (tests)
     PromptCacheStats stats() const;
     const std::string &dir() const { return dir_; }
@@ -385,8 +341,7 @@ private:
         Kind kind;
         uint64_t last_used = 0;  // LRU clock
         double touched_s = 0;    // put or last hit (the idle rule)
-        HostBuffer ram;          // empty: not in RAM (for a paged entry: the state's small bytes only)
-        PagedState paged;        // non-empty: the state's big ranges are parked pages, held until written
+        HostBuffer ram;          // empty: not in RAM
         std::string path;        // empty: not on disk
         uint64_t file_bytes = 0;
         int readers = 0;           // with_state / the writer using ram (it must stay put)
@@ -399,11 +354,8 @@ private:
         std::shared_ptr<Entry> base;  // a delta's base (a full entry, tokens[0, base->tokens.size())); null: whole
         int dependents = 0;           // deltas on this entry
         int64_t saved_by = 0;         // the request that put it (log lines; 0: none)
-        // What the rest of the cache asks about an entry's state. A paged entry's state is in two places -
-        // `ram` the small bytes, `paged` the parked pages - and NEITHER half alone is a state, so a paged entry
-        // whose record was given back is a DISK entry: both halves go empty together (write_entry, drop_ram).
-        size_t state_size() const { return paged.empty() ? ram.size() : paged.state_bytes; }  // 0: no RAM copy
-        uint64_t ram_cost() const { return ram.capacity() + paged.bytes(); }  // what ram_bytes_ counts
+        size_t state_size() const { return ram.size(); }  // 0: no RAM copy
+        uint64_t ram_cost() const { return ram.capacity(); }  // what ram_bytes_ counts
         bool in_ram() const { return ram_cost() > 0; }
     };
     using EntryPtr = std::shared_ptr<Entry>;
@@ -428,13 +380,8 @@ private:
     };
     void writer();
     void write_entry(Job &job);
-    bool put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer state, PagedState paged, bool ram_only,
-                  int64_t base_n, int64_t saved_by);  // put() and put_paged() both land here
-    // Gathers a paged entry's state to the file in whole 4 KiB blocks (O_DIRECT's requirement): the parked
-    // ranges and, in the gaps between them, the small buffer, in pack order - the bytes put() would have
-    // written from one buffer. Hashed on the way, and the value comes back for the header, which for a paged
-    // entry is therefore written AFTER its state (the whole-buffer path has its hash before it writes).
-    uint64_t write_paged_state(int fd, const Entry &e, uint64_t state_at, const std::string &path) const;
+    bool put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer state, bool ram_only,
+                  int64_t base_n, int64_t saved_by);
     // A state from disk: header, tokens (must equal prompt[0, n)) and checksum checked; throws.
     void load_file(const std::string &path, const std::vector<int32_t> &prompt, int64_t n, HostBuffer &state,
                    RoomGrant *room = nullptr) const;
@@ -491,18 +438,6 @@ private:
     std::deque<Job> queue_;
     std::vector<HostBuffer> spares_;
     std::vector<HostBuffer> trash_;  // unmapped after the lock is released (~20 ms for 5 GiB of huge pages)
-    // Parked ids whose record no entry holds anymore, waiting for the engine's take_retired(): releasing is
-    // HIP work the cache must not do (it runs on the writer thread), so the ids wait here - added under mu_
-    // (a vector swap is not the slow part; the hip calls are), taken whole off-lock.
-    std::vector<int64_t> retired_;
-    // The owner's drain cue (set_retired_hook) and its own lock: held across the call, so clearing the hook
-    // waits for a running call - never taken while mu_ is held.
-    std::mutex hook_mu_;
-    std::function<void()> retired_hook_;
-    void poke_retired();  // calls the hook if ids wait (takes mu_ briefly, then hook_mu_; call without mu_)
-    // What a method hands back when it lets RAM go: buffers the destructor unmaps outside the lock. (Parked
-    // records stay in retired_ - their owner takes them with take_retired(), never under mu_.)
-    // Declared before the lock_guard, as the trash idiom does, so it goes out of scope after the lock is gone.
     struct Handback {
         std::vector<HostBuffer> trash;
         void take(PromptCache *c) { trash.swap(c->trash_); }
