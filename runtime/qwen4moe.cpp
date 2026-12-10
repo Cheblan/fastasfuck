@@ -956,15 +956,21 @@ void Qwen4MoeSession::precommit() {
 }
 
 void Qwen4MoeSession::ensure_rows(Qwen4MoeSeqState &sq, int64_t end) {
+    if (end <= 0) return;
     STRIX_CHECK(kv_pool_->ensure_pages(sq.block_table, end),
                 "Qwen4MoeSession::ensure_rows: KV page pool exhausted for ", end, " tokens (free ",
                 kv_pool_->free_pages(), " / ", kv_pool_->total_pages(), ")");
-    sq.bt_dirty = true;
     sq.ensured_rows = std::max(sq.ensured_rows, end);
 }
 
+void Qwen4MoeSession::truncate_rows(Qwen4MoeSeqState &sq, int64_t keep) {
+    kv_pool_->truncate_pages(sq.block_table, keep);
+    // Device entries below the new size still match the host's; only a regrow past it needs a copy.
+    sq.synced_pages = std::min(sq.synced_pages, sq.block_table.size());
+}
+
 void Qwen4MoeSession::sync_block_table(Qwen4MoeSeqState &sq, hipStream_t stream) {
-    KvPagePool::sync_block_table(sq.block_table, sq.d_block_table, sq.synced_pages, sq.bt_dirty, stream);
+    KvPagePool::sync_block_table(sq.block_table, sq.d_block_table, sq.synced_pages, stream);
 }
 
 uint64_t Qwen4MoeSession::kv_full_bytes() const { return (uint64_t)kv_pool_->total_bytes(); }
@@ -1010,13 +1016,8 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
     const int64_t W = D.hkv * D.hd;
     // Slot 0's state first: everything below and every single-sequence call is per-forward workspace, but st() and
     // the checks after this need it to exist. The other slots' states come last, each only if it fits (below).
-    // The unified K/V reservation: all slots' paged K/V and the parked-page region carved out of ONE
-    // hipMemAddressReserve range - on gfx1151 a page mapped into a second reservation reads the wrong memory, and
-    // parking moves a conversation's pages between slot regions. Address space only: it costs no RAM; pages are
-    // mapped as conversations grow (ensure_rows). With kv_generations >= 2 each slot region holds that many
-    // generations of the arrays: a reset releases the finished conversation's pages and the next maps fresh ones
-    // at addresses this process never used (paged_buffer.hpp; the kv-generations budget of the VA policy).
-    // Auto (the served default): the most generations up to kKvGenerationDefault that fit under the ceiling.
+    // One KvPagePool for every slot's K/V (runtime/kv_page_pool.hpp): a single precommitted allocation of
+    // pool_capacity tokens (total-capacity; 0 = capacity x n_slots), pages handed out as conversations grow.
     (void)kv_generations;
     total_capacity_ = pool_capacity > 0 ? pool_capacity : capacity * n_slots;
     attn_idx_.assign((size_t)D.layers, -1);
@@ -1741,8 +1742,7 @@ int Qwen4MoeSession::seq_index(const Qwen4MoeSeqState &s) const {
 }
 
 void Qwen4MoeSession::reset_seq_state(Qwen4MoeSeqState &s) {
-    kv_pool_->truncate_pages(s.block_table, 0);
-    s.bt_dirty = true;
+    truncate_rows(s, 0);
     s.ensured_rows = 0;
     s.pos = 0, s.tail_cur = 0, s.mtp_tail_cur = 0, s.mtp_chain_step = -1, s.verify_pending = false;
     s.verify_rows = 0, s.verify_carry = 0, s.verify_row_base = 0, s.verify_ple_wbase = 0;
@@ -1920,8 +1920,7 @@ void Qwen4MoeSession::restore(int seq, const Qwen4MoeSnapshot &s) {
     STRIX_CHECK(st.pos3Hend() == st.pos, "Qwen4MoeSession::restore: history [", st.pos3_start, ", ", st.pos3Hend(),
                 ") doesn't end at the restored position ", st.pos, " (internal)");
     broken_ = false, st.mtp_chain_step = -1;
-    kv_pool_->truncate_pages(st.block_table, st.pos);
-    st.bt_dirty = true;
+    truncate_rows(st, st.pos);
     st.rewind_to.push_back(s.pos_);
 }
 
@@ -3487,8 +3486,7 @@ void Qwen4MoeSession::drop_verify_seq(Qwen4MoeSeqState &sq) {
     STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::drop_verify");
     sq.pos = sq.verify_pos, sq.tail_cur = sq.verify_tail_cur, sq.mtp_tail_cur = sq.verify_mtp_tail_cur,
         sq.ple_hist = sq.verify_hist;
-    kv_pool_->truncate_pages(sq.block_table, sq.pos);
-    sq.bt_dirty = true;
+    truncate_rows(sq, sq.pos);
     // mRoPE: the verify's rows never happened - history and rope_delta revert to before it.
     sq.pos3_host = sq.verify_hist_before, sq.rope_delta = sq.verify_delta_before;
     sq.pos3_start = sq.verify_hist_start_before, sq.history_ever_interleaved = sq.verify_ever_before;
@@ -3664,8 +3662,7 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
                 }
                 sq.ple_hist = h;
                 sq.pos = p0 + r.rows;
-                kv_pool_->truncate_pages(sq.block_table, sq.pos);
-                sq.bt_dirty = true;
+                truncate_rows(sq, sq.pos);
                 sq.tail_cur = 1 - sq.verify_tail_cur;
                 sq.mtp_tail_cur = 1 - sq.verify_mtp_tail_cur;
                 sq.mtp_chain_step = -1;
@@ -3798,8 +3795,7 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
     }
     sq.ple_hist = h;
     sq.pos = p0 + rows;
-    kv_pool_->truncate_pages(sq.block_table, sq.pos);
-    sq.bt_dirty = true;
+    truncate_rows(sq, sq.pos);
     // mRoPE: the verify's rows past the kept prefix never happened - truncate the history (the verify's
     // forward appended all of them, so it reaches past sq.pos); the rejected draft's image rows would
     // otherwise sit at sequence indices the next forward overwrites with different tokens (and triples).

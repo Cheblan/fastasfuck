@@ -447,14 +447,27 @@ __global__ void __launch_bounds__(kWWaves * 32) __attribute__((amdgpu_waves_per_
         if constexpr (kDeferK) {
             // Codes raw, or the exact BF16 row (a key past ke reads the call's own row, exact; its S is masked).
             const bool kx_load = t0 + col >= ke32 || krow >= g032;
+            if (kx_load) {
 #pragma unroll
-            for (int i = 0; i < kKLoads; ++i) {
-                if (kx_load) {
-                    kr[i] = kv.kexact(krow, c0 + 8 * i);
-                } else {
-                    const uint2 u = kv.kcodes(krow, c0 + 8 * i);
+                for (int i = 0; i < kKLoads; ++i) kr[i] = kv.kexact(krow, c0 + 8 * i);
+            } else {
+                const auto h = kv.krow(krow);  // the row's page and bases once, not per chunk
+#pragma unroll
+                for (int i = 0; i < kKLoads; ++i) {
+                    const uint2 u = kv.kcodes_at(h, c0 + 8 * i);
                     kr[i] = make_uint4(u.x, u.y, 0u, 0u);
                 }
+            }
+        } else if constexpr (R::kRows && R::kKF16) {
+            // k16 per chunk, with the row's addressing hoisted: krow >= g0q is k16's own exact test (a key past ke
+            // reads the call's row, pos >= g0q).
+            if (krow >= g032) {
+#pragma unroll
+                for (int i = 0; i < kKLoads; ++i) kr[i] = kv8_math::bf16_to_f16x8(kv.kexact(krow, c0 + 8 * i));
+            } else {
+                const auto h = kv.krow(krow);
+#pragma unroll
+                for (int i = 0; i < kKLoads; ++i) kr[i] = kv.k16_at(h, c0 + 8 * i);
             }
         } else {
 #pragma unroll
@@ -464,11 +477,23 @@ __global__ void __launch_bounds__(kWWaves * 32) __attribute__((amdgpu_waves_per_
             }
         }
         const int32_t ra = ka < ke32 ? kpos_of(ka) : -1, rb2 = kb2 < ke32 ? kpos_of(kb2) : -1;
+        if constexpr (R::kRows) {
+            // v per chunk with each key's addressing hoisted (v's exact test: row >= g0q).
+            const bool qa = ra >= 0 && ra < g032, qb = rb2 >= 0 && rb2 < g032;
+            const auto ha = qa ? kv.vrow(ra) : typename R::Row{}, hb = qb ? kv.vrow(rb2) : typename R::Row{};
 #pragma unroll
-        for (int i = 0; i < kVLoads; ++i) {
-            const int c = grp * 8 + 32 * i;
-            va_r[i] = ra >= 0 ? kv.v(ra, c0 + c, g0q) : make_uint4(0, 0, 0, 0);
-            vb_r[i] = rb2 >= 0 ? kv.v(rb2, c0 + c, g0q) : make_uint4(0, 0, 0, 0);
+            for (int i = 0; i < kVLoads; ++i) {
+                const int c = grp * 8 + 32 * i;
+                va_r[i] = ra < 0 ? make_uint4(0, 0, 0, 0) : qa ? kv.v_at(ha, c0 + c) : kv.vexact(ra, c0 + c);
+                vb_r[i] = rb2 < 0 ? make_uint4(0, 0, 0, 0) : qb ? kv.v_at(hb, c0 + c) : kv.vexact(rb2, c0 + c);
+            }
+        } else {
+#pragma unroll
+            for (int i = 0; i < kVLoads; ++i) {
+                const int c = grp * 8 + 32 * i;
+                va_r[i] = ra >= 0 ? kv.v(ra, c0 + c, g0q) : make_uint4(0, 0, 0, 0);
+                vb_r[i] = rb2 >= 0 ? kv.v(rb2, c0 + c, g0q) : make_uint4(0, 0, 0, 0);
+            }
         }
     };
     if (GATHER && kb < ke) fill_table(kb);

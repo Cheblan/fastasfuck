@@ -85,9 +85,11 @@ public:
     // Bytes per token across all pooled arrays (for memory_plan estimates).
     static size_t bytes_per_page(const KvPoolSpec &spec);
 
-    // Sync host block_table to device buffer when dirty or size changed.
+    // Copies host entries [synced_pages, host.size()) to the device table. synced_pages is the prefix the device
+    // already holds: a truncate lowers it to the new size (truncate_rows), so only pages appended since cost a
+    // copy - none per decode step or verify rollback, one per 256 tokens a slot grows.
     static void sync_block_table(const std::vector<int32_t> &host, DeviceBuffer<int32_t> &dev, size_t &synced_pages,
-                                 bool &dirty, hipStream_t stream);
+                                 hipStream_t stream);
 
     // Paged D2H / H2D copies preserving the flat host snapshot format.
     void copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t *&cur, int64_t n, int64_t from, int64_t W,

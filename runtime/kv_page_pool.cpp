@@ -205,16 +205,18 @@ int32_t KvPagePool::refcount(int32_t pid) const {
 }
 
 void KvPagePool::sync_block_table(const std::vector<int32_t> &host, DeviceBuffer<int32_t> &dev, size_t &synced_pages,
-                                  bool &dirty, hipStream_t stream) {
-    if (!dirty && synced_pages == host.size()) return;
-    if (!host.empty()) {
-        STRIX_CHECK(dev.size() >= host.size(), "KvPagePool::sync_block_table: device table has ", dev.size(),
-                    " entries, need ", host.size());
-        STRIX_HIP_CHECK(hipMemcpyAsync(dev.get(), host.data(), host.size() * sizeof(int32_t), hipMemcpyHostToDevice, stream),
-                        "KvPagePool::sync_block_table");
+                                  hipStream_t stream) {
+    if (synced_pages >= host.size()) {
+        synced_pages = host.size();
+        return;
     }
+    STRIX_CHECK(dev.size() >= host.size(), "KvPagePool::sync_block_table: device table has ", dev.size(),
+                " entries, need ", host.size());
+    const size_t n = host.size() - synced_pages;
+    STRIX_HIP_CHECK(hipMemcpyAsync(dev.get() + synced_pages, host.data() + synced_pages, n * sizeof(int32_t),
+                                   hipMemcpyHostToDevice, stream),
+                    "KvPagePool::sync_block_table");
     synced_pages = host.size();
-    dirty = false;
 }
 
 namespace {
