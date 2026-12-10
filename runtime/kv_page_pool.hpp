@@ -7,6 +7,7 @@
 // `kKvPageSize = 256` divides both `kKv8Group = 32` and `kQsaBlock = 4` cleanly, so no KV8 group or
 // QSA block ever crosses a page boundary.
 
+#include "common/kv_pool_error.hpp"
 #include "kernels/kv8.hpp"
 #include "kernels/types.hpp"
 #include "runtime/device_buffer.hpp"
@@ -16,14 +17,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace strix::runtime {
-
-constexpr int64_t kKvPageSize = 256;
-constexpr int64_t kKvPageShift = 8;
-constexpr int64_t kKvPageMask = kKvPageSize - 1;
-constexpr int64_t kKvPageQsaBlocks = kKvPageSize / 4;
 
 struct KvPoolSpec {
     int n_attn_layers = 0;
@@ -63,6 +61,15 @@ public:
     void retain_page(int32_t pid);
     void release_page(int32_t pid);
     int32_t refcount(int32_t pid) const;
+    int64_t cached_pages() const;
+
+    // Prefix sharing (complete pages only; pages are immutable while indexed).
+    static uint64_t hash_page(uint64_t prev_hash, const int32_t *tokens);
+    uint64_t publish_pages(const std::vector<int32_t> &block_table, const int32_t *tokens, int64_t n_complete_pages);
+    void probe_prefix(const int32_t *tokens, int64_t n_tokens, std::vector<uint64_t> &out_chain_hashes) const;
+    bool acquire_shared_prefix(const int32_t *tokens, int64_t n_pages, std::vector<int32_t> &out_pids);
+    bool ensure_private_page(std::vector<int32_t> &block_table, size_t page_idx, hipStream_t stream,
+                             bool *replaced = nullptr);
 
     // Base pointers for page 0 of each array; page `pid` is at `+ (int64_t)pid * page_bytes_`.
     uint8_t *slab_base() const { return slab_.get(); }
@@ -115,8 +122,27 @@ private:
     DeviceBuffer<uint8_t> slab_;
 
     mutable std::mutex mu_;
-    std::vector<int32_t> free_list_;
     std::vector<int32_t> refcount_;
+
+    // Intrusive O(1) LRU list of pages with refcount == 0 (head = oldest to evict, tail = most recently freed).
+    int32_t lru_head_ = -1;
+    int32_t lru_tail_ = -1;
+    int64_t lru_size_ = 0;
+    std::vector<int32_t> lru_prev_;
+    std::vector<int32_t> lru_next_;
+    std::vector<uint8_t> in_lru_;
+
+    // Prefix hash index for completed pages (chain_hash == 0 means unindexed).
+    std::vector<uint64_t> chain_hash_;
+    std::vector<int32_t> page_index_;
+    std::vector<std::vector<int32_t>> page_tokens_;
+    std::unordered_map<uint64_t, std::vector<int32_t>> prefix_map_;
+
+    void lru_push_back_locked(int32_t pid);
+    void lru_remove_locked(int32_t pid);
+    int32_t lru_pop_front_locked();
+    void invalidate_page_locked(int32_t pid);
+    int32_t find_page_locked(uint64_t h, int32_t page_idx, const int32_t *tokens) const;
 };
 
 }  // namespace strix::runtime

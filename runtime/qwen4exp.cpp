@@ -929,10 +929,68 @@ void Qwen4ExpSession::precommit() {
 
 void Qwen4ExpSession::ensure_rows(Qwen4ExpSeqState &sq, int64_t end) {
     if (end <= 0) return;
-    STRIX_CHECK(kv_pool_->ensure_pages(sq.block_table, end),
-                "Qwen4ExpSession: KV page pool exhausted (needs pages for ", end, " tokens, free ",
-                kv_pool_->free_pages(), " / ", kv_pool_->total_pages(), ")");
+    if (sq.pos > 0 && (sq.pos & kKvPageMask) != 0 && !sq.block_table.empty()) {
+        const size_t cur_page = (size_t)(sq.pos >> kKvPageShift);
+        if (cur_page < sq.block_table.size()) {
+            bool replaced = false;
+            if (!kv_pool_->ensure_private_page(sq.block_table, cur_page, stream_, &replaced))
+                throw runtime::KvPoolExhaustedError("Qwen4ExpSession: KV page pool exhausted on CoW page");
+            if (replaced) sq.synced_pages = std::min(sq.synced_pages, cur_page);
+        }
+    }
+    if (!kv_pool_->ensure_pages(sq.block_table, end)) {
+        throw runtime::KvPoolExhaustedError("Qwen4ExpSession: KV page pool exhausted (needs pages for " + std::to_string(end) +
+                                   " tokens, free " + std::to_string(kv_pool_->free_pages()) + " / " +
+                                   std::to_string(kv_pool_->total_pages()) + ")");
+    }
     sq.ensured_rows = std::max(sq.ensured_rows, end);
+}
+
+int64_t Qwen4ExpSession::probe_shared_prefix(const std::vector<int32_t> &tokens, int64_t max_tokens) const {
+    const int64_t lim = std::min<int64_t>((int64_t)tokens.size(), max_tokens);
+    if (lim < kKvPageSize) return 0;
+    std::vector<uint64_t> hashes;
+    kv_pool_->probe_prefix(tokens.data(), lim, hashes);
+    for (int64_t k = (int64_t)hashes.size(); k >= 1; --k) {
+        if (gdn_branch_cache_.has(hashes[(size_t)(k - 1)], k * kKvPageSize)) return k * kKvPageSize;
+    }
+    return 0;
+}
+
+bool Qwen4ExpSession::publish_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t pos) {
+    if (seq < 0 || seq >= n_slots() || pos < kKvPageSize || (pos & kKvPageMask) != 0) return false;
+    if ((int64_t)tokens.size() < pos) return false;
+    const Qwen4ExpSeqState &sq = *seqs_[(size_t)seq];
+    if (broken_ || sq.pos != pos || sq.verify_pending || !sq.pending3.empty() || sq.history_ever_interleaved)
+        return false;
+    const int64_t n_pages = pos / kKvPageSize;
+    if ((int64_t)sq.block_table.size() < n_pages) return false;
+    const uint64_t h = kv_pool_->publish_pages(sq.block_table, tokens.data(), n_pages);
+    if (h == 0) return false;
+    if (!gdn_branch_cache_.has(h, pos)) {
+        gdn_branch_cache_.put(runtime::capture_seq_branch_state(sq, h, stream_));
+    }
+    return true;
+}
+
+bool Qwen4ExpSession::restore_shared_prefix(int seq, const std::vector<int32_t> &tokens, int64_t n_pages) {
+    if (seq < 0 || seq >= n_slots() || n_pages <= 0) return false;
+    const int64_t pos = n_pages * kKvPageSize;
+    if ((int64_t)tokens.size() < pos) return false;
+    uint64_t h = 0;
+    for (int64_t k = 0; k < n_pages; ++k) h = KvPagePool::hash_page(h, tokens.data() + k * kKvPageSize);
+    runtime::GdnBranchState bstate;
+    if (!gdn_branch_cache_.get(h, pos, bstate)) return false;
+    std::vector<int32_t> pids;
+    if (!kv_pool_->acquire_shared_prefix(tokens.data(), n_pages, pids)) return false;
+    reset(seq);
+    Qwen4ExpSeqState &sq = *seqs_[(size_t)seq];
+    sq.block_table = std::move(pids);
+    sq.synced_pages = 0;
+    sq.ensured_rows = pos;
+    apply_seq_branch_state(sq, bstate, stream_);
+    broken_ = false;
+    return true;
 }
 
 void Qwen4ExpSession::truncate_rows(Qwen4ExpSeqState &sq, int64_t keep) {
