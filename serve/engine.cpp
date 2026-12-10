@@ -2243,6 +2243,7 @@ void Engine::run(Job &job, Slot &sl) {
         res.reasoning_tokens = parser.reasoning_tokens();
         res.dropped_partial_call = parser.dropped_partial_call();
         res.malformed_tool_calls = parser.malformed_calls();
+        res.stop_sequence = parser.stop_sequence();
         res.decode_ms = (t_dec_end - t_first) * 1e3;
         res.tool_calls = parser.tool_calls();
         // A streamed call that went out malformed is still a call the client received.

@@ -185,7 +185,8 @@ void OutputParser::add(Channel &c, const std::string &bytes, std::vector<OutputE
     c.pending += whole;
     if (stopped && !cfg_.stop.empty()) {
         size_t hit = std::string::npos;
-        for (const std::string &s : cfg_.stop) hit = std::min(hit, c.pending.find(s));
+        for (const std::string &s : cfg_.stop)
+            if (const size_t at = c.pending.find(s); at < hit) hit = at, stop_hit_ = s;
         if (hit != std::string::npos) {
             c.pending.erase(hit);
             release(c, out, true);

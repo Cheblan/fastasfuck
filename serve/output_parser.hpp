@@ -93,6 +93,8 @@ public:
     bool dropped_partial_call() const { return dropped_call_; }
     int64_t malformed_calls() const { return malformed_calls_; }  // streamed calls that went out but weren't well-formed
     int64_t invalid_bytes() const { return invalid_bytes_; }  // output bytes that weren't UTF-8 (sent as U+FFFD)
+    // The stop string feed() stopped at (the first of Config::stop found earliest); empty when none completed.
+    const std::string &stop_sequence() const { return stop_hit_; }
 
 private:
     // One text channel: bytes in, whole characters out, leading / trailing white space trimmed, stop strings.
@@ -133,6 +135,7 @@ private:
     bool dropped_call_ = false, stopped_ = false;
     bool after_newline_ = true;  // the last token fed ended in '\n' (the prompt ends in one)
     size_t max_stop_ = 0;
+    std::string stop_hit_;
     std::mt19937_64 rng_;
 };
 

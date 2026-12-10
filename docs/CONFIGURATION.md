@@ -62,7 +62,7 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 | `port` | `Int` | `1` to `65535` | `5300` | TCP port for HTTP/REST and WebSocket endpoints. |
 | `model-id` | `Text` | Any non-empty string | `qwen3.8-flash-next` | Model identifier string reported by `/v1/models` and completion responses. |
 | `model-aliases` | `TextOrOff` | Comma-separated strings, `off` | `off` | Additional model aliases for `/v1/models` to ensure client compatibility (e.g. `gpt-4o,qwen-turbo`). |
-| `api-key` | `TextOrOff` | Secret token string, `off` | `off` | Optional Bearer API key required for client requests. `off` disables authentication. |
+| `api-key` | `TextOrOff` | Secret token string, `off` | `off` | Optional API key required for client requests, sent as `Authorization: Bearer <key>` or `x-api-key: <key>` (the Anthropic clients' header). `off` disables authentication. |
 | `request-read-timeout-s` | `Int` | `1` to `3600` | `30` | Maximum socket idle time (seconds) while request body is streaming before aborting with HTTP 408. |
 | `log-level` | `Text` | `error`, `warn`, `info`, `debug` | `info` | Logging verbosity: `error`, `warn`, `info` (startup summary, the settings that differ from their defaults, and one `start` + one `done` line per request), or `debug` (adds every setting, the memory breakdown, and each request's routing / resume / sampling / MTP / suffix / PLE / cache detail lines). See 2.2.1. |
 | `log-format` | `Text` | `text`, `json` | `text` | Log line format: `text` (under systemd the journal's `<N>` priority prefix; run by hand a timestamp and an `INF`/`WRN`/`ERR`/`DBG` tag, colored on a terminal unless `NO_COLOR` is set) or `json` (one object per line for log aggregators). See 2.2.1. |

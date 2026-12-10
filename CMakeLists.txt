@@ -257,6 +257,7 @@ add_library(strix_serve STATIC
     serve/vision_request.cpp
     serve/vocab_filter.cpp
     serve/lm_head_lora.cpp
+    serve/anthropic_api.cpp
     serve/mtp_calib.cpp)
 target_include_directories(strix_serve PUBLIC "${CMAKE_SOURCE_DIR}")
 target_include_directories(strix_serve SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib"
@@ -319,6 +320,9 @@ add_executable(test_log tools/test_log.cpp)
 target_link_libraries(test_log PRIVATE strix_serve)
 add_executable(test_think_nudge tools/test_think_nudge.cpp)
 target_link_libraries(test_think_nudge PRIVATE strix_serve)
+# The Anthropic Messages translation (request -> chat body, events -> SSE), host only: test_anthropic_api [tokenizer.json].
+add_executable(test_anthropic_api tools/test_anthropic_api.cpp)
+target_link_libraries(test_anthropic_api PRIVATE strix_serve)
 add_executable(test_suffix_draft tools/test_suffix_draft.cpp)
 target_link_libraries(test_suffix_draft PRIVATE strix_serve)
 # Suffix drafting through Engine's decode loop on a fake copying model, host only: test_suffix_engine <tokenizer.json>.
@@ -328,6 +332,10 @@ target_link_libraries(test_suffix_engine PRIVATE strix_serve)
 add_executable(test_responses_api tools/test_responses_api.cpp)
 target_link_libraries(test_responses_api PRIVATE strix_serve)
 target_include_directories(test_responses_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
+# /v1/messages over HTTP: an in-process HttpServer on test_responses_api's scripted fake backend.
+add_executable(test_messages_api tools/test_messages_api.cpp)
+target_link_libraries(test_messages_api PRIVATE strix_serve)
+target_include_directories(test_messages_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
 
 add_executable(fastasfuck_server tools/fastasfuck_server.cpp)
 target_link_libraries(fastasfuck_server PRIVATE strix_serve_model)
@@ -398,6 +406,8 @@ add_custom_target(tests DEPENDS
     test_server_config
     test_think_nudge
     test_responses_api
+    test_anthropic_api
+    test_messages_api
     test_split_invariance
     test_vision_batchable_edge_cases
     test_linear_q6
