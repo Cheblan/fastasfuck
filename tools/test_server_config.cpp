@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -238,6 +239,67 @@ void test_tilde_path_expansion() {
 
 }  // namespace
 
+// literal-tags is auto|on|off: a bad value fails at load (so --print-config refuses it too), auto resolves per model
+// (off on qwen4moe / Qwen4-35B-A3B, on on qwen4exp / Flash Next), explicit on / off win over the model default, and
+// every shipped deploy config leaves it on auto.
+void test_literal_tags_auto() {
+    TempDir dir("littags");
+    const std::string conf = dir.path + "/lt.conf";
+
+    ServerSettings d(fastasfuck_server_options("/tmp/models"));
+    d.load({});
+    STRIX_CHECK(d.setting("literal-tags").value == "auto" && d.setting("literal-tags").source == "default",
+                "literal-tags defaults to auto, got '", d.setting("literal-tags").value, "'");
+    STRIX_CHECK(!literal_tags_default(true) && literal_tags_default(false),
+                "model defaults: off on qwen4moe, on on qwen4exp");
+    STRIX_CHECK(!d.auto_on("literal-tags", literal_tags_default(true)), "auto on qwen4moe resolves to off");
+    STRIX_CHECK(d.auto_on("literal-tags", literal_tags_default(false)), "auto on qwen4exp resolves to on");
+
+    for (const char *v : {"on", "off"}) {
+        const bool want = std::string(v) == "on";
+        write_file_str(conf, std::string("literal-tags = ") + v + "\n");
+        ServerSettings f(fastasfuck_server_options("/tmp/models"));
+        f.load({"--config", conf});
+        STRIX_CHECK(f.setting("literal-tags").source == "lt.conf:1", "literal-tags from a file");
+        for (bool moe : {true, false})
+            STRIX_CHECK(f.auto_on("literal-tags", literal_tags_default(moe)) == want, "explicit literal-tags = ", v,
+                        " must win over the model default (qwen4moe=", moe, ")");
+        ServerSettings c(fastasfuck_server_options("/tmp/models"));
+        c.load({"--config", conf, "--literal-tags", "auto"});
+        STRIX_CHECK(c.setting("literal-tags").source == "flag" &&
+                        !c.auto_on("literal-tags", literal_tags_default(true)) &&
+                        c.auto_on("literal-tags", literal_tags_default(false)),
+                    "--literal-tags auto overrides the file and resolves per model");
+    }
+
+    const auto refused = [&](const std::vector<std::string> &args, const std::string &body) {
+        write_file_str(conf, body);
+        ServerSettings bad(fastasfuck_server_options("/tmp/models"));
+        try {
+            bad.load(args);
+        } catch (const std::exception &ex) {
+            return std::string(ex.what()).find("expected auto, on or off") != std::string::npos;
+        }
+        return false;
+    };
+    STRIX_CHECK(refused({"--config", conf}, "literal-tags = bogus\n"), "literal-tags = bogus in a file must be refused");
+    STRIX_CHECK(refused({"--config", conf}, "literal-tags = true\n"), "literal-tags = true must be refused");
+    STRIX_CHECK(refused({"--literal-tags", "yes"}, ""), "--literal-tags yes must be refused");
+    STRIX_CHECK(d.usage("fastasfuck_server").find("--literal-tags auto|on|off  (default auto)") != std::string::npos,
+                "--help lists literal-tags as auto|on|off");
+
+#ifdef STRIX_SOURCE_DIR
+    for (const char *f : {"/deploy/fastasfuck-server.conf", "/deploy/fastasfuck-server.qwen3.8-flash-next.conf",
+                          "/deploy/fastasfuck-server.qwen4-35b-a3b.conf"}) {
+        ServerSettings dep(fastasfuck_server_options("/tmp/models"));
+        dep.load_file(std::string(STRIX_SOURCE_DIR) + f);
+        STRIX_CHECK(dep.setting("literal-tags").value == "auto", f, " must ship literal-tags = auto, has '",
+                    dep.setting("literal-tags").value, "'");
+    }
+#endif
+    std::printf("  [PASS] test_literal_tags_auto\n");
+}
+
 int main() {
     std::printf("Running server config tests...\n");
     test_multi_config_merge_and_precedence();
@@ -246,6 +308,7 @@ int main() {
     test_log_format_option();
     test_secret_options();
     test_tilde_path_expansion();
+    test_literal_tags_auto();
     std::printf("All server config tests passed!\n");
     return 0;
 }

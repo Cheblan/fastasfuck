@@ -27,6 +27,7 @@ struct ConfigOption {
         PathOrOff,  // a path, or "off" for none
         Text,       // any non-empty text
         TextOrOff,  // any text, or "off" for none
+        AutoOnOff,  // "auto", "on" or "off"; auto = the caller picks (ServerSettings::auto_on)
     };
     std::string name;  // the flag without "--" and the file's key
     Kind kind = Kind::Text;
@@ -42,6 +43,11 @@ struct ConfigSetting {
     std::string source;
 };
 
+// literal-tags = auto, per model: Qwen4-35B-A3B (qwen4moe) natively emits </think><tool_call> with no newline
+// between, so its tags must be structure anywhere (off); Qwen 3.8 Flash Next (qwen4exp) hallucinates them mid-line,
+// so there they count only right after a newline (on).
+inline bool literal_tags_default(bool qwen4moe) { return !qwen4moe; }
+
 class ServerSettings {
 public:
     explicit ServerSettings(std::vector<ConfigOption> options);
@@ -56,6 +62,8 @@ public:
     int64_t integer(const std::string &name) const;
     double number(const std::string &name) const;
     bool on(const std::string &name) const;
+    // AutoOnOff: the explicit on / off, or `fallback` for auto.
+    bool auto_on(const std::string &name, bool fallback) const;
     const std::string &text(const std::string &name) const;  // Path / Text; PathOrOff: "" for off
     const ConfigSetting &setting(const std::string &name) const;
 

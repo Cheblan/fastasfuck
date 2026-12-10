@@ -196,13 +196,8 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const std::string capture_dir = settings.text("capture-dir");  // empty: no capture
     const bool think_nudge = settings.on("think-nudge");
     const bool think_end_guard = settings.on("think-end-guard");
-    const std::string literal_tags_s = settings.text("literal-tags");
-    STRIX_CHECK(literal_tags_s == "auto" || literal_tags_s == "on" || literal_tags_s == "off",
-                "fastasfuck_server: --literal-tags '", literal_tags_s, "', expected auto, on or off");
-    // auto: Qwen4-35B-A3B natively emits </think><tool_call> with no newline between, so its tags are structure
-    // anywhere; Qwen 3.8 Flash Next hallucinates them mid-line, so there they count only after a newline.
-    const bool literal_tags = literal_tags_s == "auto" ? !std::is_same_v<ModelT, Qwen4MoeModel>
-                                                       : literal_tags_s == "on";
+    const bool literal_tags =
+        settings.auto_on("literal-tags", literal_tags_default(std::is_same_v<ModelT, Qwen4MoeModel>));
     const bool think_close_on_call = settings.on("think-close-on-call");
     ThinkWatch::Policy nudge_policy;
     nudge_policy.rate = settings.number("think-nudge-rate");
@@ -831,8 +826,9 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.shared_chunk = chunk_shared;
     eng_opts.prefill_yield_batches = settings.integer("prefill-yield");
     eng_opts.degraded = degraded;
-    slog(LogLevel::Debug, "startup: think-block / tool-call guard %s, literal tags %s, think close before a call %s",
-         think_end_guard ? "on" : "off", literal_tags ? "on" : "off", think_close_on_call ? "on" : "off");
+    slog(LogLevel::Info, "startup: think-block / tool-call guard %s, literal tags %s%s, think close before a call %s",
+         think_end_guard ? "on" : "off", literal_tags ? "on" : "off",
+         settings.setting("literal-tags").value == "auto" ? " (auto)" : "", think_close_on_call ? "on" : "off");
     if (think_nudge)
         slog(LogLevel::Debug, "startup: thinking nudge on: %.0f%% self-copy over %lld tokens past %lld, wording %s",
              100.0 * nudge_policy.rate, (long long)nudge_policy.window, (long long)nudge_policy.min_tokens,
