@@ -315,7 +315,7 @@ std::string render_chat_qwen4(const json::Value &messages, const json::Value *to
                               std::vector<std::pair<size_t, size_t>> *plain_spans, bool vision) {
     if (plain_spans) plain_spans->clear();
     const auto &msgs = messages.as_array("messages");
-    STRIX_CHECK(!msgs.empty(), "chat template: No messages provided.");
+    STRIX_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
     const size_t n = msgs.size();
     std::vector<std::string> roles(n);
     for (size_t k = 0; k < n; ++k) roles[k] = role_of(msgs[k], "messages[" + std::to_string(k) + "]");

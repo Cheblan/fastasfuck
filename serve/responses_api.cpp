@@ -622,6 +622,10 @@ std::vector<int32_t> build_responses_prompt(
             std::string role = item.role;
             if (role == "developer") role = "system";
             delta_str += "<|im_start|>" + role + "\n";
+            // Qwen4's template always wraps a history assistant turn's text in the think pair
+            // (render_chat_qwen4 emits <think> reasoning </think> unconditionally); the
+            // continuation delta must match it byte-for-byte.
+            if (req.template_options.variant == ChatTemplate::Qwen4 && role == "assistant") delta_str += "<think></think>";
             append_with_pads(item.content, item.image_at);
             delta_str += "<|im_end|>\n";
         }
