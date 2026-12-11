@@ -325,7 +325,7 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"rope-yarn-factor", K::Number, 1, 8, "1",
          "YaRN context extension: positions as trained (262144) x this; 1 = off (RoPE as trained). A change makes "
          "the prompt cache's entries from the other setting unusable (dropped at startup)"},
-        {"chunk", K::Int, 1, 16384, "4096", "prefill chunk in tokens; progress and cancellation are checked per chunk"},
+        {"chunk", K::Int, 1, 16384, "8192", "prefill chunk in tokens; progress and cancellation are checked per chunk"},
         {"chunk-shared", K::Int, 0, 16384, "1024",
          "prefill chunk in tokens while another slot is decoding (several slots): a slot's chunk holds the GPU, so the "
          "other slots' decode steps run only between chunks; 0 = always the full chunk"},
