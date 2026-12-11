@@ -51,11 +51,68 @@ __global__ void __launch_bounds__(kInvThreads) hc_inv_kernel(const T *x, int64_t
 template <typename T>
 __global__ void __launch_bounds__(kInvThreads)
     hc_inject_inv_kernel(T *x, const float *w_in, const T *y, int64_t d, float eps, float *inv) {
-    __shared__ float red[kH][kInvThreads];
     const int64_t t = blockIdx.x;
     float ss[kH] = {0.f};
     const float w[kH] = {w_in[t * kH + 0], w_in[t * kH + 1], w_in[t * kH + 2], w_in[t * kH + 3]};
 
+    if constexpr (sizeof(T) == 2) {
+        if ((d & 7) == 0 && reinterpret_cast<uintptr_t>(y) % 16 == 0) {
+            __shared__ __attribute__((aligned(16))) uint16_t smem[kH][2048];
+            __shared__ float red[kH][kInvThreads];
+            const int tid = (int)threadIdx.x;
+            for (int64_t j0 = 0; j0 < d; j0 += 2048) {
+                const int valid = (int)((d - j0) < 2048 ? (d - j0) : 2048);
+                const int64_t jv = j0 + (int64_t)tid * 8;
+                if (jv < d) {
+                    const uint4 yu = *reinterpret_cast<const uint4 *>(y + t * d + jv);
+                    const uint16_t *yp = reinterpret_cast<const uint16_t *>(&yu);
+#pragma unroll
+                    for (int s = 0; s < kH; ++s) {
+                        uint16_t *xs = reinterpret_cast<uint16_t *>(x) + (t * kH + s) * d + jv;
+                        const uint4 xu = *reinterpret_cast<const uint4 *>(xs);
+                        const uint16_t *xp = reinterpret_cast<const uint16_t *>(&xu);
+                        uint4 out_u;
+                        uint16_t *op = reinterpret_cast<uint16_t *>(&out_u);
+#pragma unroll
+                        for (int e = 0; e < 8; ++e) {
+                            op[e] = wmma_f32_to_bf16(fmaf(w[s], to_f32(yp[e]), to_f32(xp[e])));
+                        }
+                        *reinterpret_cast<uint4 *>(xs) = out_u;
+                        *reinterpret_cast<uint4 *>(&smem[s][tid * 8]) = out_u;
+                    }
+                }
+                __syncthreads();
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    const int idx = tid + k * kInvThreads;
+                    if (idx < valid) {
+#pragma unroll
+                        for (int s = 0; s < kH; ++s) {
+                            const float v = to_f32(smem[s][idx]);
+                            ss[s] = fmaf(v, v, ss[s]);
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+#pragma unroll
+            for (int s = 0; s < kH; ++s) red[s][tid] = ss[s];
+            __syncthreads();
+            for (int off = kInvThreads / 2; off > 0; off >>= 1) {
+                if (tid < off) {
+#pragma unroll
+                    for (int s = 0; s < kH; ++s) red[s][tid] += red[s][tid + off];
+                }
+                __syncthreads();
+            }
+            if (tid < kH) {
+                inv[t * kH + tid] = 1.0f / sqrtf(red[tid][0] / (float)d + eps);
+            }
+            return;
+        }
+    }
+
+    __shared__ float red[kH][kInvThreads];
     for (int64_t j = threadIdx.x; j < d; j += kInvThreads) {
         const float yv = to_f32(y[t * d + j]);
 #pragma unroll
@@ -595,46 +652,47 @@ __global__ void __launch_bounds__(kWmmaThreads)
                     }
         }
         lds_barrier();
-        if ((int)threadIdx.x < 128) {
-            const int r32 = (int)threadIdx.x / 4, jj0 = ((int)threadIdx.x % 4) * 8;
+        {
+            const int r32 = (int)threadIdx.x / 8, jj0 = ((int)threadIdx.x % 8) * 4;
             const int64_t t = m0 + half * 32 + r32;
             if (t < Tn) {
-                float sum[8] = {0.f};
+                float sum[4] = {0.f};
 #pragma unroll
                 for (int k = 0; k < kH; ++k) {
                     const float inv_val = inv[t * kH + k];
-                    const float *nw = norm_w + k * d + j0 + jj0;
+                    const float4 nw4 = *reinterpret_cast<const float4 *>(norm_w + k * d + j0 + jj0);
+                    const float nw[4] = {nw4.x, nw4.y, nw4.z, nw4.w};
+                    const float4 z4 = *reinterpret_cast<const float4 *>(&contrib[(k * 32 + r32) * kUpJ + jj0]);
+                    const float zv[4] = {z4.x, z4.y, z4.z, z4.w};
                     if constexpr (sizeof(T) == 2) {
-                        const uint4 x_u4 = *reinterpret_cast<const uint4 *>(
+                        const uint2 x_u2 = *reinterpret_cast<const uint2 *>(
                             reinterpret_cast<const uint16_t *>(x) + (t * N + k * d + j0 + jj0));
-                        const uint16_t *xbp = reinterpret_cast<const uint16_t *>(&x_u4);
+                        const uint16_t *xbp = reinterpret_cast<const uint16_t *>(&x_u2);
 #pragma unroll
-                        for (int e = 0; e < 8; ++e) {
-                            const float z = contrib[(k * 32 + r32) * kUpJ + jj0 + e];
+                        for (int e = 0; e < 4; ++e) {
                             const float xf = to_f32(xbp[e]);
-                            const float c = __fmul_rn(z, xf * inv_val * (1.0f + nw[e]));
+                            const float c = __fmul_rn(zv[e], xf * inv_val * (1.0f + nw[e]));
                             sum[e] = __fadd_rn(sum[e], c);
                         }
                     } else {
-                        const float *xf = reinterpret_cast<const float *>(x) + (t * N + k * d + j0 + jj0);
+                        const float4 x4 = *reinterpret_cast<const float4 *>(reinterpret_cast<const float *>(x) + (t * N + k * d + j0 + jj0));
+                        const float xf[4] = {x4.x, x4.y, x4.z, x4.w};
 #pragma unroll
-                        for (int e = 0; e < 8; ++e) {
-                            const float z = contrib[(k * 32 + r32) * kUpJ + jj0 + e];
-                            const float c = __fmul_rn(z, xf[e] * inv_val * (1.0f + nw[e]));
+                        for (int e = 0; e < 4; ++e) {
+                            const float c = __fmul_rn(zv[e], xf[e] * inv_val * (1.0f + nw[e]));
                             sum[e] = __fadd_rn(sum[e], c);
                         }
                     }
                 }
                 if constexpr (sizeof(T) == 2) {
-                    uint4 u_u4;
-                    uint16_t *ub = reinterpret_cast<uint16_t *>(&u_u4);
+                    uint2 u_u2;
+                    uint16_t *ub = reinterpret_cast<uint16_t *>(&u_u2);
 #pragma unroll
-                    for (int e = 0; e < 8; ++e) ub[e] = wmma_f32_to_bf16(sum[e] / (float)kH);
-                    *reinterpret_cast<uint4 *>(reinterpret_cast<uint16_t *>(u) + t * d + j0 + jj0) = u_u4;
+                    for (int e = 0; e < 4; ++e) ub[e] = wmma_f32_to_bf16(sum[e] / (float)kH);
+                    *reinterpret_cast<uint2 *>(reinterpret_cast<uint16_t *>(u) + t * d + j0 + jj0) = u_u2;
                 } else {
-                    float *uf = reinterpret_cast<float *>(u) + t * d + j0 + jj0;
-#pragma unroll
-                    for (int e = 0; e < 8; ++e) uf[e] = sum[e] / (float)kH;
+                    *reinterpret_cast<float4 *>(reinterpret_cast<float *>(u) + t * d + j0 + jj0) =
+                        make_float4(sum[0] / (float)kH, sum[1] / (float)kH, sum[2] / (float)kH, sum[3] / (float)kH);
                 }
             }
         }
