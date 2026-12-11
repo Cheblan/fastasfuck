@@ -6,6 +6,7 @@
 #include "kernels/wmma_gemm.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <type_traits>
 
 namespace strix::kernels {
@@ -144,7 +145,7 @@ __device__ int block_exclusive_scan(int v, int *buf, int *total) {
 // order, an atomic minimum) is what err reports.
 __global__ void __launch_bounds__(kRouteThreads)
     moe_route_kernel(const int32_t *ids, int64_t S, int64_t E, int64_t Tmax, int64_t WTmax, int64_t XTmax, int32_t *ws,
-                     uint32_t *err) {
+                     uint32_t *err, bool hybrid) {
     __shared__ int cnt[kRouteThreads], cursor[kRouteThreads], buf[kRouteThreads];
     __shared__ int first_bad;
     const int t = threadIdx.x;
@@ -169,10 +170,11 @@ __global__ void __launch_bounds__(kRouteThreads)
     const int tiles = (count + R - 1) / R;
     const int tile0 = block_exclusive_scan(tiles, buf, &total_tiles);
     int total_wtiles;
-    const int wtiles = (count + RW - 1) / RW;
+    const int full = count / RX, rem = count % RX;
+    const int wtiles = hybrid ? ((rem > 0 && rem <= RW) ? 1 : 0) : ((count + RW - 1) / RW);
     const int wtile0 = block_exclusive_scan(wtiles, buf, &total_wtiles);
     int total_xtiles;
-    const int xtiles = (count + RX - 1) / RX;
+    const int xtiles = hybrid ? (full + (rem > RW ? 1 : 0)) : ((count + RX - 1) / RX);
     const int xtile0 = block_exclusive_scan(xtiles, buf, &total_xtiles);
     int32_t *offsets = ws + 4, *slots = offsets + E + 2, *tile_bucket = slots + S, *tile_start = tile_bucket + Tmax;
     int32_t *wtile_bucket = tile_start + Tmax, *wtile_start = wtile_bucket + WTmax;
@@ -181,7 +183,11 @@ __global__ void __launch_bounds__(kRouteThreads)
         offsets[t] = start;
         cursor[t] = start;
         for (int i = 0; i < tiles; ++i) tile_bucket[tile0 + i] = t, tile_start[tile0 + i] = start + i * R;
-        for (int i = 0; i < wtiles; ++i) wtile_bucket[wtile0 + i] = t, wtile_start[wtile0 + i] = start + i * RW;
+        if (hybrid) {
+            if (wtiles) wtile_bucket[wtile0] = t, wtile_start[wtile0] = start + full * RX;
+        } else {
+            for (int i = 0; i < wtiles; ++i) wtile_bucket[wtile0 + i] = t, wtile_start[wtile0 + i] = start + i * RW;
+        }
         for (int i = 0; i < xtiles; ++i) xtile_bucket[xtile0 + i] = t, xtile_start[xtile0 + i] = start + i * RX;
     }
     if (t == 0) {
@@ -1349,7 +1355,10 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
     if (math == MoeMath::WmmaF16Wide256) {
         STRIX_CHECK(w.K % 32 == 0, "moe grouped (WMMA F16 wide256): K = ", w.K, ", expected a multiple of 32 (its K step)");
         STRIX_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA F16 wide256): needs wave32 (gfx11 WMMA)");
-        const int64_t tiles = route_layout(M, A, E).XTmax;
+        static_assert(kWideMinMGather == kWideMinMCombine, "hybrid MoE requires matching thresholds");
+        const bool use_hybrid = E >= 512 && M >= kWideMinMGather;
+        const RouteLayout rl = route_layout(M, A, E);
+        const int64_t tiles = rl.XTmax;
         STRIX_CHECK(tiles <= 65535, "moe grouped (WMMA F16 wide256): ", tiles, " tile slots exceed the grid");
         // a block: 256 staged weight rows - output columns, or SWI 128 h columns' gate and up rows
         const int64_t cols = SWI ? N / 2 : N, per_block = SWI ? kWmmaThreads / 2 : kWmmaThreads;
@@ -1360,6 +1369,16 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
                 case 32: grouped_wmma_f16_wide256_kernel<T, 32, COMBINE, SWI, XH, BITS, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
                 case 64: grouped_wmma_f16_wide256_kernel<T, 64, COMBINE, SWI, XH, BITS, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
                 default: grouped_wmma_f16_wide256_kernel<T, 128, COMBINE, SWI, XH, BITS, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+            }
+            if (use_hybrid) {
+                const int64_t per_block_w = SWI ? kWmmaBN / 2 : kWmmaBN;
+                const int64_t w_tiles_cap = rl.WTmax < E ? rl.WTmax : E;
+                dim3 grid_w((unsigned)((cols + per_block_w - 1) / per_block_w), (unsigned)w_tiles_cap);
+                switch (w.G) {
+                    case 32: grouped_wmma_f16_kernel<T, 32, COMBINE, RW, SWI, XH, BITS, P16><<<grid_w, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+                    case 64: grouped_wmma_f16_kernel<T, 64, COMBINE, RW, SWI, XH, BITS, P16><<<grid_w, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+                    default: grouped_wmma_f16_kernel<T, 128, COMBINE, RW, SWI, XH, BITS, P16><<<grid_w, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial, COMBINE); break;
+                }
             }
         };
         if (p16) go(std::true_type{});
@@ -1443,9 +1462,10 @@ void moe_group_routes(const int32_t *ids, int64_t M, int64_t A, int64_t E, void 
                 M, ", A = ", A, ", E = ", E, " (A 1..64, E 1..", kMoeMaxExperts, ", M*A <= ", kMoeMaxSlots, ")");
     STRIX_CHECK(ws_bytes >= moe_route_workspace_bytes(M, A, E), fn, ": workspace of ", ws_bytes, " bytes, needs ",
                 moe_route_workspace_bytes(M, A, E));
+    const bool use_hybrid = E >= 512 && M >= kWideMinMGather;
     const RouteLayout L = route_layout(M, A, E);
     moe_route_kernel<<<1, kRouteThreads, 0, stream>>>(ids, L.S, E, L.Tmax, L.WTmax, L.XTmax, static_cast<int32_t *>(ws),
-                                                      err);
+                                                      err, use_hybrid);
     STRIX_HIP_CHECK_LAUNCH(fn, " M=", M, " A=", A, " E=", E);
 }
 

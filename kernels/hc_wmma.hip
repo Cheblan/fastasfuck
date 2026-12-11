@@ -258,31 +258,25 @@ __global__ void __launch_bounds__(64)
 // Fused 4-stream hc_down without DRAM partials: grid.z = 1; iterates s = 0..3, accumulates
 // total[i][j][v] = fmaf(inv[m * 4 + s], acc[i][j][v], total[i][j][v]) in registers, and writes h / w_in directly.
 template <typename T, int BITS, int G, bool P16 = false>
-__global__ void __launch_bounds__(128)
+__global__ void __launch_bounds__(kWmmaThreads)
     hc_down_wmma_fused_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, int64_t R,
                               int64_t r, int64_t d, int64_t Tn, const float *inv, float *h, float *w_in) {
-    constexpr int kDownBM = 32, kDownThreads = 128;
-    using WCodes = WmmaWCodes<BITS, G, BN, P16, kDownThreads>;
-    __shared__ __attribute__((aligned(16))) uint16_t xs[kDownBM * kWmmaLd], ws[BN * kWmmaLd];
+    using WCodes = WmmaWCodes<BITS, G, BN, P16>;
+    __shared__ __attribute__((aligned(16))) uint16_t xs[BM * kWmmaLd], ws[BN * kWmmaLd];
     __shared__ uint16_t sw[BN * WCodes::kWin], mw[BN * WCodes::kWin];
-    __shared__ int64_t xoff[kDownBM];
-    const int64_t K = kH * d, m0 = (int64_t)blockIdx.y * kDownBM, n0 = (int64_t)blockIdx.x * BN;
-    const int rows_x = (int)(Tn - m0 < kDownBM ? Tn - m0 : kDownBM), rows_w = (int)(R - n0 < BN ? R - n0 : BN);
-    const int wn = (int)threadIdx.x / 32;
+    __shared__ int64_t xoff[BM];
+    const int64_t K = kH * d, m0 = (int64_t)blockIdx.y * BM, n0 = (int64_t)blockIdx.x * BN;
+    const int rows_x = (int)(Tn - m0 < BM ? Tn - m0 : BM), rows_w = (int)(R - n0 < BN ? R - n0 : BN);
+    const int wave = threadIdx.x / 32, wm = wave / 4, wn = wave % 4;
 
     wmma_f32x8 total[2][2] = {};
-    __shared__ float sinv[kDownBM][kH];
-    if ((int)threadIdx.x < rows_x * kH) {
-        const int lr = (int)threadIdx.x / kH, ls = (int)threadIdx.x % kH;
-        sinv[lr][ls] = inv[(m0 + lr) * kH + ls];
-    }
 
     for (int s = 0; s < kH; ++s) {
-        if ((int)threadIdx.x < kDownBM) xoff[threadIdx.x] = (m0 + threadIdx.x) * K + s * d;
+        if (threadIdx.x < BM) xoff[threadIdx.x] = (m0 + threadIdx.x) * K + s * d;
         wmma_f32x8 acc[2][2] = {};
         lds_barrier();
 
-        WmmaXTile<T, kDownBM, G, false, kDownThreads> xa, xb;
+        WmmaXTile<T, BM, G, false> xa, xb;
         WCodes wa, wb;
         xa.fetch(x, xoff, rows_x, 0);
         wa.fetch(q, scale, minv, n0, rows_w, K, 0, s * d);
@@ -290,7 +284,7 @@ __global__ void __launch_bounds__(128)
             xb.fetch(x, xoff, rows_x, kWmmaKC);
             wb.fetch(q, scale, minv, n0, rows_w, K, kWmmaKC, s * d);
         }
-        auto step = [&](WmmaXTile<T, kDownBM, G, false, kDownThreads> &xt, WCodes &wt, int64_t k0) {
+        auto step = [&](WmmaXTile<T, BM, G, false> &xt, WCodes &wt, int64_t k0) {
             if (wt.win) {
                 wt.stage_window(sw, mw);
                 lds_barrier();
@@ -302,7 +296,7 @@ __global__ void __launch_bounds__(128)
                 xt.fetch(x, xoff, rows_x, k0 + 2 * kWmmaKC);
                 wt.fetch(q, scale, minv, n0, rows_w, K, k0 + 2 * kWmmaKC, s * d);
             }
-            wmma_step_f16<2, 2>(xs, ws, 0, wn * 32, acc);
+            wmma_step_f16<2, 2>(xs, ws, wm * 32, wn * 32, acc);
             lds_barrier();
         };
         for (int64_t k0 = 0; k0 < d; k0 += 2 * kWmmaKC) {
@@ -314,8 +308,8 @@ __global__ void __launch_bounds__(128)
         for (int i = 0; i < 2; ++i)
 #pragma unroll
             for (int v = 0; v < 8; ++v) {
-                const int lr = i * 16 + wmma_c_row(v);
-                const float inv_val = (lr < rows_x) ? sinv[lr][s] : 0.f;
+                const int64_t m = m0 + wm * 32 + i * 16 + wmma_c_row(v);
+                const float inv_val = (m < Tn) ? inv[m * kH + s] : 0.f;
 #pragma unroll
                 for (int j = 0; j < 2; ++j) {
                     total[i][j][v] = fmaf(inv_val, acc[i][j][v], total[i][j][v]);
@@ -329,7 +323,7 @@ __global__ void __launch_bounds__(128)
         for (int j = 0; j < 2; ++j)
 #pragma unroll
             for (int v = 0; v < 8; ++v) {
-                const int64_t m = m0 + i * 16 + wmma_c_row(v), n = n0 + wn * 32 + j * 16 + (int)threadIdx.x % 16;
+                const int64_t m = m0 + wm * 32 + i * 16 + wmma_c_row(v), n = n0 + wn * 32 + j * 16 + (int)threadIdx.x % 16;
                 if (m < Tn && n < R) {
                     const float a = total[i][j][v];
                     const float z = a / (float)kH;
