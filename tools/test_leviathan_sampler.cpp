@@ -481,6 +481,44 @@ int main() {
         STRIX_CHECK(std::abs(psum - 1.0) < 1e-5, "masked compute_logprob probabilities must sum to 1.0");
         std::printf("%-28s ok (lp1=%.4f)\n", "compute_logprob", lp0.logprob);
     }
+    // Compare against an explicitly penalized second row. Cross a 64-logit block and leave NaNs in padding.
+    {
+        constexpr int n = 131, stride = 136;
+        SamplingParams sp;
+        sp.temperature = 0;
+        sp.presence_penalty = 0.5;
+        sp.frequency_penalty = 0.25;
+        sp.repetition_penalty = 2;
+        Sampler s(sp, n);
+        for (int id : {-1, 0, 0, 64, 65, 130, n}) s.observe(id);
+        std::vector<float> raw(2 * stride, std::numeric_limits<float>::quiet_NaN());
+        std::fill_n(raw.begin() + stride, n, -std::numeric_limits<float>::infinity());
+        raw[stride] = 6;
+        raw[stride + 64] = -1;
+        raw[stride + 80] = 2;
+        raw[stride + 130] = 4;
+        const auto rows = LogitRows::from_full(raw, stride);
+        auto adjusted = rows;
+        adjusted.full[stride] = 2;  // ties id 80
+        adjusted.full[stride + 64] = -2.75f;
+        adjusted.full[stride + 130] = 1.25f;
+        Sampler ref(SamplingParams{}, n);
+        auto check = [&](const LogitRows &expected) {
+            for (int k : {0, 2, 5}) {
+                const auto a = s.compute_logprob(rows, 1, 64, k);
+                const auto b = ref.compute_logprob(expected, 1, 64, k);
+                STRIX_CHECK(a.logprob == b.logprob && a.top.size() == b.top.size(), "chosen logprob / top size");
+                for (size_t i = 0; i < a.top.size(); ++i)
+                    STRIX_CHECK(a.top[i].id == b.top[i].id && a.top[i].logprob == b.top[i].logprob,
+                                "top logprob mismatch at ", i);
+            }
+        };
+        check(adjusted);
+        STRIX_CHECK(s.sample(rows, 1) == 0, "greedy must keep the lower id on a penalty tie");
+        s.reset_history();
+        check(rows);
+        STRIX_CHECK(rows.full[stride] == 6 && rows.full[stride + 64] == -1, "input row modified");
+    }
     // 18. OpenAI & Responses API parsing for logprobs, top_logprobs, min_p, n, echo, stream_options.
     {
         SamplingParams def;

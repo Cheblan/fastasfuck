@@ -163,6 +163,8 @@ private:
     std::vector<double> probs_;
     std::vector<float> pen_buf_;
     std::unordered_map<int32_t, int32_t> gen_counts_;
+    const float *penalized_row(const float *logits, std::vector<float> &scratch) const;
+    float apply_penalty(float logit, int32_t count) const;
     float penalize(int32_t id, float logit) const;
     static constexpr int64_t kSmallK = 64;  // top-k up to this: the one-pass sorted list
     int32_t sample_all(const float *logits, float *out_margin);  // top_k off

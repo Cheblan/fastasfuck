@@ -294,6 +294,8 @@ add_executable(test_online_mtp_lut tools/test_online_mtp_lut.cpp)
 target_link_libraries(test_online_mtp_lut PRIVATE strix_serve)
 add_executable(test_leviathan_sampler tools/test_leviathan_sampler.cpp)
 target_link_libraries(test_leviathan_sampler PRIVATE strix_serve)
+add_executable(bench_logprob tools/bench_logprob.cpp)
+target_link_libraries(bench_logprob PRIVATE strix_serve)
 add_executable(test_vocab_filter tools/test_vocab_filter.cpp)
 target_link_libraries(test_vocab_filter PRIVATE strix_serve)
 # The LM-head LoRA's PEFT reader and reference arithmetic, host only. With a published adapter:
