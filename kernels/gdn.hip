@@ -507,14 +507,22 @@ __global__ void __launch_bounds__(kWgWaves * 32)
     constexpr int kWgLdT = kRaw ? kWgLdT_Raw : kWgLdT_Half;
     __shared__ __attribute__((aligned(16))) uint16_t Kh[kWgC * kWgLd], Kl[kQKlo ? kWgC * kWgLd : 8];
     __shared__ __attribute__((aligned(16))) uint16_t Qh[kWgC * kWgLd], Ql[kQKlo ? kWgC * kWgLd : 8];  // later: K~^T [k][t]
-    __shared__ union {
-        struct {
-            __attribute__((aligned(16))) uint16_t Th[kWgC * kWgLdT];
-            __attribute__((aligned(16))) uint16_t Tl[OneU ? 8 : kWgC * kWgLdT];
-        };
-        float Am[kWgC][kWgC + 1];
-    } at_u;
-    __shared__ __attribute__((aligned(16))) uint16_t Ph[kWgC * kWgLdT], Pl[OneU ? 8 : kWgC * kWgLdT];
+    // At 256 VGPRs the state S[8] and the chunk prefetch (6 x uint4) leave no room for four separate LDS bases: at_u,
+    // Ph and Pl as sibling __shared__ arrays pushed 4 registers into scratch (20 B). One struct gives the four tiles
+    // constant offsets from a single LDS base - the same 37152 B of shared memory and no spills.
+    __shared__ struct {
+        union {
+            struct {
+                __attribute__((aligned(16))) uint16_t Th[kWgC * kWgLdT];
+                __attribute__((aligned(16))) uint16_t Tl[OneU ? 8 : kWgC * kWgLdT];
+            };
+            float Am[kWgC][kWgC + 1];
+        } at;
+        __attribute__((aligned(16))) uint16_t Ph[kWgC * kWgLdT];
+        __attribute__((aligned(16))) uint16_t Pl[OneU ? 8 : kWgC * kWgLdT];
+    } shared_tp;
+    auto &at_u = shared_tp.at;
+    uint16_t *Ph = shared_tp.Ph, *Pl = shared_tp.Pl;
     __shared__ float Qsc[kRaw ? kWgC : 1], Ksc[kRaw ? kWgC : 1];  // kRaw: a row's factor back to normalized
     // BF16 activations: the chunk's V rows (this value head), loaded with Q and K (16-byte loads, one latency) instead of
     // 16 scattered 2-byte loads per lane after W and QS. F32 activations (tests) keep the direct loads.
@@ -779,19 +787,21 @@ __global__ void __launch_bounds__(kWgWaves * 32)
             }
         wg_lds_barrier();  // T complete; every wave done reading Q (its buffer becomes K~^T below)
 
-        // U = T R: A = T rows (t), K = s (2 steps); B = R's tiles.
-        wmma_bf16x16 rbh[2], rbl[2];
+        // U = T R: A = T rows (t), K = s (2 steps); B = R's tiles (one ks at a time, so only one R tile's hi/lo pair is
+        // live in VGPRs during the product instead of both).
         const int e_R = F16 ? wg_exp(wg_tiles_max(R, 2)) : 0;
-        wg_c_to_b<OneU, F16>(R[0], rbh[0], rbl[0], ldexpf(1.0f, -e_R));
-        wg_c_to_b<OneU, F16>(R[1], rbh[1], rbl[1], ldexpf(1.0f, -e_R));
+        const float sR = ldexpf(1.0f, -e_R);
         wmma_f32x8 U[2] = {};
 #pragma unroll
-        for (int ti = 0; ti < 2; ++ti)
+        for (int ks = 0; ks < 2; ++ks) {
+            wmma_bf16x16 rbh, rbl;
+            wg_c_to_b<OneU, F16>(R[ks], rbh, rbl, sR);
 #pragma unroll
-            for (int ks = 0; ks < 2; ++ks) {
+            for (int ti = 0; ti < 2; ++ti) {
                 const int off = ti * 16 * kWgLdT + ks * 16;
-                U[ti] = wg_mma3<OneU, F16>(wmma_load_rows(at_u.Th + off, kWgLdT), wg_load_lo<OneU, F16>(at_u.Tl + off, kWgLdT), rbh[ks], rbl[ks], U[ti]);
+                U[ti] = wg_mma3<OneU, F16>(wmma_load_rows(at_u.Th + off, kWgLdT), wg_load_lo<OneU, F16>(at_u.Tl + off, kWgLdT), rbh, rbl, U[ti]);
             }
+        }
         int e_U = 0;
         if constexpr (F16) {
             const int eTR = e_T + e_R;
