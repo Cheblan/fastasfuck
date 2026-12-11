@@ -3,7 +3,6 @@
 #include "common/check.hpp"
 
 #include <algorithm>
-#include <cstring>
 
 namespace strix {
 
@@ -46,27 +45,27 @@ StructuredOutput::Cursor StructuredOutput::after(const Cursor &at, int32_t token
 
 bool StructuredOutput::complete() const { return cursor_.content && automaton_->accepting(cursor_.state); }
 
-void StructuredOutput::row_mask(const Cursor &at, uint32_t *out) const {
-    const int64_t words = masker_.mask_words();
-    if (!at.content) {
-        std::fill(out, out + words, 0xFFFFFFFFu);
-        for (int32_t id : end_ids_) out[id >> 5] &= ~(1u << (id & 31));
-        return;
-    }
-    const std::shared_ptr<const std::vector<uint32_t>> allowed = masker_.mask(*automaton_, at.state);
-    std::memcpy(out, allowed->data(), (size_t)words * 4);
-    if (automaton_->accepting(at.state))
-        for (int32_t id : end_ids_) out[id >> 5] |= 1u << (id & 31);
-}
-
 LogitMasks StructuredOutput::masks_for(const std::vector<int32_t> &pending) const {
-    // Every row is masked, reasoning ones too (they refuse the end of the turn: the answer must still come).
-    std::vector<Cursor> rows{cursor_};
+    std::vector<Cursor> rows;
+    rows.reserve(pending.size() + 1);
+    rows.push_back(cursor_);
     for (int32_t token : pending) rows.push_back(after(rows.back(), token));
     LogitMasks masks;
     masks.rows = (int64_t)rows.size(), masks.words = masker_.mask_words();
-    masks.bits.resize((size_t)(masks.rows * masks.words));
-    for (size_t r = 0; r < rows.size(); ++r) row_mask(rows[r], masks.bits.data() + r * (size_t)masks.words);
+    // Each row is completely supplied by its grammar mask or the reasoning fill. Avoid zeroing it first.
+    masks.bits.reserve((size_t)(masks.rows * masks.words));
+    for (const Cursor &at : rows) {
+        const size_t base = masks.bits.size();
+        if (!at.content) {  // reasoning: the answer must still come
+            masks.bits.insert(masks.bits.end(), masks.words, 0xFFFFFFFFu);
+            for (int32_t id : end_ids_) masks.bits[base + (id >> 5)] &= ~(1u << (id & 31));
+            continue;
+        }
+        const auto allowed = masker_.mask(*automaton_, at.state);
+        masks.bits.insert(masks.bits.end(), allowed->begin(), allowed->end());
+        if (automaton_->accepting(at.state))
+            for (int32_t id : end_ids_) masks.bits[base + (id >> 5)] |= 1u << (id & 31);
+    }
     return masks;
 }
 
