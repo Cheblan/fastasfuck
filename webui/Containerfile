@@ -1,0 +1,36 @@
+# fastasfuck web UI image. The build context is the repository root:
+#   podman build -t fastasfuck-webui:latest -f webui/Containerfile .
+# webui/up.sh builds and runs it.
+
+FROM docker.io/library/node:24-slim AS ui
+WORKDIR /ui
+COPY webui/frontend/package.json webui/frontend/package-lock.json ./
+RUN npm ci
+COPY webui/frontend/vite.config.js webui/frontend/index.html ./
+COPY webui/frontend/src ./src
+RUN npm run build
+
+# The engine's own option table and validation, without ROCm.
+FROM docker.io/library/debian:trixie-slim AS checker
+RUN apt-get update && apt-get install -y --no-install-recommends g++ libc6-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY common ./common
+COPY runtime ./runtime
+COPY serve ./serve
+COPY webui/cfgcheck.cpp ./webui/
+RUN g++ -std=c++20 -O2 -static -s -I. webui/cfgcheck.cpp serve/server_config.cpp -o /cfgcheck && /cfgcheck --help > /dev/null
+
+FROM docker.io/library/golang:1.27 AS server
+WORKDIR /src
+COPY webui/go.mod webui/*.go ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /webui .
+
+# Two static binaries and files. Runs as the container's root: under rootless Podman that is the user who owns the
+# Podman socket and the profiles.
+FROM scratch
+COPY --from=server /webui /app/webui
+COPY --from=checker /cfgcheck /app/cfgcheck
+COPY --from=ui /ui/dist /app/static
+COPY docs/CONFIGURATION.md /app/CONFIGURATION.md
+COPY deploy/*.conf /app/deploy/
+ENTRYPOINT ["/app/webui"]
