@@ -3152,7 +3152,10 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         const bool can_fuse_inject =
             fold_shared && mlp_w == 0.0f && !probe && act == Act::BF16 && (D.d == 2048 || D.d == 2560) && D.H == 4;
         const kernels::MoeSharedAdd shared_add{
-            sh_y_.get(),
+            // A stacked shared expert rides the routed stack: there is no separate output buffer, and the combine
+            // reads this struct only under fold_shared (which requires a separate one). Taking get() here made every
+            // forward of a stacked pack throw "device buffer is empty" on its first line.
+            sep ? sh_y_.get() : nullptr,
             router_logits_.get() + D.experts,
             D.experts + 1,
             (uint32_t)D.experts,
