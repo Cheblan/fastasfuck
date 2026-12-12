@@ -4,9 +4,8 @@
 //
 // A token is allowed in a state when the grammar accepts all of its bytes from there (serve/grammar's
 // GrammarAutomaton). Checking 248k tokens one by one would repeat the work their shared prefixes have in common,
-// so the vocabulary is kept sorted by bytes, with each token's common-prefix length to the one before it: the walk
-// reuses the automaton states of the shared prefix, and when a byte is refused every following token that starts
-// with the same refused prefix is skipped without looking at it. Masks are cached per automaton state.
+// so the vocabulary is stored as a flat byte trie. Each edge points past its whole subtree, letting a refused
+// byte skip all tokens with that prefix in constant time. Masks are cached per automaton state.
 //
 // Added (special) tokens are never allowed by the mask: they aren't grammar text. The caller decides about the end
 // of the turn separately (allowed only where the automaton is accepting). Rows past the tokenizer's size (the
@@ -41,10 +40,14 @@ public:
     }
 
 private:
-    const Tokenizer &tokenizer_;
+    struct Edge {
+        int32_t id;       // token ending here, or -1 for a non-token prefix
+        uint32_t end;     // first edge after this subtree
+        uint16_t depth;   // number of bytes before this edge
+        uint8_t byte;
+    };
     int32_t mask_rows_;
-    std::vector<int32_t> sorted_ids_;         // grammar-eligible tokens (not added, not empty), sorted by bytes
-    std::vector<uint16_t> common_prefix_;     // [i]: bytes token i shares with token i - 1 (0 for the first)
+    std::vector<Edge> edges_;  // preorder, omitting the root
     size_t longest_token_ = 0;
 };
 

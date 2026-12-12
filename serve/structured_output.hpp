@@ -53,8 +53,6 @@ public:
     bool complete() const;
 
 private:
-    void row_mask(const Cursor &at, uint32_t *out) const;
-
     std::shared_ptr<grammar::GrammarAutomaton> automaton_;
     const TokenMasker &masker_;
     const Tokenizer &tokenizer_;
