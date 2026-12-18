@@ -106,37 +106,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push engine and webui container images
+      - name: Build and push engine and webui container images (BuildKit)
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          export BUILDKIT_HOST="${BUILDKIT_HOST:-tcp://127.0.0.1:1234}"
+          for i in $(seq 1 15); do
+            if buildctl debug workers >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+
+          mkdir -p "$HOME/.docker"
+          auth=$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 -w0)
+          printf '{"auths":{"ghcr.io":{"auth":"%s"}}}\n' "$auth" > "$HOME/.docker/config.json"
+          chmod 0600 "$HOME/.docker/config.json"
+          trap 'rm -f "$HOME/.docker/config.json"' EXIT
+
           OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           ENGINE_IMG="ghcr.io/${OWNER}/fastasfuck"
           WEBUI_IMG="ghcr.io/${OWNER}/fastasfuck-webui"
 
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             VER="${{ needs.packages.outputs.version }}"
-            TAGS_ENGINE=(-t "${ENGINE_IMG}:${VER}" -t "${ENGINE_IMG}:latest")
-            TAGS_WEBUI=(-t "${WEBUI_IMG}:${VER}" -t "${WEBUI_IMG}:latest")
+            ENGINE_NAMES="${ENGINE_IMG}:${VER},${ENGINE_IMG}:latest"
+            WEBUI_NAMES="${WEBUI_IMG}:${VER},${WEBUI_IMG}:latest"
           else
-            TAGS_ENGINE=(-t "${ENGINE_IMG}:main")
-            TAGS_WEBUI=(-t "${WEBUI_IMG}:main")
+            ENGINE_NAMES="${ENGINE_IMG}:main"
+            WEBUI_NAMES="${WEBUI_IMG}:main"
           fi
 
-          docker build -f deploy/container/Containerfile "${TAGS_ENGINE[@]}" .
-          for t in "${TAGS_ENGINE[@]}"; do
-            [[ "$t" == "-t" ]] && continue
-            docker push "$t"
-          done
+          buildctl build \
+            --frontend dockerfile.v0 \
+            --local context=. \
+            --local dockerfile=deploy/container \
+            --opt filename=Containerfile \
+            --output "type=image,\"name=${ENGINE_NAMES}\",push=true"
 
-          docker build -f deploy/container/Containerfile.webui "${TAGS_WEBUI[@]}" .
-          for t in "${TAGS_WEBUI[@]}"; do
-            [[ "$t" == "-t" ]] && continue
-            docker push "$t"
-          done
+          buildctl build \
+            --frontend dockerfile.v0 \
+            --local context=. \
+            --local dockerfile=deploy/container \
+            --opt filename=Containerfile.webui \
+            --output "type=image,\"name=${WEBUI_NAMES}\",push=true"
