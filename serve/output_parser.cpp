@@ -23,7 +23,12 @@ size_t whole_chars(const std::string &s) {
 }
 
 // Byte offset where s's trailing white space starts (Python isspace), s whole characters.
-size_t trailing_ws_start(const std::string &s) {
+size_t trailing_ws_start(std::string_view s) {
+    while (!s.empty() && static_cast<unsigned char>(s.back()) < 0x80) {
+        if (!unicode::python_isspace(s.back())) return s.size();
+        s.remove_suffix(1);
+    }
+    if (s.empty()) return 0;
     const std::vector<uint32_t> cps = unicode::decode_utf8(s, "output text");
     size_t end = 0, at = 0;
     for (uint32_t c : cps) {
@@ -282,11 +287,15 @@ void OutputParser::add(Channel &c, const std::string &bytes, std::vector<OutputE
         if (whole.empty()) return;
         c.started = true;
     }
+    const size_t previous = c.pending.size();
     c.pending += whole;
     if (stopped && !cfg_.stop.empty()) {
         size_t hit = std::string::npos;
-        for (const std::string &s : cfg_.stop)
-            if (const size_t at = c.pending.find(s); at < hit) hit = at, stop_hit_ = s;
+        for (const std::string &s : cfg_.stop) {
+            // No complete match in the previous buffer. A new one can straddle the append.
+            const size_t start = previous - std::min(previous, s.size() - 1);
+            if (const size_t at = c.pending.find(s, start); at < hit) hit = at, stop_hit_ = s;
+        }
         if (hit != std::string::npos) {
             c.pending.erase(hit);
             release(c, out, true);
@@ -299,7 +308,13 @@ void OutputParser::add(Channel &c, const std::string &bytes, std::vector<OutputE
     size_t cut = c.pending.size();
     if (stopped && max_stop_ > 1) cut -= std::min(cut, max_stop_ - 1);
     while (cut > 0 && cut < c.pending.size() && ((unsigned char)c.pending[cut] & 0xC0) == 0x80) --cut;
-    const size_t keep = cfg_.trim_ws ? trailing_ws_start(c.pending.substr(0, cut)) : cut;
+    size_t keep = cut;
+    if (cfg_.trim_ws) {
+        // The stop window only moves forward. Before it, the previous pass left only white space.
+        const size_t end = trailing_ws_start(std::string_view(c.pending).substr(c.held_ws, cut - c.held_ws));
+        keep = end ? c.held_ws + end : 0;
+        c.held_ws = cut - keep;
+    }
     if (keep == 0) return;
     out.push_back({c.kind, c.pending.substr(0, keep), {}, {}});
     c.pending.erase(0, keep);
@@ -310,6 +325,7 @@ void OutputParser::release(Channel &c, std::vector<OutputEvent> &out, bool drop_
     if (drop_trailing_ws && cfg_.trim_ws) c.pending.erase(trailing_ws_start(c.pending));
     if (!c.pending.empty()) out.push_back({c.kind, c.pending, {}, {}});
     c.pending.clear();
+    c.held_ws = 0;
 }
 
 // The level of a "### " heading line, 1 to 6; 0 for anything else (a line of seven '#' is not a heading).

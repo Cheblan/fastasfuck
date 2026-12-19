@@ -149,6 +149,7 @@ private:
         std::string bytes;    // not yet whole characters
         std::string pending;  // whole characters held back (trailing white space, possible stop-string start)
         bool started = false; // a non-white-space character went out
+        size_t held_ws = 0;   // leading bytes of pending already checked as trailing white space
     };
     void add(Channel &c, const std::string &bytes, std::vector<OutputEvent> &out, bool *stopped);
     // One finished line of the text channel: fence opener/closer, or a heading of a level.

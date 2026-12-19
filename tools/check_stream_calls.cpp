@@ -299,6 +299,30 @@ int main(int argc, char **argv) {
         check(tok, text, &tools, thinking, expect == 1, rng);
         check(tok, text, nullptr, thinking, expect == 1, rng);
     }
+    // A long white-space run can outlive the stop window. Release it only when another
+    // visible character clears the window, then trim the next run at a split UTF-8 stop.
+    for (bool trim : {false, true}) {
+        OutputParser::Config cfg;
+        cfg.thinking = false;
+        cfg.trim_ws = trim;
+        cfg.stop = {"!", "中!", "x中!"};
+        OutputParser p(tok, cfg);
+        std::vector<OutputEvent> events;
+        const std::string spaces = std::string(1024, ' ') + "\t\x1c\xe3\x80\x80";
+        const std::string prefix = "a" + spaces + "b";
+        const std::string text = prefix + spaces + "x中!";
+        for (size_t i = 0; i < text.size(); ++i) {
+            const bool stopped = p.feed(tok.byte_token(static_cast<unsigned char>(text[i])), events);
+            STRIX_CHECK(stopped == (i + 1 == text.size()), "unexpected stop at ", i);
+            if (trim && i + 1 == prefix.size())
+                STRIX_CHECK(events.size() == 1 && events.front().text == "a", "released held space early");
+        }
+        p.finish(events);
+        std::string got;
+        for (const auto &e : events) got += e.text;
+        STRIX_CHECK(p.stop_sequence() == "x中!" && got == (trim ? prefix : prefix + spaces),
+                    "wrong text or stop across token boundaries");
+    }
     {  // a long string value streams in pieces
         std::string v;
         for (int k = 0; k < 40; ++k) v += "line " + std::to_string(k) + " of a file\n";
