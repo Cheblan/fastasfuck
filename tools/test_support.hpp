@@ -71,7 +71,8 @@ inline std::string utf8_encode_cp(uint32_t cp) {
     return out;
 }
 
-inline std::string write_synthetic_tokenizer(const std::string &prefix) {
+inline std::string write_synthetic_tokenizer(const std::string &prefix,
+        const std::vector<std::pair<std::string, std::string>> &merges = {}) {
     json::Value root = json::Value::object();
 
     json::Value norm = json::Value::object();
@@ -117,8 +118,14 @@ inline std::string write_synthetic_tokenizer(const std::string &prefix) {
     model.set("continuing_subword_prefix", json::Value::string(""));
     model.set("end_of_word_suffix", json::Value::string(""));
     model.set("dropout", json::Value::null());
+    json::Value pairs = json::Value::array();
+    int64_t id = 256;
+    for (const auto &[a, b] : merges) {
+        vocab.set(a + b, json::Value::integer(id++));
+        pairs.push(json::Value::string(a + " " + b));
+    }
     model.set("vocab", std::move(vocab));
-    model.set("merges", json::Value::array());
+    model.set("merges", std::move(pairs));
     root.set("model", std::move(model));
 
     const char *specials[] = {
@@ -128,7 +135,6 @@ inline std::string write_synthetic_tokenizer(const std::string &prefix) {
         "<tool_response>", "</tool_response>",
     };
     json::Value added = json::Value::array();
-    int64_t id = 256;
     for (const char *sp : specials) {
         json::Value t = json::Value::object();
         t.set("id", json::Value::integer(id++));

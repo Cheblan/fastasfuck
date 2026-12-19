@@ -64,6 +64,7 @@ private:
     bool added_first_[256] = {};  // bytes an added token starts with
 
     void bpe(std::string_view piece, std::vector<int32_t> &out) const;
+    void bpe_piece(std::string_view piece, std::vector<int32_t> &out) const;
     void bpe_tekken(std::string_view piece, std::vector<int32_t> &out) const;
     void encode_plain(std::string_view text, std::vector<int32_t> &out) const;
 };
