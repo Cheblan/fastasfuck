@@ -139,6 +139,7 @@ KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, boo
     lru_next_.assign((size_t)total_pages_, -1);
     in_lru_.assign((size_t)total_pages_, 0);
     chain_hash_.assign((size_t)total_pages_, 0);
+    parent_hash_.assign((size_t)total_pages_, 0);
     page_index_.assign((size_t)total_pages_, -1);
     page_tokens_.resize((size_t)total_pages_);
     for (int64_t i = 0; i < total_pages_; ++i) {
@@ -188,6 +189,7 @@ void KvPagePool::invalidate_page_locked(int32_t pid) {
             if (v.empty()) prefix_map_.erase(it);
         }
         chain_hash_[(size_t)pid] = 0;
+        parent_hash_[(size_t)pid] = 0;
         page_index_[(size_t)pid] = -1;
         page_tokens_[(size_t)pid].clear();
     }
@@ -309,12 +311,22 @@ uint64_t KvPagePool::publish_pages(const std::vector<int32_t> &block_table, cons
     uint64_t h = 0;
     for (int64_t k = 0; k < n_complete_pages; ++k) {
         const int32_t *ptok = tokens + k * kKvPageSize;
-        h = hash_page(h, ptok);
         const int32_t pid = block_table[(size_t)k];
+        // Each aligned prefill chunk republishes earlier pages. Reuse the result only for identical hash inputs.
+        const auto &saved = page_tokens_[(size_t)pid];
+        if (chain_hash_[(size_t)pid] != 0 && page_index_[(size_t)pid] == (int32_t)k &&
+            parent_hash_[(size_t)pid] == h && saved.size() == (size_t)kKvPageSize &&
+            std::memcmp(saved.data(), ptok, (size_t)kKvPageSize * sizeof(int32_t)) == 0) {
+            h = chain_hash_[(size_t)pid];
+            continue;
+        }
+        const uint64_t parent = h;
+        h = hash_page(parent, ptok);
         if (chain_hash_[(size_t)pid] == h && page_index_[(size_t)pid] == (int32_t)k) continue;
         if (find_page_locked(h, (int32_t)k, ptok) >= 0) continue;
         invalidate_page_locked(pid);
         chain_hash_[(size_t)pid] = h;
+        parent_hash_[(size_t)pid] = parent;
         page_index_[(size_t)pid] = (int32_t)k;
         page_tokens_[(size_t)pid].assign(ptok, ptok + kKvPageSize);
         prefix_map_[h].push_back(pid);

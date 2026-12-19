@@ -136,6 +136,7 @@ private:
 
     // Prefix hash index for completed pages (chain_hash == 0 means unindexed).
     std::vector<uint64_t> chain_hash_;
+    std::vector<uint64_t> parent_hash_;  // hash input for each indexed page
     std::vector<int32_t> page_index_;
     std::vector<std::vector<int32_t>> page_tokens_;
     std::unordered_map<uint64_t, std::vector<int32_t>> prefix_map_;
