@@ -289,11 +289,13 @@ function Option({ id, option, value, changed, paths, arch, onChange }) {
           pr: 0.75,
           borderRadius: '8px',
           border: changed ? 2 : 1,
-          borderColor: changed ? 'md.primary' : 'md.outlineVariant',
+          borderColor: changed ? 'md.primary' : 'md.outline',
+          '&:hover': { borderColor: changed ? 'md.primary' : 'md.onSurface' },
         }}
       >
         <Typography
           component="span"
+          variant="body2"
           id={`${id}-label`}
           noWrap
           title={option.name}
