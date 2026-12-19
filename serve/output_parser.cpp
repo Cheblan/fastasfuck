@@ -449,11 +449,13 @@ bool OutputParser::feed(int32_t id, std::vector<OutputEvent> &out) {
                 call_body_.clear();
                 return stopped_;
             }
+            const size_t previous = call_body_.size();
             call_body_ += bytes;
             size_t earliest = std::string::npos;
             for (const auto &s : cfg_.stop) {
-                if (s.empty()) continue;
-                const size_t pos = call_body_.find(s);
+                // A new match must include an appended byte, possibly across the token boundary.
+                const size_t start = previous - std::min(previous, s.size() - 1);
+                const size_t pos = call_body_.find(s, start);
                 if (pos < earliest) earliest = pos;
             }
             if (earliest != std::string::npos) {

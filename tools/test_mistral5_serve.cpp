@@ -4,7 +4,6 @@
 #include "serve/chat_template.hpp"
 #include "serve/engine.hpp"
 #include "serve/json.hpp"
-#include "serve/mistral5_backend.hpp"
 #include "serve/openai.hpp"
 #include "serve/output_parser.hpp"
 #include "serve/prompt_cache.hpp"
@@ -221,6 +220,21 @@ int main(int argc, char **argv) {
 
             Tokenizer syn_tok(syn_path);
             STRIX_CHECK(syn_tok.is_tekken(), "expected synthetic Tekken tokenizer");
+            // The synthetic tokenizer emits one token per byte except for special tokens.
+            // Several stops can complete together when a whole [THINK] arrives in a call.
+            {
+                OutputParser::Config cfg;
+                cfg.stop = {"TH", "INK]", "abc[TH", "bc[TH", "x"};
+                OutputParser parser(syn_tok, cfg);
+                std::vector<OutputEvent> events;
+                for (int32_t id : syn_tok.encode("[TOOL_CALLS]first[ARGS]{}[TOOL_CALLS]second[ARGS]{\"k\":1}abc"))
+                    STRIX_CHECK(!parser.feed(id, events), "premature stop on partial marker");
+                STRIX_CHECK(parser.feed(syn_tok.id_of("[THINK]"), events), "missed cross-token stop");
+                parser.finish(events);
+                STRIX_CHECK(events.size() == 2 && events[0].call.name == "first" &&
+                                events[1].call.name == "second" && events[1].call.arguments.dump() == "{\"k\":1}" &&
+                                !parser.dropped_partial_call(), "earliest stop must preserve both calls");
+            }
             TekkenFakeBackend be(syn_tok);
             PromptCache::Options copt;
             copt.disk = false;
