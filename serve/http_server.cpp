@@ -700,7 +700,6 @@ void HttpServer::prepare_chat(const json::Value &body, ChatPrep &p) {
             throw ApiError(400, e.what(), "messages");
         }
         gen.prompt = tok_.encode(prompt, plain_spans);
-        gen.suffix_lookup_tokens = collect_suffix_lookup_tokens(cr.messages, tok_);
         gen.max_tokens = clamp_max_tokens(cr.max_tokens, (int64_t)gen.prompt.size(), engine_.capacity(), clamped);
     }
     if (vision) {
