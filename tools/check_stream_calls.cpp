@@ -99,7 +99,7 @@ Run run(const Tokenizer &tok, const std::vector<int32_t> &ids, const json::Value
     OutputParser::Config cfg;
     cfg.thinking = thinking, cfg.tools = tools, cfg.id_seed = 42, cfg.stream_calls = stream, cfg.stop = stop;
     OutputParser p(tok, cfg);
-    const int32_t begin = tok.id_of("<tool_call>"), end = tok.id_of("</tool_call>");
+    const int32_t begin = tok.id_of("<tool_call>"), end = tok.id_of("</tool_call>"), think_end = tok.id_of("</think>");
     Run r;
     bool in_call = false;
     const auto take = [&](std::vector<OutputEvent> &ev) {
@@ -129,7 +129,10 @@ Run run(const Tokenizer &tok, const std::vector<int32_t> &ids, const json::Value
             const std::string &bytes = tok.token_bytes(ids[i]);
             const bool structure = after_nl;
             after_nl = !bytes.empty() && bytes.back() == '\n';
-            const bool opens = !in_call && ids[i] == begin && structure && !p.in_reasoning();
+            const bool opens = !in_call && ids[i] == begin && structure && !p.in_reasoning() && !p.in_fence();
+            // A structural close also permits a tag immediately after it, without a newline.
+            if (structure && ((in_call && ids[i] == end) || (p.in_reasoning() && ids[i] == think_end)))
+                after_nl = true;
             const bool stopped = p.feed(ids[i], ev);
             if (opens) in_call = true, r.regions.push_back({i, ids.size(), false, false, {}});
             if (in_call && ids[i] == end && structure && !opens) {
@@ -257,6 +260,23 @@ int main(int argc, char **argv) {
         return 2;
     }
     const Tokenizer tok(argv[1]);
+    {
+        const std::string call = "<tool_call><function=run></function>\n</tool_call>";
+        const auto ids = tok.encode("thinking\n");
+        for (bool thinking : {false, true}) {
+            std::vector<int32_t> pair;
+            if (thinking) {
+                pair = ids;
+                pair.push_back(tok.id_of("</think>"));
+            }
+            std::mt19937_64 fixed_rng(42);
+            const auto calls = tokens(tok, call + call, 0, fixed_rng);
+            pair.insert(pair.end(), calls.begin(), calls.end());
+            const Run adjacent = run(tok, pair, nullptr, thinking, true, {});
+            STRIX_CHECK(!adjacent.threw && adjacent.tool_calls == 2 && adjacent.regions.size() == 2 &&
+                        adjacent.regions[0].closed && adjacent.regions[1].closed, "missing adjacent call");
+        }
+    }
     const int n_random = argc > 2 ? std::atoi(argv[2]) : 20000;
     std::mt19937_64 rng(argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 1);
     const json::Value tools = json::Value::parse(R"([
