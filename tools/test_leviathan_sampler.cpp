@@ -203,6 +203,37 @@ private:
 }  // namespace
 
 int main() {
+    // Compare full-word masking and the partial tail against scalar bias-then-mask semantics.
+    {
+        const float inf = std::numeric_limits<float>::infinity();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        for (int width : {1, 31, 32, 33, 63, 64, 65, 127}) {
+            std::vector<float> data(3 * width);
+            const float values[] = {-0.0f, 0.0f, 1.25f, -inf, nan, inf, -2.0f};
+            for (size_t i = 0; i < data.size(); ++i) data[i] = values[i % std::size(values)];
+            auto rows = LogitRows::from_full(data, width);
+            strix::LogitMasks masks;
+            masks.rows = rows.rows;
+            masks.words = (width + 31) / 32 + 1;  // extra padding word per row
+            auto bias = std::make_shared<strix::LogitBias>();
+            bias->id = {width - 1};
+            bias->v = {-1.5f};
+            masks.bias = bias;
+            for (uint32_t word : {0u, UINT32_MAX, 0x80000005u})
+                masks.bits.insert(masks.bits.end(), masks.words, word);
+            for (int r = 0; r < rows.rows; ++r) {
+                data[r * width + width - 1] -= 1.5f;
+                for (int i = 0; i < width; ++i) {
+                    float &v = data[r * width + i];
+                    if (!((masks.row(r)[i / 32] >> (i % 32)) & 1u) && !std::isnan(v)) v = -inf;
+                }
+            }
+            strix::apply_masks(rows, masks);
+            STRIX_CHECK(std::memcmp(rows.full.data(), data.data(), data.size() * sizeof(float)) == 0,
+                        "apply_masks: changed row bytes at width ", width);
+        }
+        std::printf("%-28s ok\n", "full-row apply_masks");
+    }
     // Full-row guards report the original argmax, including ties, before masking every banned id.
     {
         const float inf = std::numeric_limits<float>::infinity();
