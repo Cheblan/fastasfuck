@@ -8,6 +8,7 @@
 #include <fstream>
 #include <queue>
 #include <sstream>
+#include <tuple>
 
 namespace strix {
 
@@ -370,6 +371,39 @@ void Tokenizer::bpe(std::string_view piece, std::vector<int32_t> &out) const {
     for (int k = 0; k >= 0; k = s[(size_t)k].next) out.push_back(s[(size_t)k].id);
 }
 
+void Tokenizer::bpe_piece(std::string_view piece, std::vector<int32_t> &out) const {
+    const size_t n = piece.size();
+    // Short pieces: keep just the best merge at each live boundary. Scanning
+    // left to right breaks ties by position, exactly like the heap in bpe().
+    constexpr size_t kSmall = 16;
+    if (n > kSmall) return bpe(piece, out);
+    struct Node {
+        int32_t id, rank, merged;
+    };
+    Node nodes[kSmall];
+    size_t len = n;
+    for (size_t i = 0; i < n; ++i) nodes[i] = {byte_id_[(unsigned char)piece[i]], 0, -1};
+    const auto update = [&](size_t i) {
+        auto &a = nodes[i];
+        const auto it = merges_.find(((uint64_t)(uint32_t)a.id << 32) | (uint32_t)nodes[i + 1].id);
+        if (it == merges_.end()) a.merged = -1;
+        else std::tie(a.rank, a.merged) = it->second;
+    };
+    for (size_t i = 0; i + 1 < n; ++i) update(i);
+    while (len > 1) {
+        size_t best = len;
+        for (size_t i = 0; i + 1 < len; ++i)
+            if (nodes[i].merged >= 0 && (best == len || nodes[i].rank < nodes[best].rank)) best = i;
+        if (best == len) break;
+        nodes[best].id = nodes[best].merged;
+        std::move(nodes + best + 2, nodes + len, nodes + best + 1);
+        --len;
+        if (best > 0) update(best - 1);
+        if (best + 1 < len) update(best);
+    }
+    for (size_t i = 0; i < len; ++i) out.push_back(nodes[i].id);
+}
+
 std::vector<std::pair<size_t, size_t>> Tokenizer::pretokenize_tekken(const std::vector<uint32_t> &c) {
     using unicode::char_class, unicode::is_lower_letter, unicode::is_upper_or_title_letter, unicode::is_white_space,
         unicode::kLetter, unicode::kMark, unicode::kNumber;
@@ -533,8 +567,15 @@ void Tokenizer::encode_plain(std::string_view text, std::vector<int32_t> &out) c
         for (const auto &[b, e] : pretokenize_tekken(cps)) bpe_tekken(unicode::encode_utf8(cps, b, e), out);
         return;
     }
-    const std::vector<uint32_t> cps = unicode::nfc(unicode::decode_utf8(text, "Tokenizer::encode"));
-    for (const auto &[b, e] : pretokenize(cps)) bpe(unicode::encode_utf8(cps, b, e), out);
+    auto cps = unicode::decode_utf8(text, "Tokenizer::encode");
+    // One byte per decoded code point means ASCII: already NFC, with identical byte offsets.
+    const bool ascii = cps.size() == text.size();
+    if (!ascii) cps = unicode::nfc(cps);
+    for (const auto &[b, e] : pretokenize(cps)) {
+        if (e == b + 1 && cps[b] < 128) out.push_back(byte_id_[cps[b]]);
+        else if (ascii) bpe_piece(text.substr(b, e - b), out);
+        else bpe_piece(unicode::encode_utf8(cps, b, e), out);
+    }
 }
 
 std::vector<int32_t> Tokenizer::encode(std::string_view text) const { return encode(text, {}); }

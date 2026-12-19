@@ -311,6 +311,7 @@ endfunction()
 # check_stream_calls <tokenizer.json> [random cases] [seed].
 strix_add_exe(check_stream_calls strix_serve)
 strix_add_exe(test_token_mask strix_serve)
+strix_add_exe(test_tokenizer strix_serve)
 strix_add_exe(bench_token_mask strix_serve)
 strix_add_exe(test_online_mtp_lut strix_serve)
 strix_add_exe(test_leviathan_sampler strix_serve)
@@ -375,6 +376,7 @@ add_custom_target(tests DEPENDS
     test_online_mtp_lut
     test_leviathan_sampler
     test_token_mask
+    test_tokenizer
     test_vocab_filter
     test_prompt_cache
     test_arbiter_prefill
