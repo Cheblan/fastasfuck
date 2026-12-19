@@ -141,8 +141,8 @@ private:
 // by every generation that uses the grammar; states are never forgotten (ids stay valid), bounded by kMaxStates.
 // Thread-safe: with the multi-slot engine several workers drive the same
 // cached automaton - every read and insert of its state / transition / mask caches runs under its own mutex
-// (one uncontended lock per byte, against a GPU step per token). Transition computation (a parse-set copy and
-// its advance) runs outside the lock; concurrent duplicates intern to the same state.
+// (one lock for a run of cached bytes). A miss copies its source under the lock and advances the copy outside
+// it. Concurrent duplicates intern to the same state.
 class GrammarAutomaton {
 public:
     // More states than this throws: a grammar whose matcher reaches that many distinct parse sets is too large to
@@ -162,7 +162,7 @@ public:
     bool accepting(int32_t state) const;
     bool can_continue(int32_t state) const;
     size_t state_count() const;
-    size_t transition_count() const;
+    size_t transition_count() const;  // cached (state, byte class) pairs, including dead transitions
     const Grammar &grammar() const { return *grammar_; }
 
     // Token masks cached per state (serve/token_mask fills them; `owner` identifies the vocabulary they were made
@@ -177,16 +177,18 @@ public:
     size_t cached_mask_count() const;
 
 private:
+    int32_t step(std::unique_lock<std::mutex> &lock, int32_t state, uint8_t byte);
     int32_t intern(GrammarMatcher matcher);
     void check_state_locked(int32_t state, const char *what) const;  // mu_ held
 
     std::shared_ptr<const Grammar> grammar_;
     bool colliding_hash_ = false;
+    uint8_t byte_class_[256]{};  // immutable after construction
     mutable std::mutex mu_;  // guards everything below (thread-safety comment at the class)
     std::vector<GrammarMatcher> states_;
     std::vector<uint8_t> accepting_, can_continue_;
     std::unordered_map<uint64_t, std::vector<int32_t>> by_hash_;  // parse-set hash -> states with that hash
-    std::unordered_map<uint64_t, int32_t> transitions_;            // state << 8 | byte -> next state (or kDead)
+    std::unordered_map<uint64_t, int32_t> transitions_;            // state << 8 | byte class -> next state (or kDead)
     std::unordered_map<int32_t, std::shared_ptr<const std::vector<uint32_t>>> masks_;
     const void *mask_owner_ = nullptr;
 };
