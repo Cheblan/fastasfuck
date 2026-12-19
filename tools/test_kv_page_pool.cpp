@@ -408,6 +408,38 @@ void test_prefix_sharing_and_resurrection() {
     std::printf("  [PASS] test_prefix_sharing_and_resurrection\n");
 }
 
+void test_republish_prefix() {
+    KvPoolSpec spec;
+    spec.n_attn_layers = 1;
+    spec.W = 32;
+    constexpr int64_t pages = 4, n = pages * kKvPageSize;
+    KvPagePool pool(spec, n, false);
+    std::vector<int32_t> ids(n), bt, hit;
+    for (int64_t i = 0; i < n; ++i) ids[(size_t)i] = (int32_t)i;
+    STRIX_CHECK(pool.ensure_pages(bt, n), "allocate prefix");
+    const auto check = [&](int64_t count) {
+        uint64_t h = 0;
+        for (int64_t i = 0; i < count; ++i)
+            h = KvPagePool::hash_page(h, ids.data() + i * kKvPageSize);
+        STRIX_CHECK(pool.publish_pages(bt, ids.data(), count) == h, "wrong chain hash for ", count, " pages");
+        STRIX_CHECK(pool.acquire_shared_prefix(ids.data(), count, hit) && (int64_t)hit.size() == count &&
+                        std::equal(hit.begin(), hit.end(), bt.begin()),
+                    "prefix acquisition mismatch");
+        pool.release_all(hit);
+    };
+    for (int64_t i = 1; i <= pages; ++i) check(i);
+    check(pages);
+    const auto old = ids;
+    ids[kKvPageSize - 1] = -1;  // later pages are identical but have different ancestors
+    check(pages);
+    STRIX_CHECK(!pool.acquire_shared_prefix(old.data(), pages, hit), "stale prefix still indexed");
+    pool.release_all(bt);
+    STRIX_CHECK(pool.ensure_pages(bt, n), "reuse evicted pages");
+    check(pages);
+    pool.release_all(bt);
+    std::printf("  [PASS] test_republish_prefix\n");
+}
+
 void test_cow_ensure_private_page() {
     KvPoolSpec spec;
     spec.n_attn_layers = 1;
@@ -475,6 +507,7 @@ int main() {
     test_shuffled_page_bit_identity_plain();
     test_shuffled_page_bit_identity_kv8();
     test_prefix_sharing_and_resurrection();
+    test_republish_prefix();
     test_cow_ensure_private_page();
     test_pool_exhaustion_no_crash();
     std::printf("All KvPagePool tests passed!\n");
