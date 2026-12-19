@@ -118,7 +118,17 @@ void apply_masks(LogitRows &l, const LogitMasks &masks) {
     for (int64_t r = 0; r < l.rows; ++r) {
         const uint32_t *m = masks.row(r);
         float *x = l.full.data() + r * l.row;
-        for (int64_t i = 0; i < l.row; ++i)
+        // Skip fully allowed words. Fixed-size blocks let the compiler vectorize mixed masks.
+        // Preserve NaNs even on disallowed ids so sampling still reports a corrupt row.
+        int64_t i = 0;
+        for (; i + 32 <= l.row; i += 32) {
+            const uint32_t allowed = m[i >> 5];
+            if (allowed == UINT32_MAX) continue;
+            for (int j = 0; j < 32; ++j)
+                if (!((allowed >> j) & 1u) && x[i + j] == x[i + j])
+                    x[i + j] = -std::numeric_limits<float>::infinity();
+        }
+        for (; i < l.row; ++i)
             if (!((m[i >> 5] >> (i & 31)) & 1u) && x[i] == x[i]) x[i] = -std::numeric_limits<float>::infinity();
     }
 }
