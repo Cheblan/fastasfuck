@@ -2,6 +2,7 @@
 #include "serve/engine.hpp"
 #include "serve/prompt_cache.hpp"
 #include "serve/server_config.hpp"
+#include "serve/token_prefix.hpp"
 #include "tools/test_support.hpp"
 
 #include <sys/stat.h>
@@ -36,6 +37,40 @@ HostBuffer make_state(size_t bytes, uint8_t fill) {
     HostBuffer b(bytes);
     std::memset(b.data(), fill, bytes);
     return b;
+}
+
+void test_token_prefix() {
+    for (size_t n : {0, 1, 15, 16, 17, 31, 32, 33, 257}) {
+        auto a = make_tokens(n);
+        auto b = make_tokens(n + 3);
+        STRIX_CHECK(common_token_prefix(a, b) == (int64_t)n && common_token_prefix(b, a) == (int64_t)n,
+                    "shorter key must bound the prefix at ", n);
+        for (size_t i = 0; i < n; ++i) {
+            b[i] ^= INT32_MIN;  // a differing high bit, including negative image keys
+            STRIX_CHECK(common_token_prefix(a, b) == (int64_t)i, "missed mismatch at ", i, " of ", n);
+            b[i] = a[i];
+        }
+    }
+
+    PromptCache::Options opts;
+    opts.disk = opts.prefault = false;
+    opts.mem_available = [] { return 100ull << 30; };
+    PromptCache cache("", 0, "test-prefix", opts);
+    const auto prompt = make_tokens(257);
+    auto add = [&](int n, int diff) {
+        auto key = make_tokens(n);
+        key[(size_t)diff] = -1;
+        STRIX_CHECK(cache.put(key, PromptCache::Kind::System, make_state(256, 1)), "put failed");
+    };
+    add(200, 32);
+    add(201, 32);  // tie: retain the first entry
+    add(202, 15);  // token 32 matches, but the earlier mismatch must still count
+    auto hit = cache.nearest(prompt);
+    STRIX_CHECK(hit.common == 32 && hit.tokens == 200, "wrong tie or skipped an earlier mismatch");
+    add(258, 257);
+    hit = cache.nearest(prompt);
+    STRIX_CHECK(hit.common == 257 && hit.tokens == 258, "missed longer prefix");
+    std::printf("  [PASS] test_token_prefix\n");
 }
 
 // Regression test for Bug #1:
@@ -394,6 +429,7 @@ void test_heat_cap_and_bonus_scale() {
 
 int main() {
     std::printf("Running prompt cache & slot LRU tests...\n");
+    test_token_prefix();
     test_bug1_write_failure_drops_base_and_delta();
     test_bug2_disk_evict_with_deferred_drop_ram();
     test_ram_only_mode();

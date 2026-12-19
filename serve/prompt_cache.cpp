@@ -1,5 +1,6 @@
 #include "serve/prompt_cache.hpp"
 #include "serve/log.hpp"
+#include "serve/token_prefix.hpp"
 
 #include "common/check.hpp"
 #include "common/io.hpp"
@@ -333,8 +334,9 @@ PromptCache::Nearest PromptCache::nearest(const std::vector<int32_t> &prompt) co
     for (const EntryPtr &e : entries_) {
         const int64_t m = std::min((int64_t)e->tokens.size(), (int64_t)prompt.size());
         if (m <= r.common) continue;  // can't share more than the best so far
-        int64_t k = 0;
-        while (k < m && e->tokens[(size_t)k] == prompt[(size_t)k]) ++k;
+        // To improve on the current best, this token has to match too. Still verify the whole prefix.
+        if (e->tokens[(size_t)r.common] != prompt[(size_t)r.common]) continue;
+        const int64_t k = common_token_prefix(e->tokens, prompt);
         if (k > r.common) r = Nearest{k, (int64_t)e->tokens.size(), e->kind, e->in_ram()};
     }
     return r;
