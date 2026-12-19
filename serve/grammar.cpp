@@ -258,6 +258,17 @@ uint64_t hash_parses(const std::vector<GrammarMatcher::Stack> &parses) {
 GrammarAutomaton::GrammarAutomaton(std::shared_ptr<const Grammar> grammar, bool colliding_hash_for_tests)
     : grammar_(std::move(grammar)), colliding_hash_(colliding_hash_for_tests) {
     STRIX_CHECK(grammar_ != nullptr, "GrammarAutomaton needs a grammar (got a null pointer)");
+    // A byte affects advance() only through membership in inclusive ranges. Between consecutive
+    // boundaries every parse takes the same step, including for overlapping ranges and UTF-8 bytes.
+    for (const auto &rule : grammar_->rules())
+        for (const auto &alternative : rule.alternatives)
+            for (const auto &element : alternative)
+                for (const auto &range : element.ranges) {
+                    byte_class_[range.low] = range.low;
+                    if (range.high < 255) byte_class_[range.high + 1] = range.high + 1;
+                }
+    for (int i = 1; i < 256; ++i)
+        if (!byte_class_[i]) byte_class_[i] = byte_class_[i - 1];
     {
         std::lock_guard<std::mutex> lock(mu_);  // intern wants it held (nothing else can see the automaton yet)
         intern(GrammarMatcher(grammar_));  // state 0: the start
@@ -289,33 +300,28 @@ int32_t GrammarAutomaton::intern(GrammarMatcher matcher) {
 // (a mask's first walk computes its states without blocking another slot's generation). Two threads that compute
 // the same transition end at the same interned state id, so whichever emplace wins, the cache holds the same value.
 int32_t GrammarAutomaton::next(int32_t state, uint8_t byte) {
-    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(state)) << 8) | byte;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        const auto found = transitions_.find(key);
-        if (found != transitions_.end()) return found->second;
-    }
-    GrammarMatcher matcher = [&] {  // copy the source state under the lock ...
-        std::lock_guard<std::mutex> lock(mu_);
-        check_state_locked(state, "GrammarAutomaton::next");
-        return states_[state];
-    }();
-    const int32_t result = matcher.advance(byte)  // ... advance the copy outside it ...
-                               ? [&] {
-                                     std::lock_guard<std::mutex> lock(mu_);
-                                     return intern(std::move(matcher));
-                                 }()
-                               : kDead;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        transitions_.emplace(key, result);  // a concurrent identical computation stores the same id
-    }
+    std::unique_lock lock(mu_);
+    return step(lock, state, byte);
+}
+
+int32_t GrammarAutomaton::step(std::unique_lock<std::mutex> &lock, int32_t state, uint8_t byte) {
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(state)) << 8) | byte_class_[byte];
+    const auto found = transitions_.find(key);
+    if (found != transitions_.end()) return found->second;
+    check_state_locked(state, "GrammarAutomaton::next");
+    GrammarMatcher matcher = states_[state];
+    lock.unlock();
+    const bool live = matcher.advance(byte);
+    lock.lock();
+    const int32_t result = live ? intern(std::move(matcher)) : kDead;
+    transitions_.emplace(key, result);
     return result;
 }
 
 int32_t GrammarAutomaton::next(int32_t state, std::string_view bytes) {
+    std::unique_lock lock(mu_);
     for (char character : bytes) {
-        state = next(state, static_cast<uint8_t>(character));
+        state = step(lock, state, static_cast<uint8_t>(character));
         if (state == kDead) return kDead;
     }
     return state;

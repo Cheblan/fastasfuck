@@ -11,8 +11,37 @@
 using namespace strix;
 using grammar::GrammarAutomaton;
 
+// Exercise boundaries shared by alternatives with different continuations. The reference
+// matcher reads the original byte ranges directly, without the automaton's transition cache.
+static void check_byte_classes() {
+    using grammar::Element;
+    auto g = std::make_shared<grammar::Grammar>();
+    const int root = g->add_rule("overlap");
+    g->add_alternative(root, {Element::byte_range(0, 127), Element::byte('a')});
+    g->add_alternative(root, {Element::byte_set({{63, 128}, {250, 255}}), Element::byte('b')});
+    g->add_alternative(root, {Element::byte(255)});
+    g->set_root(root);
+    g->validate();
+    GrammarAutomaton automaton(g, true);
+    for (int i = 0; i < 256; ++i) {
+        const uint8_t byte = static_cast<uint8_t>(i);
+        grammar::GrammarMatcher ref(g);
+        const int32_t state = automaton.next(automaton.initial(), byte);
+        STRIX_CHECK(ref.advance(byte) == (state != GrammarAutomaton::kDead), "first byte ", i);
+        if (state == GrammarAutomaton::kDead) continue;
+        STRIX_CHECK(ref.accepting() == automaton.accepting(state), "accepting after ", i);
+        for (uint8_t c : {'a', 'b', 'c'}) {
+            auto next = ref;
+            STRIX_CHECK(next.advance(c) == (automaton.next(state, c) != GrammarAutomaton::kDead),
+                        "continuation after ", i);
+        }
+    }
+    STRIX_CHECK(automaton.transition_count() < 256, "equivalent bytes did not share transitions");
+}
+
 int main(int argc, char **argv) {
     STRIX_CHECK(argc == 2, "usage: test_token_mask <tokenizer.json>");
+    check_byte_classes();
     const Tokenizer tok(argv[1]);
     const TokenMasker masker(tok, tok.size() + 37);  // include padding and a partial final word
     auto check = [&](const std::shared_ptr<const grammar::Grammar> &grammar, std::string_view prefix) {

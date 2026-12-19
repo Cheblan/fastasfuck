@@ -46,15 +46,16 @@ StructuredOutput::Cursor StructuredOutput::after(const Cursor &at, int32_t token
 bool StructuredOutput::complete() const { return cursor_.content && automaton_->accepting(cursor_.state); }
 
 LogitMasks StructuredOutput::masks_for(const std::vector<int32_t> &pending) const {
-    std::vector<Cursor> rows;
-    rows.reserve(pending.size() + 1);
-    rows.push_back(cursor_);
-    for (int32_t token : pending) rows.push_back(after(rows.back(), token));
+    // The live cursor already supplies row zero. Only a verify batch needs extra cursors.
+    std::vector<Cursor> drafts;
+    drafts.reserve(pending.size());
+    for (int32_t token : pending) drafts.push_back(after(drafts.empty() ? cursor_ : drafts.back(), token));
     LogitMasks masks;
-    masks.rows = (int64_t)rows.size(), masks.words = masker_.mask_words();
+    masks.rows = (int64_t)drafts.size() + 1, masks.words = masker_.mask_words();
     // Each row is completely supplied by its grammar mask or the reasoning fill. Avoid zeroing it first.
     masks.bits.reserve((size_t)(masks.rows * masks.words));
-    for (const Cursor &at : rows) {
+    for (size_t r = 0; r <= drafts.size(); ++r) {
+        const Cursor &at = r ? drafts[r - 1] : cursor_;
         const size_t base = masks.bits.size();
         if (!at.content) {  // reasoning: the answer must still come
             masks.bits.insert(masks.bits.end(), masks.words, 0xFFFFFFFFu);
