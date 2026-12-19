@@ -3,6 +3,7 @@
 #include "common/kv_pool_error.hpp"
 #include "serve/seq_backend.hpp"
 #include "serve/think_nudge.hpp"
+#include "serve/token_prefix.hpp"
 
 #include "serve/capture.hpp"
 #include "serve/log.hpp"
@@ -339,8 +340,7 @@ void Engine::dispatch_locked() {
                 for (const auto &sl : slots_) {
                     const std::vector<int32_t> &rk = sl->running_key;
                     if (!sl->busy || !sl->exporting || sl->user_pos <= 0 || rk.empty()) continue;
-                    int64_t c = 0;
-                    while (c < (int64_t)rk.size() && c < (int64_t)key.size() && rk[(size_t)c] == key[(size_t)c]) ++c;
+                    const int64_t c = common_token_prefix(rk, key);
                     if (c >= sl->user_pos && c < (int64_t)rk.size()) { mine = sl.get(), mine_user = true; break; }
                 }
             if (mine != nullptr) {
@@ -368,8 +368,7 @@ void Engine::dispatch_locked() {
                 if (!empty) empty = sl.get();
                 continue;
             }
-            int64_t c = 0;
-            while (c < (int64_t)n && c < (int64_t)key.size() && sl->seq[(size_t)c] == key[(size_t)c]) ++c;
+            const int64_t c = common_token_prefix(sl->seq, key);
             const bool same = (c == (int64_t)n && n < key.size()) || (sl->turn_pos > 0 && c >= sl->turn_pos) ||
                               (sl->user_pos > 0 && c >= sl->user_pos);
             if (same && (!cont || c > cont_common)) cont = sl.get(), cont_common = c;
@@ -704,11 +703,9 @@ bool Engine::ensure_kv_pages_for(Slot &sl, int64_t target_tokens, bool replace_s
     return true;
 }
 
-int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t id, int &src, bool allow_shared) {
+int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64_t lcp, int &src, bool allow_shared) {
     src = kResumeCold;
     const int64_t P = (int64_t)prompt.size();
-    int64_t lcp = 0;
-    while (lcp < (int64_t)sl.seq.size() && lcp < P && sl.seq[(size_t)lcp] == prompt[(size_t)lcp]) ++lcp;
     // In memory: the live state if the prompt extends it, else the better of the snapshots.
     int64_t best = 0, how = -2;  // -1 = live, >= 0 = slot
     if (lcp == (int64_t)sl.seq.size() && lcp < P && sl.be->pos() == lcp) best = lcp, how = -1;
@@ -758,7 +755,6 @@ int64_t Engine::resume_point(Slot &sl, const std::vector<int32_t> &prompt, int64
             }
         }
     }
-    (void)id;
     const auto none = [&] {
         if (log_enabled(LogLevel::Debug))
             slog_event(LogLevel::Debug, "resume", "none: no saved state is a prefix of this prompt - all %s tokens "
@@ -1301,12 +1297,10 @@ void Engine::run(Job &job, Slot &sl) {
         }
         const std::vector<int32_t> &prompt = has_images ? req.cache_key : req.prompt;
         const int64_t P = (int64_t)prompt.size();
-        int64_t live_common = 0;  // before resume_point moves the live session
-        while (live_common < (int64_t)sl.seq.size() && live_common < P && sl.seq[(size_t)live_common] == prompt[(size_t)live_common])
-            ++live_common;
+        const int64_t live_common = common_token_prefix(sl.seq, prompt);  // before resume_point moves the live session
         const int64_t live_n = (int64_t)sl.seq.size();
         const double t_resume0 = now_s();
-        int64_t start = resume_point(sl, prompt, req.id, resume_src, !has_images);
+        int64_t start = resume_point(sl, prompt, live_common, resume_src, !has_images);
         cache_load_s = now_s() - t_resume0;  // the state-restore phase (lookup + load; nothing for a live resume)
         if (has_images && start > 0) {  // a state saved mid-image (or a key collision): the image rows would
             bool mid_image = false;     // not be in it - prefill the whole prompt instead
