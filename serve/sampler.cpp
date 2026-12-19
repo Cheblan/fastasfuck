@@ -574,23 +574,47 @@ double Sampler::overlap_with_draft_at_temp(const TruncDist &p, const float *draf
     return ov;
 }
 
-// A large top-k (above kSmallK, where the one-pass list's inserts would go quadratic): fill every candidate and
-// partial-sort the best k - the sampler's original way. The softmax / top-p / draw is the same tail as sample().
+// Above kSmallK, partition up to 2k candidates at a time. The kth logit is a lower bound on
+// the final cutoff. Later ids lose ties, so only strictly better logits can enter.
 int32_t Sampler::sample_large_k(const float *logits, int64_t k, float *out_margin) {
     const int64_t n = n_valid_;
     const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
         return a.first != b.first ? a.first > b.first : a.second < b.second;
     };
-    cand_.resize((size_t)n);
+    const int64_t batch = std::min(n, 2 * k);
+    cand_.resize((size_t)batch);
     bool nan = false;
-    for (int64_t i = 0; i < n; ++i) {
+    for (int64_t i = 0; i < batch; ++i) {
         nan |= logits[i] != logits[i];
         cand_[(size_t)i] = {logits[i], (int32_t)i};
     }
     STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
-    std::partial_sort(cand_.begin(), cand_.begin() + k, cand_.end(), better);
+    auto trim = [&] {
+        std::nth_element(cand_.begin(), cand_.begin() + k - 1, cand_.end(), better);
+        cand_.resize((size_t)k);
+    };
+    trim();
+    auto consider = [&](int64_t i) {
+        const float v = logits[i];
+        nan |= v != v;
+        if (!(v > cand_[(size_t)k - 1].first)) return;
+        cand_.emplace_back(v, (int32_t)i);
+        if (cand_.size() == (size_t)batch) trim();
+    };
+    constexpr int64_t kBlock = 64;
+    int64_t i = batch;
+    for (; i + kBlock <= n; i += kBlock) {
+        const float thr = cand_[(size_t)k - 1].first;
+        int hit = 0;
+        for (int64_t j = 0; j < kBlock; ++j) hit |= (logits[i + j] > thr) | (logits[i + j] != logits[i + j]);
+        if (hit)
+            for (int64_t j = 0; j < kBlock; ++j) consider(i + j);
+    }
+    for (; i < n; ++i) consider(i);
+    STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+    if (cand_.size() > (size_t)k) trim();
+    std::sort(cand_.begin(), cand_.end(), better);
     if (out_margin) *out_margin = cand_[0].first - cand_[1].first;  // k > kSmallK >= 2
-    cand_.resize((size_t)k);
     return draw_from_candidates(k);
 }
 

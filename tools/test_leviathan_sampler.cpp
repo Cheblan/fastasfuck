@@ -467,6 +467,33 @@ int main() {
         STRIX_CHECK(p_out.id.size() == 1 && p_out.id[0] == 1, "min_p verify_leviathan must keep only id 1");
         std::printf("%-28s ok\n", "min_p (top_k/all/lev)");
     }
+    // The first k equal winners have unit weights. Later ties must lose, including in the tail.
+    {
+        constexpr int k = 65, n = k + 7 * 64 + 5;
+        std::vector<float> logits(n + 1, -std::numeric_limits<float>::infinity());
+        for (int i = k; i < n; i += 2) logits[i] = (i & 2) ? -0.0f : 0.0f;
+        logits[n] = std::numeric_limits<float>::quiet_NaN();  // outside the vocabulary
+        Sampler s(SamplingParams{1.0, k, 1.0, 42}, n);
+        std::mt19937_64 rng(42);
+        for (int i : {0, k - 1, k, k + 3 * 64, k + 6 * 64, n - 1}) {
+            auto bad = logits;
+            bad[i] = std::numeric_limits<float>::quiet_NaN();
+            bool threw = false;
+            try { (void)s.sample(bad); }
+            catch (const strix::Error &) { threw = true; }
+            STRIX_CHECK(threw, "large top-k: missed NaN at ", i);
+        }
+        for (int i = 0; i < 512; ++i) {
+            const int rank = (int)std::uniform_real_distribution<double>(0, k)(rng);
+            float margin = -1;
+            STRIX_CHECK(s.sample(logits, &margin) == k + 2 * rank && margin == 0,
+                        "large top-k: incorrect tie order, margin or RNG advance");
+        }
+        logits[n - 1] = 100.0f;
+        float margin = -1;
+        STRIX_CHECK(s.sample(logits, &margin) == n - 1 && margin == 100.0f, "large top-k: lost tail winner");
+        std::printf("%-28s ok\n", "large top-k");
+    }
     // 17. Sampler::compute_logprob exactness + penalties interaction.
     {
         SamplingParams sp;
