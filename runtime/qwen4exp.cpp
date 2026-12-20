@@ -5,6 +5,7 @@
 #include "runtime/mtp_inputs.hpp"
 #include "runtime/ngram_table.hpp"
 #include "runtime/prefill_profile.hpp"
+#include "runtime/uniq_experts_debug.hpp"
 
 #include "common/bf16.hpp"
 #include "common/hip_check.hpp"
@@ -2803,6 +2804,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                                 route_ids_.get(), route_coef_.get(), Act::F32, l_router_err, stream_);
         }
         show(L + "router_ids", route_ids_.get(), A, ProbeType::I32);
+        runtime::debug_count_uniq_experts("qwen4exp", route_ids_.get(), T, D.top_k, D.experts, stream_);
         show(L + "router_coef", route_coef_.get(), A, ProbeType::F32);
         const int64_t Estack = D.experts + (sep ? 0 : 1);
         // The shared expert as dense projections (its h through gu_ / hh_ before the routed experts reuse them).

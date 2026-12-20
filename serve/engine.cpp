@@ -29,6 +29,8 @@ struct HwLatencyStats {
     std::atomic<uint64_t> verify_time_ns[Engine::HwLatencyReport::kRows]{};
     std::atomic<uint64_t> draft_count{0};
     std::atomic<uint64_t> draft_time_ns{0};
+    std::atomic<uint64_t> rb_draft_count{0};
+    std::atomic<uint64_t> rb_draft_time_ns{0};
 };
 static HwLatencyStats g_hw_stats;
 
@@ -435,6 +437,8 @@ void Engine::reset_hw_latency_stats() {
     }
     g_hw_stats.draft_count.store(0, std::memory_order_relaxed);
     g_hw_stats.draft_time_ns.store(0, std::memory_order_relaxed);
+    g_hw_stats.rb_draft_count.store(0, std::memory_order_relaxed);
+    g_hw_stats.rb_draft_time_ns.store(0, std::memory_order_relaxed);
 }
 
 EngineStats Engine::stats() const {
@@ -900,11 +904,15 @@ void log_detail(const GenerationResult &r) {
             std::snprintf(per_forward, sizeof per_forward, ", %.2f tokens per forward",
                           (double)(r.completion_tokens - r.fed_tokens) / (double)r.decode_forwards);
         const double avg_draft_ms = r.mtp_draft_calls > 0 ? r.mtp_draft_ms / (double)r.mtp_draft_calls : 0.0;
-        slog_event(LogLevel::Debug, "mtp", "%s/%s drafts accepted (%.1f%%)%s, avg draft %.3f ms (%lld calls); %s "
+        char rb_info[96] = "";
+        if (r.mtp_rb_draft_calls > 0)
+            std::snprintf(rb_info, sizeof rb_info, ", rb+d0 %.3f ms (%lld calls)",
+                          r.mtp_rb_draft_ms / (double)r.mtp_rb_draft_calls, (long long)r.mtp_rb_draft_calls);
+        slog_event(LogLevel::Debug, "mtp", "%s/%s drafts accepted (%.1f%%)%s, avg draft %.3f ms (%lld calls%s); %s "
                    "rollbacks, accepted before the reject 0/1/2/3+: %s/%s/%s/%s",
                    fmt_n(r.mtp_accepted_tokens).c_str(), fmt_n(r.mtp_drafted_tokens).c_str(),
                    r.mtp_drafted_tokens > 0 ? 100.0 * (double)r.mtp_accepted_tokens / (double)r.mtp_drafted_tokens : 0.0,
-                   per_forward, avg_draft_ms, (long long)r.mtp_draft_calls, fmt_n(r.mtp_rollbacks).c_str(),
+                   per_forward, avg_draft_ms, (long long)r.mtp_draft_calls, rb_info, fmt_n(r.mtp_rollbacks).c_str(),
                    fmt_n(r.mtp_reject_at[0]).c_str(), fmt_n(r.mtp_reject_at[1]).c_str(),
                    fmt_n(r.mtp_reject_at[2]).c_str(), fmt_n(r.mtp_reject_at[3]).c_str());
         if (r.suffix_rounds > 0)
@@ -1737,6 +1745,7 @@ void Engine::run(Job &job, Slot &sl) {
         } sfx_line;
         const int64_t sfx_gen_start = (int64_t)sl.seq.size();  // source tokens below it are the prompt's
         int64_t sfx_line_seen = sfx_gen_start;                  // output positions below it were scanned for line ends
+        bool prev_round_rollback = false;
         const auto ends_line = [&](int32_t t) {
             return t >= 0 && (size_t)t < ends_line_.size() && ends_line_[(size_t)t] != 0;
         };
@@ -2096,10 +2105,22 @@ void Engine::run(Job &job, Slot &sl) {
                     }
                     const auto t_draft_end = std::chrono::steady_clock::now();
                     const uint64_t ns_d = std::chrono::duration_cast<std::chrono::nanoseconds>(t_draft_end - t_draft_start).count();
-                    g_hw_stats.draft_time_ns.fetch_add(ns_d, std::memory_order_relaxed);
-                    g_hw_stats.draft_count.fetch_add(1, std::memory_order_relaxed);
-                    res.mtp_draft_ms += std::chrono::duration<double, std::milli>(t_draft_end - t_draft_start).count();
-                    ++res.mtp_draft_calls;
+                    const double ms_d = std::chrono::duration<double, std::milli>(t_draft_end - t_draft_start).count();
+                    // step == 0 right after keep_verify_prefix() waits on the async GDN/GDP rollback replay
+                    // queued in the same stream: keep it out of pure draft_time_ns so online calibration stays clean.
+                    if (step == 0 && prev_round_rollback) {
+                        prev_round_rollback = false;
+                        g_hw_stats.rb_draft_time_ns.fetch_add(ns_d, std::memory_order_relaxed);
+                        g_hw_stats.rb_draft_count.fetch_add(1, std::memory_order_relaxed);
+                        res.mtp_rb_draft_ms += ms_d;
+                        ++res.mtp_rb_draft_calls;
+                    } else {
+                        if (step == 0) prev_round_rollback = false;
+                        g_hw_stats.draft_time_ns.fetch_add(ns_d, std::memory_order_relaxed);
+                        g_hw_stats.draft_count.fetch_add(1, std::memory_order_relaxed);
+                        res.mtp_draft_ms += ms_d;
+                        ++res.mtp_draft_calls;
+                    }
                     FAF_CHECK(!t.nan, "Engine: NaN in the MTP draft logits (step ", step, ")");
 
                     const float delta_logits = t.best_v - t.second_v;
@@ -2370,20 +2391,22 @@ void Engine::run(Job &job, Slot &sl) {
 
                     if (cut) {  // at the budget's stop (above): id and j accepted drafts kept
                         sl.be->keep_verify_prefix(ids, j + 1);
+                        prev_round_rollback = true;
                         sl.seq.insert(sl.seq.end(), ids.begin(), ids.begin() + j + 1);
                         step(k, j, j + 1);
                         logits = ml.row_of(j);
                         continue;
                     }
                     if (ended) {  // keep id + the j accepted drafts in the session, drop the rest
-                        if (j < k) sl.be->keep_verify_prefix(ids, j + 1);
-                        else sl.be->keep_verify();
+                        if (j < k) { sl.be->keep_verify_prefix(ids, j + 1); prev_round_rollback = true; }
+                        else { sl.be->keep_verify(); prev_round_rollback = false; }
                         sl.seq.insert(sl.seq.end(), ids.begin(), ids.begin() + j + 1);
                         step(k, j, j + 1);
                         break;
                     }
                     if (j == k) {  // all accepted: the last row is the next token's logits
                         sl.be->keep_verify();
+                        prev_round_rollback = false;
                         sl.seq.insert(sl.seq.end(), ids.begin(), ids.end());
                         step(k, k, k + 1);
                         logits = ml.row_of(k);
@@ -2400,6 +2423,7 @@ void Engine::run(Job &job, Slot &sl) {
                         sl.be->prefetch_ple(next, j + 1);
                     }
                     sl.be->keep_verify_prefix(ids, j + 1);
+                    prev_round_rollback = true;
                     sl.seq.insert(sl.seq.end(), ids.begin(), ids.begin() + j + 1);
                     if (v == im_end_ || v == eot_) {
                         if (req.raw_completion && req.logprobs)

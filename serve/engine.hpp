@@ -628,6 +628,8 @@ struct GenerationResult {
     int64_t mtp_drafted_tokens = 0, mtp_accepted_tokens = 0, mtp_rollbacks = 0;
     int64_t mtp_draft_calls = 0;
     double mtp_draft_ms = 0;
+    int64_t mtp_rb_draft_calls = 0;  // step 0 calls queued right behind an async rollback replay
+    double mtp_rb_draft_ms = 0;
     // Suffix drafts (serve/suffix_draft.hpp): also counted in mtp_drafted_tokens / mtp_accepted_tokens.
     int64_t suffix_rounds = 0, suffix_drafted_tokens = 0, suffix_accepted_tokens = 0;
     int64_t suffix_line_rounds = 0;  // of suffix_rounds: the chain was a source line under a line prefix

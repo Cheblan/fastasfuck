@@ -27,6 +27,7 @@
 #include "kernels/vision.hpp"
 #include "kernels/wide_residual.hpp"
 #include "runtime/head_build.hpp"
+#include "runtime/uniq_experts_debug.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1162,6 +1163,7 @@ void Mistral5Session::run_moe_ffn(const Mistral5Model::Block &b, const void *s_i
         PrefillSpanGuard pg(prof_, PrefillProfiler::kRouter);
         sigmoid_bias_router_topk(moe_logits_.get(), b.moe_router_bias, moe_ids_.get(), moe_weights_.get(), T, dm.experts,
                                  dm.top_k, dm.routed_scale, stream_);
+        runtime::debug_count_uniq_experts("mistral5", moe_ids_.get(), T, dm.top_k, dm.experts, stream_);
     }
 
     // 2. Latent down proj -> MXFP4 routed experts -> expert_norm -> latent up proj
