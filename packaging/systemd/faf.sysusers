@@ -1,0 +1,6 @@
+g faf -
+u faf - "FAF inference engine" /var/lib/faf
+u faf-webui - "FAF Web UI" /var/lib/faf
+m faf-webui faf
+m faf render
+m faf video

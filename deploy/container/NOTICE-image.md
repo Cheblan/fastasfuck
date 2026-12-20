@@ -1,6 +1,6 @@
 # Third-party software in this image
 
-fastasfuck is licensed under the AGPL-3.0 (`/opt/fastasfuck/share/LICENSE`); third-party dependencies and build libraries are listed in `/opt/fastasfuck/share/THIRD_PARTY.md`.
+faf is licensed under the AGPL-3.0 (`/opt/faf/share/LICENSE`); third-party dependencies and build libraries are listed in `/opt/faf/share/THIRD_PARTY.md`.
 
 The image is built on official Arch Linux packages. Runtime GPU execution relies on AMD ROCm packages from the Arch Linux official repositories:
 - `hip-runtime-amd` (MIT)

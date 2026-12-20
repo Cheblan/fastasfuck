@@ -1,4 +1,4 @@
-# Podman Compose stack for fastasfuck + fastasfuck-webui (no podman.sock required).
+# Podman Compose stack for faf + faf-webui (no podman.sock required).
 # Usage:
 #   FAF_MODELS_DIR=/models podman compose up -d
 #   FAF_MODELS_DIR=/models podman-compose up -d
@@ -8,41 +8,41 @@
 # On SELinux hosts (Fedora/RHEL), append :Z to bind mounts if needed.
 
 services:
-  fastasfuck:
-    image: ghcr.io/cheblan/fastasfuck:latest
-    container_name: fastasfuck
+  faf:
+    image: ghcr.io/cheblan/faf:latest
+    container_name: faf
     restart: unless-stopped
     devices:
       - /dev/kfd:/dev/kfd
       - /dev/dri:/dev/dri
     security_opt:
       - seccomp=unconfined
-    entrypoint: ["/opt/fastasfuck/bin/fastasfuck-supervisor"]
+    entrypoint: ["/opt/faf/bin/faf-supervisor"]
     command:
-      - --server=/opt/fastasfuck/bin/fastasfuck_server
+      - --server=/opt/faf/bin/faf-server
       - --config=/profiles/.active.conf
-      - --fallback-config=/opt/fastasfuck/fastasfuck-server.conf
-      - --socket=/run/fastasfuck/control.sock
+      - --fallback-config=/opt/faf/faf-server.conf
+      - --socket=/run/faf/control.sock
       - --socket-mode=0666
     ports:
       - "5300:5300"
     volumes:
       - ${FAF_MODELS_DIR:-/models}:/models:rw
       - faf-profiles:/profiles
-      - faf-run:/run/fastasfuck
+      - faf-run:/run/faf
 
-  fastasfuck-webui:
-    image: ghcr.io/cheblan/fastasfuck-webui:latest
-    container_name: fastasfuck-webui
+  faf-webui:
+    image: ghcr.io/cheblan/faf-webui:latest
+    container_name: faf-webui
     restart: unless-stopped
     depends_on:
-      - fastasfuck
+      - faf
     command:
       - --host=0.0.0.0
       - --port=5380
       - --runtime=supervisor
-      - --socket=/run/fastasfuck/control.sock
-      - --engine-host=fastasfuck
+      - --socket=/run/faf/control.sock
+      - --engine-host=faf
       - --profiles=/profiles
       - --models-dir=/models
     ports:
@@ -50,7 +50,7 @@ services:
     volumes:
       - ${FAF_MODELS_DIR:-/models}:/models:ro
       - faf-profiles:/profiles
-      - faf-run:/run/fastasfuck
+      - faf-run:/run/faf
 
 volumes:
   faf-profiles:

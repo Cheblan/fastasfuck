@@ -1,10 +1,10 @@
-# fastasfuck
+# faf
 
 <p align="center">
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-6f42c1"></a>
   <img alt="Platform: Arch Linux, AMD Strix Halo (gfx1151)" src="https://img.shields.io/badge/platform-Arch%20Linux%20%C2%B7%20Strix%20Halo%20gfx1151-1abc9c">
-  <a href="https://huggingface.co/collections/Cheblan/fastasfuck-quantizations"><img alt="Hugging Face Collection" src="https://img.shields.io/badge/weights-Hugging%20Face%20Collection-ffcc4d"></a>
-  <a href="https://github.com/Cheblan/fastasfuck"><img alt="Repository" src="https://img.shields.io/badge/github-fastasfuck-blue"></a>
+  <a href="https://huggingface.co/collections/Cheblan/faf-quantizations"><img alt="Hugging Face Collection" src="https://img.shields.io/badge/weights-Hugging%20Face%20Collection-ffcc4d"></a>
+  <a href="https://github.com/Cheblan/faf"><img alt="Repository" src="https://img.shields.io/badge/github-faf-blue"></a>
 </p>
 
 <h2 align="center">High-Throughput Multi-Agent LLM Engine for AMD Strix Halo.<br>Unified Memory · Up to 1M Context · Native Responses API</h2>
@@ -16,13 +16,13 @@ Designed for heavy concurrent coding workloads (OpenCode 2, Codex CLI, Cursor) w
 
 ## Supported Models
 
-fastasfuck natively supports three production hybrid MoE models on AMD Strix Halo:
+faf natively supports three production hybrid MoE models on AMD Strix Halo:
 
 | Model | Backend | Geometry | Weights (`weights.faf` + `ngram.table` + `vision.faf`) | Default Config | Key Notes |
 |---|---|---|---|---|---|
-| **Qwen4-35B-A3B** | `qwen4moe` | 35B total / 3B active · 40 layers · 256 experts (top-8) | `24.0 GiB` + `19.4 GiB` + `0.84 GiB` | [`deploy/fastasfuck-server.qwen4-35b-a3b.conf`](deploy/fastasfuck-server.qwen4-35b-a3b.conf) | **1M native context**; fastest prefill & multi-slot throughput ([weights](docs/WEIGHTS_QWEN4_35B_A3B.md)) |
-| **Qwen 3.8 Flash Next** | `qwen4exp` | 125B total / 6B active · 48 layers · 512 experts (top-10) | `65.5 GiB` + `48.3 GiB` + `0.84 GiB` | [`deploy/fastasfuck-server.qwen3.8-flash-next.conf`](deploy/fastasfuck-server.qwen3.8-flash-next.conf) | **262k native / 512k YaRN**; multi-step chained MTP ([weights](docs/WEIGHTS_QWEN3.8_FLASH_NEXT.md)) |
-| **Mistral 5 Nano** | `mistral5` | 95.2B total / 6.7B active · 40 blocks (32 GDP + 8 DSA) · 512 experts (top-10) | `50.3 GiB` (`speedy`) or `52.0 GiB` (`near_native`) + `—` + `3.11 GiB` | [`deploy/fastasfuck-server.mistral5-nano.conf`](deploy/fastasfuck-server.mistral5-nano.conf) | **1M native context**; native lossless `MXFP4` experts ([weights](docs/WEIGHTS_MISTRAL5_NANO.md)) |
+| **Qwen4-35B-A3B** | `qwen4moe` | 35B total / 3B active · 40 layers · 256 experts (top-8) | `24.0 GiB` + `19.4 GiB` + `0.84 GiB` | [`deploy/faf-server.qwen4-35b-a3b.conf`](deploy/faf-server.qwen4-35b-a3b.conf) | **1M native context**; fastest prefill & multi-slot throughput ([weights](docs/WEIGHTS_QWEN4_35B_A3B.md)) |
+| **Qwen 3.8 Flash Next** | `qwen4exp` | 125B total / 6B active · 48 layers · 512 experts (top-10) | `65.5 GiB` + `48.3 GiB` + `0.84 GiB` | [`deploy/faf-server.qwen3.8-flash-next.conf`](deploy/faf-server.qwen3.8-flash-next.conf) | **262k native / 512k YaRN**; multi-step chained MTP ([weights](docs/WEIGHTS_QWEN3.8_FLASH_NEXT.md)) |
+| **Mistral 5 Nano** | `mistral5` | 95.2B total / 6.7B active · 40 blocks (32 GDP + 8 DSA) · 512 experts (top-10) | `50.3 GiB` (`speedy`) or `52.0 GiB` (`near_native`) + `—` + `3.11 GiB` | [`deploy/faf-server.mistral5-nano.conf`](deploy/faf-server.mistral5-nano.conf) | **1M native context**; native lossless `MXFP4` experts ([weights](docs/WEIGHTS_MISTRAL5_NANO.md)) |
 
 ---
 
@@ -99,7 +99,7 @@ For full details, see Section 5 of [docs/CONFIGURATION.md](docs/CONFIGURATION.md
 
 ## Vision Input
 
-fastasfuck serves multimodal input on `/v1/chat/completions` and `/v1/responses`: a message can mix text with OpenAI-shaped `image_url` parts, and the image goes through the in-engine vision tower (Qwen3-VL on Qwen models; Pixtral ViT on Mistral 5 Nano) — no external encoder server:
+faf serves multimodal input on `/v1/chat/completions` and `/v1/responses`: a message can mix text with OpenAI-shaped `image_url` parts, and the image goes through the in-engine vision tower (Qwen3-VL on Qwen models; Pixtral ViT on Mistral 5 Nano) — no external encoder server:
 
 ```sh
 curl -s localhost:5300/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -118,7 +118,7 @@ curl -s localhost:5300/v1/chat/completions -H 'Content-Type: application/json' -
 
 ## OpenAI Responses API (HTTP & WebSocket)
 
-fastasfuck natively supports the OpenAI Responses API (`/v1/responses`) over both HTTP (JSON/SSE) and WebSocket for low-latency coding agents like **Codex CLI** and **OpenCode 2**:
+faf natively supports the OpenAI Responses API (`/v1/responses`) over both HTTP (JSON/SSE) and WebSocket for low-latency coding agents like **Codex CLI** and **OpenCode 2**:
 
 - **Incremental state with `previous_response_id`**: upload history only once. Subsequent turns send only new deltas (~10–30 tokens), reusing 100% of the live session KV cache on the GPU without redundant tokenization or prefill:
   - **Cold Turn (Turn 1):** Ingests 15,000 tokens of file contents (~9.6s prefill).
@@ -131,7 +131,7 @@ fastasfuck natively supports the OpenAI Responses API (`/v1/responses`) over bot
 
 ## Anthropic Messages API (Claude Code, opencode)
 
-fastasfuck serves the Anthropic Messages API — `POST /v1/messages` (JSON or SSE) and `POST /v1/messages/count_tokens` — so **Claude Code** and **opencode** can use it as their backend. A request is translated to a chat completions request and takes the `/v1/chat/completions` path (same template, prompt cache, tool-call parser and vision); the engine's output comes back as Anthropic content blocks and events.
+faf serves the Anthropic Messages API — `POST /v1/messages` (JSON or SSE) and `POST /v1/messages/count_tokens` — so **Claude Code** and **opencode** can use it as their backend. A request is translated to a chat completions request and takes the `/v1/chat/completions` path (same template, prompt cache, tool-call parser and vision); the engine's output comes back as Anthropic content blocks and events.
 
 - **Supported**: text, `thinking` (`enabled` with `budget_tokens`; `adaptive` turns thinking on), `tool_use` / `tool_result` with custom tools, base64 `image` blocks, `document` blocks with a text source, `stop_sequences`, `tool_choice` (`auto` / `any` / `tool` / `none`, `disable_parallel_tool_use`), `output_config.effort` and `output_config.format` (JSON schema), `temperature` / `top_p` / `top_k`.
 - **Refused with HTTP 400**: Anthropic-defined tools (`bash_*`, `text_editor_*`, `web_search_*` and other typed or server tools), image and document `url` / `file` sources, PDF documents, and a final assistant turn (prefill).
@@ -198,7 +198,7 @@ ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepag
 ```
 
 ### 2. Install Native Arch ROCm Packages & Build
-fastasfuck builds natively on Arch Linux using official ROCm packages for `gfx1151` (tested with ROCm 10.1 / HIP 7.16):
+faf builds natively on Arch Linux using official ROCm packages for `gfx1151` (tested with ROCm 10.1 / HIP 7.16):
 
 > [!IMPORTANT]
 > **Do not build from `main` for production use — always check out the latest release tag** (e.g. `2.0.0`).
@@ -208,20 +208,20 @@ fastasfuck builds natively on Arch Linux using official ROCm packages for `gfx11
 # Install native Arch ROCm packages
 sudo pacman -S rocm-hip-sdk hip-runtime-amd rocm-llvm cmake ninja
 
-git clone https://github.com/Cheblan/fastasfuck && cd fastasfuck
+git clone https://github.com/Cheblan/faf && cd faf
 git checkout "$(git describe --tags --abbrev=0)"
 cmake --preset prod && cmake --build --preset prod
 ```
 
 Available CMake presets:
-- `prod`: Release build of `fastasfuck_server` only (`build/prod/fastasfuck_server`).
-- `test`: RelWithDebInfo build of `fastasfuck_server` and the `tests` suite (`build/test/`).
+- `prod`: Release build of `faf-server` only (`build/prod/faf-server`).
+- `test`: RelWithDebInfo build of `faf-server` and the `tests` suite (`build/test/`).
 - `tools`: Release build of `.faf` / n-gram conversion and inspection utilities (`build/prod/`).
 - `quant`: Offline HT4 trellis encoder libraries (`ht_trellis_hip`, `ht_trellis_cpu`; requires GCC 16 / `libstdc++ 16`).
-- `profile`: Release build of `fastasfuck_server` with ROCTX ranges enabled (`build/profile/`).
+- `profile`: Release build of `faf-server` with ROCTX ranges enabled (`build/profile/`).
 
 ### 3. Download Quantized Model Weights
-Download pre-quantized weights, n-gram table, and tokenizer from the [Hugging Face Collection](https://huggingface.co/collections/Cheblan/fastasfuck-quantizations):
+Download pre-quantized weights, n-gram table, and tokenizer from the [Hugging Face Collection](https://huggingface.co/collections/Cheblan/faf-quantizations):
 
 ```sh
 # Option A: Qwen4-35B-A3B (~44 GiB total; fastest prefill & multi-slot)
@@ -239,19 +239,19 @@ Serve an OpenAI-compatible API on port 5300 using the matching model config:
 
 ```sh
 # Qwen4-35B-A3B:
-build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf
+build/prod/faf-server --config deploy/faf-server.qwen4-35b-a3b.conf
 
 # Qwen 3.8 Flash Next (125B):
-build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen3.8-flash-next.conf
+build/prod/faf-server --config deploy/faf-server.qwen3.8-flash-next.conf
 
 # Mistral 5 Nano (95B-A7B):
-build/prod/fastasfuck_server --config deploy/fastasfuck-server.mistral5-nano.conf
+build/prod/faf-server --config deploy/faf-server.mistral5-nano.conf
 ```
 
 You can layer a personal override file on top of either default config so `git pull` stays conflict-free:
 
 ```sh
-build/prod/fastasfuck_server --config deploy/fastasfuck-server.qwen4-35b-a3b.conf --config deploy/my.conf
+build/prod/faf-server --config deploy/faf-server.qwen4-35b-a3b.conf --config deploy/my.conf
 ```
 
 #### Container (Podman / Docker)
@@ -259,36 +259,36 @@ The default `prompt-cache = on` writes snapshots to `/models/prompt-cache` using
 
 ```sh
 # Pull the latest image first (`podman`/`docker run` defaults to `--pull=missing` and reuses cached `:latest`)
-podman pull ghcr.io/cheblan/fastasfuck:latest  # or: docker pull ghcr.io/cheblan/fastasfuck:latest
+podman pull ghcr.io/cheblan/faf:latest  # or: docker pull ghcr.io/cheblan/faf:latest
 
 # Option A: writable /models (simplest)
-podman run -d --name fastasfuck \
+podman run -d --name faf \
   --device /dev/kfd --device /dev/dri \
   --security-opt seccomp=unconfined \
   -p 5300:5300 \
   -v /path/to/models:/models:rw \
-  ghcr.io/cheblan/fastasfuck:latest
+  ghcr.io/cheblan/faf:latest
 
 # Option B: read-only /models + dedicated writable prompt-cache volume
-podman run -d --name fastasfuck \
+podman run -d --name faf \
   --device /dev/kfd --device /dev/dri \
   --security-opt seccomp=unconfined \
   -p 5300:5300 \
   -v /path/to/models:/models:ro \
   -v /path/to/prompt-cache:/cache:rw \
-  ghcr.io/cheblan/fastasfuck:latest \
-  --config /opt/fastasfuck/fastasfuck-server.conf --prompt-cache-dir /cache
+  ghcr.io/cheblan/faf:latest \
+  --config /opt/faf/faf-server.conf --prompt-cache-dir /cache
 
 # Option C: custom config overlay (mount host config into container and pass the container path)
-podman run -d --name fastasfuck \
+podman run -d --name faf \
   --device /dev/kfd --device /dev/dri \
   --security-opt seccomp=unconfined \
   -p 5300:5300 \
   -v /path/to/models:/models:ro \
   -v /path/to/prompt-cache:/cache:rw \
   -v /path/to/my.conf:/etc/faf.conf:ro \
-  ghcr.io/cheblan/fastasfuck:latest \
-  --config /opt/fastasfuck/fastasfuck-server.conf --config /etc/faf.conf --prompt-cache-dir /cache
+  ghcr.io/cheblan/faf:latest \
+  --config /opt/faf/faf-server.conf --config /etc/faf.conf --prompt-cache-dir /cache
 ```
 
 > **Note:** On SELinux systems (Fedora/RHEL), add `,Z` to the volume flags (e.g. `/path/to/prompt-cache:/cache:rw,Z`). Arguments like `--config` refer to paths **inside** the container, not host paths. To auto-update `:latest` on start, pass `--pull=newer` (Podman) or `--pull=always` (Docker). If you intentionally want zero disk writes, pass `--prompt-cache ram` (or `off`); otherwise a read-only `prompt-cache-dir` will fail fast at startup.

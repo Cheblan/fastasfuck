@@ -1,6 +1,6 @@
 #pragma once
 
-// Token-level capture of finished requests (fastasfuck_server --capture-dir): the
+// Token-level capture of finished requests (faf-server --capture-dir): the
 // prompt and generated token ids plus what MTP did at every decode step, so drafting policies - prompt-lookup drafts
 // where the MTP head holds back, per-turn-type margins - can be simulated offline on logged requests before any of
 // them is built. Opt-in; nothing is

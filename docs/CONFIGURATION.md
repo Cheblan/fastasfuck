@@ -1,6 +1,6 @@
-# Server Configuration Guide (`fastasfuck-server.conf`)
+# Server Configuration Guide (`faf-server.conf`)
 
-This manual provides an in-depth reference for configuring the **fastasfuck** high-throughput LLM inference engine on AMD Strix Halo unified memory architecture (gfx1151 / Zen 5, 128 GB LPDDR5X-8533).
+This manual provides an in-depth reference for configuring the **faf** high-throughput LLM inference engine on AMD Strix Halo unified memory architecture (gfx1151 / Zen 5, 128 GB LPDDR5X-8533).
 
 ---
 
@@ -20,10 +20,10 @@ Engine configuration follows a strict layered precedence model:
 Built-in C++ Defaults < --config file1 < --config file2 < ... < CLI Flags (--key value)
 ```
 
-1. **Built-in Defaults:** Compiled into `fastasfuck_server_options()` (`serve/server_config.cpp`).
+1. **Built-in Defaults:** Compiled into `faf_server_options()` (`serve/server_config.cpp`).
 2. **Configuration Files (`--config PATH`, repeatable):** Loaded left-to-right; later files override earlier ones while keeping duplicate keys within the same file as an error. This lets you keep your local overrides separate from the repo config:
    ```sh
-   fastasfuck_server --config deploy/fastasfuck-server.conf --config deploy/my.conf
+   faf-server --config deploy/faf-server.conf --config deploy/my.conf
    ```
    If `--config` is omitted, the server operates on built-in defaults.
 3. **Command-Line Flags (`--key value`):** Possess the highest precedence and override all configuration file entries and defaults.
@@ -45,7 +45,7 @@ The engine **never silently ignores unknown or invalid configuration options**. 
 
 | Key | Type | Options | Default | Description |
 | :--- | :---: | :---: | :---: | :--- |
-| `weights` | `Path` | Valid file path | `/models/weights.faf` | Absolute path to quantized base model weights in `.faf` binary format (FastAsFuck unified tensor layout). |
+| `weights` | `Path` | Valid file path | `/models/weights.faf` | Absolute path to quantized base model weights in `.faf` binary format (FAF unified tensor layout). |
 | `ngram` | `Path` | Valid file path | `/models/ngram.table` | Absolute path to the prefix n-gram lookup table (int8 rows) powering the Prefix Lookahead Engine (PLE). |
 | `tokenizer` | `Path` | Valid file path | `/models/tokenizer.json` | Absolute path to the HuggingFace `tokenizer.json` or Mistral `tekken.json` vocabulary file. |
 | `vision` | `OnOff` | `on`, `off` | `on` | Enables multimodal vision encoder (`vision.faf` loaded from weights directory; accepts `data:` URL images). When `off`, image parts return HTTP 400 and vision kernels are not loaded. |
@@ -89,7 +89,7 @@ With `log-format = json`, each line is one JSON object (`<N>` still precedes it 
 {"ts":"2026-12-06T14:03:17.807+01:00","level":"info","req":12,"slot":1,"event":"done","finish":"stop","total_s":6.68,"ttft_s":1.27,"prefill_tps":2669,"gen_tok":464,"gen_tps":85.5,"mtp_pct":78.4}
 ```
 
-`req` / `slot` / `event` are present only when the line has them (`"slot":null` before a slot is assigned); `"peers":[{"req":11,"slot":0,"phase":"decode"},...]` appears on `start`/`done` when sibling slots overlapped; a numeric field's unit is in its key (`_s`, `_tps`, `_pct`, `_kb`); prose lines carry `"msg"`. One request's lines: `tools/reqlog.sh <id>` (the journal of the `fastasfuck-server` user unit; `FAF_UNIT` names another, `FAF_LOG=<file>` or `< file` reads a log file), for either format.
+`req` / `slot` / `event` are present only when the line has them (`"slot":null` before a slot is assigned); `"peers":[{"req":11,"slot":0,"phase":"decode"},...]` appears on `start`/`done` when sibling slots overlapped; a numeric field's unit is in its key (`_s`, `_tps`, `_pct`, `_kb`); prose lines carry `"msg"`. One request's lines: `tools/reqlog.sh <id>` (the journal of the `faf-server` user unit; `FAF_UNIT` names another, `FAF_LOG=<file>` or `< file` reads a log file), for either format.
 
 ---
 
@@ -229,13 +229,13 @@ Used when a request omits `temperature`, `top_p`, or `top_k`. Explicit request f
 
 ## 3. Production Golden Configurations (`deploy/`)
 
-The repository ships two model-specific default configurations for **AMD Strix Halo (128 GB LPDDR5X-8533, 40 CUs RDNA 3.5)** (`deploy/fastasfuck-server.conf` remains available for generic `/models/` container mounts):
+The repository ships two model-specific default configurations for **AMD Strix Halo (128 GB LPDDR5X-8533, 40 CUs RDNA 3.5)** (`deploy/faf-server.conf` remains available for generic `/models/` container mounts):
 
-### 3.1 `Qwen4-35B-A3B` (`deploy/fastasfuck-server.qwen4-35b-a3b.conf`)
+### 3.1 `Qwen4-35B-A3B` (`deploy/faf-server.qwen4-35b-a3b.conf`)
 
 ```ini
 # ==============================================================================
-# fastasfuck-server production configuration for Qwen4-35B-A3B (gfx1151)
+# faf-server production configuration for Qwen4-35B-A3B (gfx1151)
 # 128 GB Unified Memory Architecture | 4 Concurrent Multi-Agent Slots
 # ==============================================================================
 
@@ -322,11 +322,11 @@ vision = on
 vision-preprocess-limit = 2
 ```
 
-### 3.2 `Qwen 3.8 Flash Next` 125B (`deploy/fastasfuck-server.qwen3.8-flash-next.conf`)
+### 3.2 `Qwen 3.8 Flash Next` 125B (`deploy/faf-server.qwen3.8-flash-next.conf`)
 
 ```ini
 # ==============================================================================
-# fastasfuck-server production configuration for Qwen 3.8 Flash Next 125B (gfx1151)
+# faf-server production configuration for Qwen 3.8 Flash Next 125B (gfx1151)
 # 128 GB Unified Memory Architecture | 4 Concurrent Multi-Agent Slots
 # ==============================================================================
 
@@ -568,7 +568,7 @@ Startup logs one `info` line when the adapter is active (`startup: lm_head_lora 
 - **`on`, compute per forward with logits:** two extra launches — `A * h` (`29 x d` multiply-adds per row) and the delta (`248,320 x 29 = 7.2 M` FMAs per row, one pass over the 14.4 MB `B` per launch; a multi-row verify reads `B` once). In the two-stage head the exact candidates add 29 FMAs each inside the existing gather kernel. For scale: the dense Q8 head reads roughly 0.5–0.7 GB per launch and the two-stage preview 74 MB.
 
 ### 7.4 Quality: What Is Claimed and What Is Not Measured Here
-The adapters' model cards report (llama.cpp / transformers, not this engine): `Qwen4-35B-A3B` — `KL_general = 0.001436` (`+0.17%` PPL on English prose + code), `KL_korean = 0.141` (`-4.95%` PPL), MMLU `79.0% -> 78.7%` (`n = 300`, n.s.); `Qwen 3.8 Flash Next` — `KL_general = 0.001027` (`+0.44%` PPL), `KL_korean = 0.0309` (`-1.14%` PPL). The server computes the same formula on its own quantized head, so the logit delta is the adapter's; the numbers above are still the authors' and were not reproduced on fastasfuck.
+The adapters' model cards report (llama.cpp / transformers, not this engine): `Qwen4-35B-A3B` — `KL_general = 0.001436` (`+0.17%` PPL on English prose + code), `KL_korean = 0.141` (`-4.95%` PPL), MMLU `79.0% -> 78.7%` (`n = 300`, n.s.); `Qwen 3.8 Flash Next` — `KL_general = 0.001027` (`+0.44%` PPL), `KL_korean = 0.0309` (`-1.14%` PPL). The server computes the same formula on its own quantized head, so the logit delta is the adapter's; the numbers above are still the authors' and were not reproduced on faf.
 
 Not measured on Strix Halo yet, and to be filled in from the standard protocol (`AGENTS.md`): the verify / decode latency added with the adapter on (two-stage and Full-Q8), end-to-end tok/s, MTP acceptance in the affected languages with uncorrected drafts, and the leakage rate against the `logit_bias` workaround.
 

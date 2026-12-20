@@ -137,7 +137,7 @@ public:
         double ram_watch_seconds = 1;
         uint64_t ram_watch_headroom = 1ull << 30;
         // Budget for eviction and idle writes; 0 = no limit. 32 GiB/h: the served value (reasons in
-        // deploy/fastasfuck-server.conf); the old 64 predates delta entries.
+        // deploy/faf-server.conf); the old 64 predates delta entries.
         double write_gib_per_hour = 32;
         uint64_t disk_free_margin = 32ull << 30;  // a write never leaves less free space on the cache's filesystem
         double shutdown_seconds = 40;       // the destructor's flush stops after this long

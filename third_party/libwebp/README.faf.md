@@ -13,5 +13,5 @@ sha256 `e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564`; its d
 Contents, unmodified: the files of upstream `makefile.unix`'s `DEC_OBJS`, `DSP_DEC_OBJS` (generic, SSE2, SSE4.1 -
 the MIPS / MSA / NEON files dropped: x86 only) and `UTILS_DEC_OBJS`, the headers of `src/dec`, `src/dsp`, `src/utils`
 and `src/webp` (minus `mux.h` / `demux.h`, unused). No encoder, demux, tools or examples. Built by CMakeLists.txt's
-`strix_webp` (C11, TheRock clang). To update: replace these files from a newer release's same lists, re-verify the
+`faf_webp` (C11, TheRock clang). To update: replace these files from a newer release's same lists, re-verify the
 signature, update this file.

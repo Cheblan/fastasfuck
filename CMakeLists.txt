@@ -58,7 +58,7 @@ else()
     set(faf_stdlib_from "the GCC install clang found")
 endif()
 
-project(strix-infer LANGUAGES C CXX)
+project(faf LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -289,7 +289,7 @@ target_compile_definitions(faf_stb_impl PRIVATE FAF_STB_IMPL_TEST_ONLY)
 set_source_files_properties(third_party/stb_impl/stb_impl.cpp PROPERTIES COMPILE_OPTIONS
     "-Wno-missing-field-initializers")  # the vendored headers' own designated-init style (unmodified)
 
-# The vendored libwebp decoder (third_party/libwebp/README.strix.md): exactly the decoder subset of libwebp 1.6.0's
+# The vendored libwebp decoder (third_party/libwebp/README.faf.md): exactly the decoder subset of libwebp 1.6.0's
 # own makefile.unix lists, x86 only, unmodified, built as C11.
 file(GLOB faf_webp_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/third_party/libwebp/src/*/*.c")
 add_library(faf_webp STATIC ${faf_webp_sources})
@@ -335,7 +335,7 @@ faf_add_exe(test_responses_api faf_serve)
 target_include_directories(test_responses_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
 faf_add_exe(test_messages_api faf_serve)
 target_include_directories(test_messages_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
-faf_add_exe(fastasfuck_server faf_serve_model)
+faf_add_exe(faf-server faf_serve_model)
 faf_add_exe(test_split_invariance faf_serve_model)
 faf_add_exe(test_vision_batchable_edge_cases faf_serve_model)
 faf_add_exe(eval_ppl_kld faf_serve_model)

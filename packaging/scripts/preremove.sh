@@ -5,8 +5,8 @@ set -eu
 case "${1:-}" in
     remove|0)
         if command -v systemctl >/dev/null 2>&1; then
-            systemctl stop fastasfuck-server.service >/dev/null 2>&1 || true
-            systemctl disable fastasfuck-server.service >/dev/null 2>&1 || true
+            systemctl stop faf-server.service >/dev/null 2>&1 || true
+            systemctl disable faf-server.service >/dev/null 2>&1 || true
         fi
         ;;
 esac

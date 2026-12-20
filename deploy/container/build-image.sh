@@ -1,8 +1,8 @@
 #!/bin/bash
-# Build fastasfuck's release container image on Arch Linux for AMD Strix Halo (gfx1151).
+# Build faf's release container image on Arch Linux for AMD Strix Halo (gfx1151).
 #
 # Usage:
-#   build-image.sh [FASTASFUCK_ROOT] [TAG]
+#   build-image.sh [FAF_ROOT] [TAG]
 #
 # Example:
 #   ./deploy/container/build-image.sh . latest
@@ -24,20 +24,20 @@ fi
 
 commit=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
-echo "build-image: building fastasfuck:$tag ($commit) using $ENGINE on Arch Linux base..."
+echo "build-image: building faf:$tag ($commit) using $ENGINE on Arch Linux base..."
 
 $ENGINE build \
     --label org.opencontainers.image.revision="$commit" \
     --label org.opencontainers.image.version="$tag" \
-    --label org.opencontainers.image.source=https://github.com/Cheblan/fastasfuck \
-    --label org.opencontainers.image.title=fastasfuck \
+    --label org.opencontainers.image.source=https://github.com/Cheblan/faf \
+    --label org.opencontainers.image.title=faf \
     --label org.opencontainers.image.licenses=AGPL-3.0-only \
-    --label org.opencontainers.image.description="fastasfuck: High-throughput LLM inference engine on AMD Strix Halo (gfx1151)" \
-    -t "fastasfuck:$tag" \
+    --label org.opencontainers.image.description="faf: High-throughput LLM inference engine on AMD Strix Halo (gfx1151)" \
+    -t "faf:$tag" \
     -f "$here/Containerfile" \
     "$root"
 
-echo "build-image: successfully built fastasfuck:$tag"
+echo "build-image: successfully built faf:$tag"
 if [ "$ENGINE" = "podman" ]; then
-    echo "Image size: $(podman image inspect "fastasfuck:$tag" --format '{{.Size}}' | numfmt --to=iec 2>/dev/null || true)"
+    echo "Image size: $(podman image inspect "faf:$tag" --format '{{.Size}}' | numfmt --to=iec 2>/dev/null || true)"
 fi

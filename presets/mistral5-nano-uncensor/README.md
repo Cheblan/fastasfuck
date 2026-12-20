@@ -2,7 +2,7 @@
 
 Runtime refusal-direction projection for `Mistral-5-Nano-95B-A7B` (`mistral5`) with zero weight edits, zero throughput overhead, and `0-ULP` `raw == MTP` bit-identity.
 
-Use it with `uncensor = on` in [`deploy/fastasfuck-server.mistral5-nano.conf`](../../deploy/fastasfuck-server.mistral5-nano.conf) or `--uncensor on`: the loader resolves `uncensor_spec.json` next to `weights*.faf` first, and otherwise falls back automatically to `presets/mistral5-nano-uncensor/uncensor_spec.json` next to the binary or source tree (`uncensor_direction.st` must sit next to `uncensor_spec.json`).
+Use it with `uncensor = on` in [`deploy/faf-server.mistral5-nano.conf`](../../deploy/faf-server.mistral5-nano.conf) or `--uncensor on`: the loader resolves `uncensor_spec.json` next to `weights*.faf` first, and otherwise falls back automatically to `presets/mistral5-nano-uncensor/uncensor_spec.json` next to the binary or source tree (`uncensor_direction.st` must sit next to `uncensor_spec.json`).
 
 ## Spec Details
 

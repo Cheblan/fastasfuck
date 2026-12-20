@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# fastasfuck-allow: grant least-privilege ACLs and systemd drop-in access for
-# FastAsFuck model weights and optional disk prompt-cache.
+# faf-allow: grant least-privilege ACLs and systemd drop-in access for
+# FAF model weights and optional disk prompt-cache.
 #
 # Usage:
-#   sudo fastasfuck-allow <models_path> [--cache-dir <cache_path> | --no-cache]
+#   sudo faf-allow <models_path> [--cache-dir <cache_path> | --no-cache]
 
-ENGINE_USER="${FAF_ALLOW_ENGINE_USER:-fastasfuck}"
-WEBUI_USER="${FAF_ALLOW_WEBUI_USER:-fastasfuck-webui}"
+ENGINE_USER="${FAF_ALLOW_ENGINE_USER:-faf}"
+WEBUI_USER="${FAF_ALLOW_WEBUI_USER:-faf-webui}"
 SYSTEMD_DIR="${FAF_ALLOW_SYSTEMD_DIR:-/etc/systemd/system}"
 TEST_MODE="${FAF_ALLOW_TEST_MODE:-0}"
 
 usage() {
     cat <<'EOF'
 Usage:
-  sudo fastasfuck-allow <models_path> [--cache-dir <cache_path> | --no-cache]
+  sudo faf-allow <models_path> [--cache-dir <cache_path> | --no-cache]
 
 Options:
   --cache-dir <path>  Directory for disk prompt-cache (default: <models_dir>/prompt-cache)
@@ -25,7 +25,7 @@ EOF
 }
 
 die() {
-    echo "fastasfuck-allow: error: $*" >&2
+    echo "faf-allow: error: $*" >&2
     exit 1
 }
 
@@ -60,7 +60,7 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -eq 0 ]]; then
 fi
 
 if [[ "$TEST_MODE" != "1" && "${EUID:-$(id -u)}" -ne 0 ]]; then
-    die "must be run as root (try: sudo fastasfuck-allow $*)"
+    die "must be run as root (try: sudo faf-allow $*)"
 fi
 
 MODELS_ARG=""
@@ -132,7 +132,7 @@ update_dropin() {
     local service="$1"
     local new_content="$2"
     local dropin_dir="${SYSTEMD_DIR}/${service}.d"
-    local dropin_file="${dropin_dir}/fastasfuck-allow.conf"
+    local dropin_file="${dropin_dir}/faf-allow.conf"
 
     if [[ -f "$dropin_file" ]] && [[ "$(cat -- "$dropin_file")" == "$new_content" ]]; then
         return 0
@@ -148,7 +148,7 @@ update_dropin() {
 
 merge_server_dropin() {
     local add_rw="$1"
-    local dropin_file="${SYSTEMD_DIR}/fastasfuck-server.service.d/fastasfuck-allow.conf"
+    local dropin_file="${SYSTEMD_DIR}/faf-server.service.d/faf-allow.conf"
     local -a rw_paths=()
 
     # Preserve previously configured ReadWritePaths from our drop-in.
@@ -182,7 +182,7 @@ ProtectHome=read-only"
     for p in "${rw_paths[@]+"${rw_paths[@]}"}"; do
         content+=$'\n'"ReadWritePaths=\"${p}\""
     done
-    update_dropin "fastasfuck-server.service" "$content"
+    update_dropin "faf-server.service" "$content"
 }
 
 grant_traverse_ancestors() {
@@ -195,7 +195,7 @@ grant_traverse_ancestors() {
             # r-x to --x on a shared ancestor (e.g. the models root when the cache
             # lives inside it) silently breaks the webui's directory scan.
             if ! setfacl -m "u:${ENGINE_USER}:rX,u:${WEBUI_USER}:rX" -- "$cur" 2>/dev/null; then
-                echo "fastasfuck-allow: warning: setfacl traverse failed on '$cur' (exFAT/NTFS? Check fstab uid/gid/umask mount options)" >&2
+                echo "faf-allow: warning: setfacl traverse failed on '$cur' (exFAT/NTFS? Check fstab uid/gid/umask mount options)" >&2
             fi
         fi
         cur="$(dirname -- "$cur")"
@@ -247,7 +247,7 @@ if [[ -n "$CACHE_REAL" ]] && is_under_home "$CACHE_REAL"; then
 fi
 
 if [[ "$NEEDS_HOME_DROPIN" -eq 1 ]]; then
-    update_dropin "fastasfuck-webui.service" $'[Service]\nProtectHome=read-only'
+    update_dropin "faf-webui.service" $'[Service]\nProtectHome=read-only'
     merge_server_dropin "$ADD_RW_CACHE"
 fi
 
@@ -255,7 +255,7 @@ if [[ "$CHANGED_SYSTEMD" -eq 1 && "$TEST_MODE" != "1" ]]; then
     if command -v systemctl >/dev/null 2>&1; then
         echo "Reloading systemd and restarting affected services..."
         systemctl daemon-reload
-        systemctl try-restart fastasfuck-server.service fastasfuck-webui.service
+        systemctl try-restart faf-server.service faf-webui.service
     fi
 fi
 

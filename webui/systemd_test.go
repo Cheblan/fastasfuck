@@ -180,7 +180,7 @@ func TestDockerRuntimeAndStateMetadata(t *testing.T) {
 	must(t, err)
 	defer fake.close()
 
-	rt := newDocker(sock, "fastasfuck")
+	rt := newDocker(sock, "faf")
 	if rt.kind() != "docker" || !strings.Contains(rt.unavailableHint(), "docker") {
 		t.Fatalf("unexpected docker metadata: kind=%q hint=%q", rt.kind(), rt.unavailableHint())
 	}
@@ -197,7 +197,7 @@ func TestDockerRuntimeAndStateMetadata(t *testing.T) {
 		Engine engineState `json:"engine"`
 	}
 	must(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	if body.Engine.Runtime != "docker" || body.Engine.Target != "fastasfuck" || body.Engine.Status != "stopped" {
+	if body.Engine.Runtime != "docker" || body.Engine.Target != "faf" || body.Engine.Status != "stopped" {
 		t.Fatalf("unexpected engine state: %+v", body.Engine)
 	}
 }

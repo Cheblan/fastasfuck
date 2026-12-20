@@ -146,7 +146,7 @@ func newEnv(t *testing.T, startup time.Duration) *env {
 	must(t, err)
 	t.Cleanup(e.fake.close)
 	e.app, err = newApp(e.profiles, checker, "../docs/CONFIGURATION.md", e.static, "../deploy",
-		newPodman(dir+"/podman.sock", "fastasfuck"))
+		newPodman(dir+"/podman.sock", "faf"))
 	must(t, err)
 	server := httptest.NewServer(e.app)
 	e.url = server.URL
@@ -290,7 +290,7 @@ func TestStateListsProfiles(t *testing.T) {
 	}
 	_, data := e.do("GET", "/api/state", nil, nil)
 	engine := `"engine":{"status":"stopped","detail":null,"profile":"alpha","since":null,"exit_code":null,` +
-		`"stale":false,"runtime":"podman","target":"fastasfuck","container":"fastasfuck","checker_ok":true}`
+		`"stale":false,"runtime":"podman","target":"faf","container":"faf","checker_ok":true}`
 	alpha := fmt.Sprintf(`"name":"alpha","model_id":"alpha-model","weights":"%s/weights.faf","weights_ok":true,`+
 		`"weights_bytes":100,"missing":[]`, e.models)
 	for _, want := range []string{engine, alpha, `"missing":["ngram"]`, `"env":{"deploy_mode":"container"`} {
@@ -404,7 +404,7 @@ func TestCheckerMessage(t *testing.T) {
 	e := newEnv(t, time.Second)
 	for text, want := range map[string]string{
 		"port = 70000\n":      "config file alpha.conf:1: port = 70000 is out of range [1, 65535]",
-		"#\nbogus-key = 1\n":  "config file alpha.conf:2: unknown key 'bogus-key'; see fastasfuck_server --help",
+		"#\nbogus-key = 1\n":  "config file alpha.conf:2: unknown key 'bogus-key'; see faf-server --help",
 		"mtp-margin = wide\n": `config file alpha.conf:1: mtp-margin = "wide" is not a number`,
 	} {
 		body := map[string]any{"version": e.version("alpha"), "text": text}
@@ -794,7 +794,7 @@ func TestSeedsAnEmptyDirectory(t *testing.T) {
 	if !slices.Equal(a.names(), []string{"mistral5-nano", "qwen3.8-flash-next", "qwen4-35b-a3b"}) || a.active() != "mistral5-nano" {
 		t.Fatal(a.names(), a.active())
 	}
-	want, err := os.ReadFile("../deploy/fastasfuck-server.mistral5-nano.conf")
+	want, err := os.ReadFile("../deploy/faf-server.mistral5-nano.conf")
 	must(t, err)
 	got, err := os.ReadFile(a.activeConf())
 	must(t, err)

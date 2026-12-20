@@ -68,7 +68,7 @@ The bundled preset (`Rank-3` piecewise `L16+L24+L32`, `L10..L36`, `attn_w = 1.2`
 
 ---
 
-## 5. Serving Configuration (`deploy/fastasfuck-server.mistral5-nano.conf`)
+## 5. Serving Configuration (`deploy/faf-server.mistral5-nano.conf`)
 
 ```ini
 weights = /models/NemoChonk-Nano-95B-A7B-Preview-faf/weights_speedy_ht4.faf

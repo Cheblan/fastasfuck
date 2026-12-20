@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
     printf("Config: %s\n", conf_path.c_str());
     fflush(stdout);
 
-    ServerSettings settings(fastasfuck_server_options("/models"));
+    ServerSettings settings(faf_server_options("/models"));
     settings.load({"--config", conf_path});
 
     namespace fs = std::filesystem;

@@ -1905,7 +1905,7 @@ void HttpServer::routes() {
             m.set("id", json::Value::string(id));
             m.set("object", json::Value::string("model"));
             m.set("created", json::Value::integer(started_));
-            m.set("owned_by", json::Value::string("fastasfuck"));
+            m.set("owned_by", json::Value::string("faf"));
             m.set("context_length", json::Value::integer(engine_.capacity()));
             data.push(std::move(m));
         };
@@ -1936,7 +1936,7 @@ void HttpServer::routes() {
         m.set("id", json::Value::string(model_id));
         m.set("object", json::Value::string("model"));
         m.set("created", json::Value::integer(started_));
-        m.set("owned_by", json::Value::string("fastasfuck"));
+        m.set("owned_by", json::Value::string("faf"));
         m.set("context_length", json::Value::integer(engine_.capacity()));
         res.set_content(m.dump(), "application/json");
     });
@@ -1945,7 +1945,7 @@ void HttpServer::routes() {
         const EngineStats s = engine_.stats();
         const std::string fatal = engine_.fatal_error();
         json::Value b = json::Value::object();
-        // After a GpuFatalError: 503 and the error, until the process exits (fastasfuck_server) or forever (no on_fatal).
+        // After a GpuFatalError: 503 and the error, until the process exits (faf-server) or forever (no on_fatal).
         if (!fatal.empty()) res.status = 503;
         // Health status ("ok" or "error" on fatal GPU failure) and "degraded" if startup adapted low-memory settings.
         b.set("status", json::Value::string(!fatal.empty() ? "error" : "ok"));

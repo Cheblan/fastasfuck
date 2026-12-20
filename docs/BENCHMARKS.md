@@ -156,7 +156,7 @@ The engine natively supports incremental session state via `previous_response_id
 sequenceDiagram
     autonumber
     actor Client as Codex CLI / OpenCode 2
-    participant Engine as fastasfuck_server (/v1/responses)
+    participant Engine as faf-server (/v1/responses)
     participant GPU as AMD Strix Halo (128 GB UMA)
 
     Note over Client,Engine: Turn 1: Cold Repository Ingestion (15,000 tokens)

@@ -34,7 +34,7 @@ void test_multi_config_merge_and_precedence() {
     write_file_str(base, "port = 5300\ntotal-slots = 4\nprompt-cache = on\n");
     write_file_str(over, "port = 5399\nprompt-cache = ram\n");
 
-    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    ServerSettings s(faf_server_options("/tmp/models"));
     s.load({"--config", base, "--config", over, "--total-slots", "2"});
 
     FAF_CHECK(s.config_paths().size() == 2, "expected 2 config paths");
@@ -52,7 +52,7 @@ void test_per_file_duplicate_still_fails() {
     const std::string bad = dir.path + "/dup.conf";
     write_file_str(bad, "port = 5300\nport = 5301\n");
 
-    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    ServerSettings s(faf_server_options("/tmp/models"));
     bool threw = false;
     try {
         s.load({"--config", bad});
@@ -67,24 +67,24 @@ void test_per_file_duplicate_still_fails() {
 // path there; the strength has a range.
 void test_lm_head_lora_options() {
     TempDir dir("lmlora");
-    ServerSettings def(fastasfuck_server_options("/tmp/models"));
+    ServerSettings def(faf_server_options("/tmp/models"));
     def.load({});
     FAF_CHECK(def.text("lm-head-lora").empty(), "lm-head-lora must default to off, got '", def.text("lm-head-lora"), "'");
     FAF_CHECK(def.number("lm-head-lora-scale") == 1.0, "lm-head-lora-scale must default to 1");
 
     const std::string conf = dir.path + "/lora.conf";
     write_file_str(conf, "lm-head-lora = /models/fix-lora/peft\nlm-head-lora-scale = 0.8\n");
-    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    ServerSettings s(faf_server_options("/tmp/models"));
     s.load({"--config", conf});
     FAF_CHECK(s.text("lm-head-lora") == "/models/fix-lora/peft", "lm-head-lora read as '", s.text("lm-head-lora"), "'");
     FAF_CHECK(s.number("lm-head-lora-scale") == 0.8, "lm-head-lora-scale read as ", s.number("lm-head-lora-scale"));
-    ServerSettings off(fastasfuck_server_options("/tmp/models"));
+    ServerSettings off(faf_server_options("/tmp/models"));
     off.load({"--config", conf, "--lm-head-lora", "off"});
     FAF_CHECK(off.text("lm-head-lora").empty(), "--lm-head-lora off must override the file");
 
     const auto refused = [&](const std::string &body) {
         write_file_str(conf, body);
-        ServerSettings bad(fastasfuck_server_options("/tmp/models"));
+        ServerSettings bad(faf_server_options("/tmp/models"));
         try {
             bad.load({"--config", conf});
             (void)bad.number("lm-head-lora-scale");
@@ -106,22 +106,22 @@ void test_log_format_option() {
     const std::string conf = dir.path + "/log.conf";
     write_file_str(conf, "log-level = debug\nlog-format = json\n");
 
-    ServerSettings d(fastasfuck_server_options("/tmp/models"));
+    ServerSettings d(faf_server_options("/tmp/models"));
     d.load({});
     FAF_CHECK(d.text("log-format") == "text" && d.setting("log-format").source == "default", "log-format defaults to text");
     FAF_CHECK(parse_log_format(d.text("log-format")) == LogFormat::Text, "the default parses");
 
-    ServerSettings f(fastasfuck_server_options("/tmp/models"));
+    ServerSettings f(faf_server_options("/tmp/models"));
     f.load({"--config", conf});
     FAF_CHECK(f.text("log-format") == "json" && f.setting("log-format").source == "log.conf:2", "log-format from a file");
     FAF_CHECK(parse_log_format(f.text("log-format")) == LogFormat::Json, "json parses");
     FAF_CHECK(parse_log_level(f.text("log-level")) == LogLevel::Debug, "log-level from the same file");
 
-    ServerSettings c(fastasfuck_server_options("/tmp/models"));
+    ServerSettings c(faf_server_options("/tmp/models"));
     c.load({"--config", conf, "--log-format", "text"});
     FAF_CHECK(c.text("log-format") == "text" && c.setting("log-format").source == "flag", "the flag overrides the file");
 
-    ServerSettings bad(fastasfuck_server_options("/tmp/models"));
+    ServerSettings bad(faf_server_options("/tmp/models"));
     bad.load({"--log-format", "xml"});
     bool threw = false;
     try {
@@ -130,7 +130,7 @@ void test_log_format_option() {
         threw = std::string(ex.what()).find("expected text or json") != std::string::npos;
     }
     FAF_CHECK(threw, "an unknown log-format fails startup naming the choices");
-    FAF_CHECK(c.usage("fastasfuck_server").find("--log-format TEXT  (default text)") != std::string::npos,
+    FAF_CHECK(c.usage("faf-server").find("--log-format TEXT  (default text)") != std::string::npos,
                 "--help lists log-format");
     std::printf("  [PASS] test_log_format_option\n");
 }
@@ -141,7 +141,7 @@ void test_secret_options() {
     FAF_CHECK(config_option_secret("api-key"), "api-key is a secret");
     FAF_CHECK(!config_option_secret("model-id"), "model-id is not");
     FAF_CHECK(!config_option_secret("lm-head-lora"), "lm-head-lora is a path, not a secret");
-    for (const ConfigOption &o : fastasfuck_server_options("/tmp/models")) {
+    for (const ConfigOption &o : faf_server_options("/tmp/models")) {
         const std::string &n = o.name;
         const bool looks = n.find("key") != std::string::npos || n.find("token") != std::string::npos ||
                            n.find("secret") != std::string::npos || n.find("password") != std::string::npos;
@@ -179,7 +179,7 @@ void test_tilde_path_expansion() {
                    "prompt-cache-dir = ~\n"
                    "capture-dir = off\n");
 
-    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    ServerSettings s(faf_server_options("/tmp/models"));
     s.load({"--config", "~/tilde.conf"});
     FAF_CHECK(s.text("weights") == dir.path + "/models/w.faf", "weights tilde expansion failed: ", s.text("weights"));
     FAF_CHECK(s.text("lm-head-lora") == dir.path + "/loras/peft", "lm-head-lora tilde expansion failed");
@@ -189,13 +189,13 @@ void test_tilde_path_expansion() {
     // Trailing slash on HOME must not produce double slashes.
     const std::string home_slash = dir.path + "/";
     ::setenv("HOME", home_slash.c_str(), 1);
-    ServerSettings s_slash(fastasfuck_server_options("/tmp/models"));
+    ServerSettings s_slash(faf_server_options("/tmp/models"));
     s_slash.load({"--config", "~/tilde.conf"});
     FAF_CHECK(s_slash.text("weights") == dir.path + "/models/w.faf",
                 "trailing-slash HOME produced bad path: ", s_slash.text("weights"));
 
     // CLI flags also expand ~/.
-    ServerSettings cli(fastasfuck_server_options("/tmp/models"));
+    ServerSettings cli(faf_server_options("/tmp/models"));
     cli.load({"--weights", "~/cli/w.faf", "--lm-head-lora", "off"});
     FAF_CHECK(cli.text("weights") == dir.path + "/cli/w.faf", "CLI weights tilde expansion failed");
     FAF_CHECK(cli.text("lm-head-lora").empty(), "CLI lm-head-lora = off must stay off");
@@ -204,7 +204,7 @@ void test_tilde_path_expansion() {
     const std::string bad_conf = dir.path + "/bad.conf";
     for (const char *bad : {"weights = models/w.faf\n", "weights = ./models/w.faf\n", "weights = ~other/w.faf\n"}) {
         write_file_str(bad_conf, bad);
-        ServerSettings bad_s(fastasfuck_server_options("/tmp/models"));
+        ServerSettings bad_s(faf_server_options("/tmp/models"));
         bool threw = false;
         try {
             bad_s.load({"--config", bad_conf});
@@ -217,7 +217,7 @@ void test_tilde_path_expansion() {
     // Unset HOME must fail cleanly when expanding ~/.
     ::unsetenv("HOME");
     write_file_str(bad_conf, "weights = ~/models/w.faf\n");
-    ServerSettings no_home(fastasfuck_server_options("/tmp/models"));
+    ServerSettings no_home(faf_server_options("/tmp/models"));
     bool threw_home = false;
     try {
         no_home.load({"--config", bad_conf});
@@ -237,7 +237,7 @@ void test_literal_tags_auto() {
     TempDir dir("littags");
     const std::string conf = dir.path + "/lt.conf";
 
-    ServerSettings d(fastasfuck_server_options("/tmp/models"));
+    ServerSettings d(faf_server_options("/tmp/models"));
     d.load({});
     FAF_CHECK(d.setting("literal-tags").value == "auto" && d.setting("literal-tags").source == "default",
                 "literal-tags defaults to auto, got '", d.setting("literal-tags").value, "'");
@@ -249,13 +249,13 @@ void test_literal_tags_auto() {
     for (const char *v : {"on", "off"}) {
         const bool want = std::string(v) == "on";
         write_file_str(conf, std::string("literal-tags = ") + v + "\n");
-        ServerSettings f(fastasfuck_server_options("/tmp/models"));
+        ServerSettings f(faf_server_options("/tmp/models"));
         f.load({"--config", conf});
         FAF_CHECK(f.setting("literal-tags").source == "lt.conf:1", "literal-tags from a file");
         for (bool moe : {true, false})
             FAF_CHECK(f.auto_on("literal-tags", literal_tags_default(moe)) == want, "explicit literal-tags = ", v,
                         " must win over the model default (qwen4moe=", moe, ")");
-        ServerSettings c(fastasfuck_server_options("/tmp/models"));
+        ServerSettings c(faf_server_options("/tmp/models"));
         c.load({"--config", conf, "--literal-tags", "auto"});
         FAF_CHECK(c.setting("literal-tags").source == "flag" &&
                         !c.auto_on("literal-tags", literal_tags_default(true)) &&
@@ -265,7 +265,7 @@ void test_literal_tags_auto() {
 
     const auto refused = [&](const std::vector<std::string> &args, const std::string &body) {
         write_file_str(conf, body);
-        ServerSettings bad(fastasfuck_server_options("/tmp/models"));
+        ServerSettings bad(faf_server_options("/tmp/models"));
         try {
             bad.load(args);
         } catch (const std::exception &ex) {
@@ -278,18 +278,18 @@ void test_literal_tags_auto() {
     FAF_CHECK(refused({"--literal-tags", "yes"}, ""), "--literal-tags yes must be refused");
     FAF_CHECK(d.on("text-end-guard"), "default text-end-guard must be on");
     {
-        ServerSettings off(fastasfuck_server_options("/tmp/models"));
+        ServerSettings off(faf_server_options("/tmp/models"));
         off.load({"--text-end-guard", "off"});
         FAF_CHECK(!off.on("text-end-guard"), "--text-end-guard off must set false");
     }
-    FAF_CHECK(d.usage("fastasfuck_server").find("--literal-tags auto|on|off  (default auto)") != std::string::npos,
+    FAF_CHECK(d.usage("faf-server").find("--literal-tags auto|on|off  (default auto)") != std::string::npos,
                 "--help lists literal-tags as auto|on|off");
 
 #ifdef FAF_SOURCE_DIR
     FAF_CHECK(d.integer("chunk") == 8192, "default chunk must be 8192, got ", d.integer("chunk"));
-    for (const char *f : {"/deploy/fastasfuck-server.conf", "/deploy/fastasfuck-server.qwen3.8-flash-next.conf",
-                          "/deploy/fastasfuck-server.qwen4-35b-a3b.conf"}) {
-        ServerSettings dep(fastasfuck_server_options("/tmp/models"));
+    for (const char *f : {"/deploy/faf-server.conf", "/deploy/faf-server.qwen3.8-flash-next.conf",
+                          "/deploy/faf-server.qwen4-35b-a3b.conf"}) {
+        ServerSettings dep(faf_server_options("/tmp/models"));
         dep.load_file(std::string(FAF_SOURCE_DIR) + f);
         FAF_CHECK(dep.setting("literal-tags").value == "auto", f, " must ship literal-tags = auto, has '",
                     dep.setting("literal-tags").value, "'");

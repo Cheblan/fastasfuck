@@ -1,6 +1,6 @@
 #pragma once
 
-// faf: the fastasfuck converted weights format the serving path loads (.faf).
+// faf: the faf converted weights format the serving path loads (.faf).
 // Header + index + data; every tensor already in its kernel's layout. FafWriter writes a planned set of
 // tensors component by component (streaming: the converter never holds more than one tensor), then fills
 // in the hashes; FafFile reads and validates one (mmap, like SafetensorsFile - the pinned bulk load for

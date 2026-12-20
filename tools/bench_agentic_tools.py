@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Agentic Tool-Call & Speculative Decoding Benchmark Suite for fastasfuck.
+Agentic Tool-Call & Speculative Decoding Benchmark Suite for faf.
 
 Evaluates realistic multi-domain agentic tool-calling workflows (opencode/zcode `edit`,
 pi `edit_batch`, Codex `apply_patch`, mini-swe-agent `bash`, parallel exploration,

@@ -94,7 +94,7 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
       return;
     }
     const ok = await saveConfig({ listen_host: listenHost.trim(), listen_port: parsedPort });
-    if (ok) notify?.('Listen settings saved (restart fastasfuck-webui to apply)');
+    if (ok) notify?.('Listen settings saved (restart faf-webui to apply)');
   }
 
   function removeDir(target) {
@@ -118,7 +118,7 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
     >
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pb: 1 }}>
         <Typography variant="h6" component="span" sx={{ mr: 'auto' }}>
-          {firstRun ? 'Welcome to fastasfuck' : 'Web UI Setup'}
+          {firstRun ? 'Welcome to faf' : 'Web UI Setup'}
         </Typography>
         <IconButton size="small" aria-label="Close setup" disabled={busy} onClick={onClose}>
           <CloseRounded fontSize="small" />
@@ -178,11 +178,11 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
                 </Button>
               </Box>
               <Typography variant="caption" color="md.onSurfaceVariant">
-                Currently listening on <Box component="span" sx={{ fontFamily: mono }}>{config?.active_listen_host || '—'}:{config?.active_listen_port || '—'}</Box>. Changes apply after restarting <Box component="span" sx={{ fontFamily: mono }}>fastasfuck-webui</Box>.
+                Currently listening on <Box component="span" sx={{ fontFamily: mono }}>{config?.active_listen_host || '—'}:{config?.active_listen_port || '—'}</Box>. Changes apply after restarting <Box component="span" sx={{ fontFamily: mono }}>faf-webui</Box>.
               </Typography>
               {config?.restart_required && (
                 <Alert severity="info">
-                  Saved listen address differs from the running process. Restart fastasfuck-webui to apply.
+                  Saved listen address differs from the running process. Restart faf-webui to apply.
                 </Alert>
               )}
             </Box>

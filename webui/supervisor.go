@@ -1,4 +1,4 @@
-// Supervisor engine runtime over a dedicated fastasfuck-supervisor UNIX socket.
+// Supervisor engine runtime over a dedicated faf-supervisor UNIX socket.
 package main
 
 import (
@@ -39,10 +39,10 @@ func (s *supervisorRuntime) missingMsg() string {
 	return fmt.Sprintf("supervisor socket not found at %s", s.socket)
 }
 func (s *supervisorRuntime) unavailableHint() string {
-	return "sudo systemctl enable --now fastasfuck-server || podman compose up -d"
+	return "sudo systemctl enable --now faf-server || podman compose up -d"
 }
 func (s *supervisorRuntime) missingHint() string {
-	return "ensure fastasfuck-supervisor is running with --socket " + s.socket
+	return "ensure faf-supervisor is running with --socket " + s.socket
 }
 
 func (s *supervisorRuntime) call(method, path string, timeout time.Duration, ok ...int) (int, []byte, error) {

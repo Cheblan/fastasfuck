@@ -1,6 +1,6 @@
 #pragma once
 
-// fastasfuck_server's settings: one table of options drives the command-line
+// faf-server's settings: one table of options drives the command-line
 // flags, the config file and the usage text, so the three can't drift apart.
 //
 // Config file: one `key = value` a line; `#` starts a comment anywhere on a line; blank lines are ignored. Keys are
@@ -89,17 +89,14 @@ private:
     bool help_ = false;
 };
 
-// The served n-gram row cache (16 M rows, ~2.5-3.0 GiB for Q8 tables; deploy/fastasfuck-server.conf matches) - the server's default. The
+// The served n-gram row cache (16 M rows, ~2.5-3.0 GiB for Q8 tables; deploy/faf-server.conf matches) - the server's default. The
 // library's own default (NgramTableRows::kDefaultCacheRows, 2^18) stays for tools and benches.
 constexpr int64_t kServedNgramCacheRows = 16777216;
 
-// fastasfuck_server's option table. models_dir: $FAF_MODELS_DIR (else ~/models/strix-infer), under which the default
+// faf-server's option table. models_dir: $FAF_MODELS_DIR (else ~/models/strix-infer), under which the default
 // paths live. Every default is the served value (the defaults are what a dedicated headless Strix Halo serving a
-// coding agent uses), and deploy/fastasfuck-server.conf lists the same values.
+// coding agent uses), and deploy/faf-server.conf lists the same values.
 std::vector<ConfigOption> faf_server_options(const std::string &models_dir);
-inline std::vector<ConfigOption> fastasfuck_server_options(const std::string &models_dir) {
-    return faf_server_options(models_dir);
-}
 
 // An option whose value is a secret (the API key): the startup config lines print it as ***.
 inline bool config_option_secret(const std::string &name) { return name == "api-key"; }

@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
     std::string q8_tmp_bin = output_dir + "/q8_logits_temp.bin";
 
     std::cout << "=================================================================" << std::endl;
-    std::cout << "  FASTASFUCK GROUND-TRUTH ACCURACY & DIVERGENCE BENCHMARK (PPL/KLD)" << std::endl;
+    std::cout << "  FAF GROUND-TRUTH ACCURACY & DIVERGENCE BENCHMARK (PPL/KLD)" << std::endl;
     std::cout << "=================================================================" << std::endl;
     std::cout << "Q8 Baseline Weights : " << weights_q8 << std::endl;
     std::cout << "Hybrid Q6 Weights   : " << weights_q6 << (uncensor ? "  (+ uncensor projection)" : "") << std::endl;

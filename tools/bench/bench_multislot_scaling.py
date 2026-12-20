@@ -60,7 +60,7 @@ def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str =
     prompt_pool = STANDARD_PROMPTS if include_p4 else [p for p in STANDARD_PROMPTS if p[0] != "P4"]
     pool_label = "ALL (P1-P6)" if include_p4 else "EN (P1-P3, P5-P6; excl. P4)"
     print("=" * 80)
-    print("FASTASFUCK MULTI-SLOT CONCURRENCY BENCHMARK (1, 2, 4 Slots, T=0.6)")
+    print("FAF MULTI-SLOT CONCURRENCY BENCHMARK (1, 2, 4 Slots, T=0.6)")
     print(f"Target Server : {base_url}")
     print(f"Prompt Pool   : {pool_label}")
     print(f"Trials        : n={n_trials} measurement trials per configuration (+ warmup)")
@@ -160,8 +160,8 @@ def run_multislot_benchmark(base_url: str, n_trials: int = 3, output_json: str =
     return report
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="fastasfuck Multi-Slot Concurrency Benchmark")
-    parser.add_argument("--url", default="http://127.0.0.1:5300", help="Base URL of fastasfuck_server")
+    parser = argparse.ArgumentParser(description="faf Multi-Slot Concurrency Benchmark")
+    parser.add_argument("--url", default="http://127.0.0.1:5300", help="Base URL of faf-server")
     parser.add_argument("--trials", type=int, default=3, help="Number of measurement trials (default: 3)")
     parser.add_argument("--output", default="benchmark_multislot_scaling.json", help="Path to save JSON report")
     parser.add_argument("--include-p4", action="store_true", help="Include Russian P4 prompt (for en+ru/all draft filter)")

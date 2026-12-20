@@ -1,6 +1,6 @@
-# fastasfuck-webui container image (talks to fastasfuck-supervisor over Unix socket; no podman.sock).
+# faf-webui container image (talks to faf-supervisor over Unix socket; no podman.sock).
 # Fully offline build: static Go binary + static cfgcheck + built Vite assets on FROM scratch.
-ARG BUILDER_IMAGE=ghcr.io/cheblan/fastasfuck-ci-runner:builder
+ARG BUILDER_IMAGE=ghcr.io/cheblan/faf-ci-runner:builder
 
 FROM ${BUILDER_IMAGE} AS build
 USER root
@@ -8,21 +8,21 @@ WORKDIR /src
 COPY . /src
 
 RUN (cd webui/frontend && npm ci --offline && npm run build) && \
-    (cd webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o /out/fastasfuck-webui .) && \
+    (cd webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o /out/faf-webui .) && \
     g++ -O2 -std=c++20 -static -I. webui/cfgcheck.cpp serve/server_config.cpp -o /out/cfgcheck && \
     mkdir -p /out/profiles /out/run /out/models
 
 FROM scratch AS runtime
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /out/fastasfuck-webui /usr/bin/fastasfuck-webui
-COPY --from=build /out/cfgcheck /usr/libexec/fastasfuck/cfgcheck
-COPY --from=build /src/webui/frontend/dist /usr/share/fastasfuck-webui/static
+COPY --from=build /out/faf-webui /usr/bin/faf-webui
+COPY --from=build /out/cfgcheck /usr/libexec/faf/cfgcheck
+COPY --from=build /src/webui/frontend/dist /usr/share/faf-webui/static
 COPY --from=build /out/profiles /profiles
-COPY --from=build /out/run /run/fastasfuck
+COPY --from=build /out/run /run/faf
 COPY --from=build /out/models /models
-COPY docs/CONFIGURATION.md /usr/share/fastasfuck/CONFIGURATION.md
-COPY deploy/fastasfuck-server*.conf /etc/fastasfuck/
+COPY docs/CONFIGURATION.md /usr/share/faf/CONFIGURATION.md
+COPY deploy/faf-server*.conf /etc/faf/
 
 EXPOSE 5380
-ENTRYPOINT ["/usr/bin/fastasfuck-webui"]
-CMD ["--host=0.0.0.0", "--port=5380", "--runtime=supervisor", "--socket=/run/fastasfuck/control.sock", "--checker=/usr/libexec/fastasfuck/cfgcheck", "--profiles=/profiles", "--models-dir=/models", "--static=/usr/share/fastasfuck-webui/static", "--docs=/usr/share/fastasfuck/CONFIGURATION.md", "--seed=/etc/fastasfuck"]
+ENTRYPOINT ["/usr/bin/faf-webui"]
+CMD ["--host=0.0.0.0", "--port=5380", "--runtime=supervisor", "--socket=/run/faf/control.sock", "--checker=/usr/libexec/faf/cfgcheck", "--profiles=/profiles", "--models-dir=/models", "--static=/usr/share/faf-webui/static", "--docs=/usr/share/faf/CONFIGURATION.md", "--seed=/etc/faf"]

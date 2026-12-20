@@ -121,7 +121,7 @@ def audit_binary(bin_path, max_spills=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Audit compiled gfx1151 HIP kernels for VGPR usage and spills.")
-    parser.add_argument("binary", nargs="?", default="/home/cheblan/fastasfuck/build/strix/fastasfuck_server",
+    parser.add_argument("binary", nargs="?", default="/home/cheblan/faf/build/strix/faf-server",
                         help="Path to ELF binary containing .hip_fatbin")
     parser.add_argument("--max-spills", type=int, default=None,
                         help="Fail with exit code 1 if spilled kernel count exceeds this threshold")

@@ -51,7 +51,7 @@ def main():
     ap.add_argument("--src", default="/mnt/nvme2/NemoChonk-Nano-95B-A7B-Preview")
     ap.add_argument("--hessians", default="/mnt/nvme2/NemoChonk-Nano-95B-A7B-Preview/eval_cache/hessians_32768")
     ap.add_argument("--out", default="/mnt/nvme2/NemoChonk-Nano-95B-A7B-ht4")
-    ap.add_argument("--so", default=os.path.join(PLAYGROUND, "fastasfuck", "build", "strix", "libht_trellis_hip.so"))
+    ap.add_argument("--so", default=os.path.join(PLAYGROUND, "faf", "build", "strix", "libht_trellis_hip.so"))
     ap.add_argument("--beam", type=int, default=128)
     ap.add_argument("--damp", type=float, default=0.01)
     args = ap.parse_args()

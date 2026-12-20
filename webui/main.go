@@ -1,4 +1,4 @@
-// Command webui is the fastasfuck web UI: engine profiles, and the engine lifecycle via Podman, Docker, or systemd.
+// Command webui is the faf web UI: engine profiles, and the engine lifecycle via Podman, Docker, or systemd.
 package main
 
 import (
@@ -58,8 +58,8 @@ func resolveRuntime(rtFlag, socketFlag, container, unit string) (engineRuntime, 
 			}
 			return newPodman(socketFlag, container), nil
 		}
-		if socketExists("/run/fastasfuck/control.sock") {
-			return newSupervisor("/run/fastasfuck/control.sock"), nil
+		if socketExists("/run/faf/control.sock") {
+			return newSupervisor("/run/faf/control.sock"), nil
 		}
 		for _, c := range []struct {
 			kind, path string
@@ -79,7 +79,7 @@ func resolveRuntime(rtFlag, socketFlag, container, unit string) (engineRuntime, 
 		}
 		return newPodman("/run/podman.sock", container), nil
 	case "supervisor":
-		return newSupervisor(pickSocket(socketFlag, "/run/fastasfuck/control.sock")), nil
+		return newSupervisor(pickSocket(socketFlag, "/run/faf/control.sock")), nil
 	case "podman":
 		return newPodman(pickSocket(socketFlag, "/run/podman.sock", podmanUserSock), container), nil
 	case "docker":
@@ -96,9 +96,9 @@ func resolveRuntime(rtFlag, socketFlag, container, unit string) (engineRuntime, 
 func main() {
 	runtimeFlag := flag.String("runtime", "auto", "engine runtime: auto, supervisor, podman, docker, systemd, systemd-user")
 	socket := flag.String("socket", "", "supervisor or Podman/Docker API unix socket")
-	container := flag.String("engine-container", "fastasfuck", "name of the engine container (podman/docker)")
-	unit := flag.String("engine-unit", "fastasfuck-server.service", "systemd unit name (systemd/systemd-user)")
-	engineHost := flag.String("engine-host", "", "optional engine hostname override for health/metrics polling (e.g. fastasfuck)")
+	container := flag.String("engine-container", "faf", "name of the engine container (podman/docker)")
+	unit := flag.String("engine-unit", "faf-server.service", "systemd unit name (systemd/systemd-user)")
+	engineHost := flag.String("engine-host", "", "optional engine hostname override for health/metrics polling (e.g. faf)")
 	profiles := flag.String("profiles", "/profiles", "directory of engine .conf files")
 	checker := flag.String("checker", "/app/cfgcheck", "binary built from cfgcheck.cpp")
 	modelsDir := flag.String("models-dir", "", "optional models directory override for cfgcheck")

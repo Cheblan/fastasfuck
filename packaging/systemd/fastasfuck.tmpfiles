@@ -1,2 +1,0 @@
-d /var/lib/fastasfuck 0750 fastasfuck fastasfuck -
-d /var/lib/fastasfuck/profiles 0770 fastasfuck-webui fastasfuck -

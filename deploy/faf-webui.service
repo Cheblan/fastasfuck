@@ -1,0 +1,23 @@
+[Unit]
+Description=FAF Web UI Control Panel
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/faf
+ExecStart=%h/faf/webui/bin/faf-webui \
+  --runtime systemd-user \
+  --engine-unit faf-server.service \
+  --profiles %h/.config/faf/profiles \
+  --checker %h/faf/webui/bin/cfgcheck \
+  --models-dir /models \
+  --static %h/faf/webui/frontend/dist \
+  --docs %h/faf/docs/CONFIGURATION.md \
+  --seed %h/faf/deploy \
+  --host 0.0.0.0 \
+  --port 5380
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

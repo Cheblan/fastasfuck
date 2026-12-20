@@ -4,7 +4,7 @@
 # Lines from all slots interleave in the log; each carries its request, so this pulls one request back out.
 # At log-level info that is its start and done lines (plus queued / wait / failed, warnings); debug adds the detail.
 #
-#   tools/reqlog.sh 347                        # the journal of the systemd user unit $FAF_UNIT (fastasfuck-server)
+#   tools/reqlog.sh 347                        # the journal of the systemd user unit $FAF_UNIT (faf-server)
 #   FAF_UNIT=faf-prod tools/reqlog.sh 347      # another unit (the dev box's production server, AGENTS.md section 6)
 #   tools/reqlog.sh 347 --since today          # more journalctl arguments
 #   tools/reqlog.sh 347 < /tmp/faf_exp.log     # a log file on stdin (a manual run's stderr)
@@ -15,7 +15,7 @@ set -euo pipefail
 
 usage() {
     echo "usage: $0 <request id> [- | journalctl args...]" >&2
-    echo "  reads the journal of the user unit \$FAF_UNIT (default fastasfuck-server; e.g. FAF_UNIT=faf-prod)," >&2
+    echo "  reads the journal of the user unit \$FAF_UNIT (default faf-server; e.g. FAF_UNIT=faf-prod)," >&2
     echo "  a log file on stdin, a pipe named with -, or the file \$FAF_LOG" >&2
     exit 2
 }
@@ -31,7 +31,7 @@ text="(${lead}|(INF|WRN|ERR|DBG)(${esc}\[0m)? )req=${id} slot="
 json="${lead}\{\"ts\":\"[^\"]*\",\"level\":\"[a-z]+\",\"req\":${id}[,}]"
 pattern="${text}|${json}"
 
-unit=${FAF_UNIT:-fastasfuck-server}
+unit=${FAF_UNIT:-faf-server}
 if [[ -n ${FAF_LOG:-} ]]; then
     source="$FAF_LOG"
     grep -E -- "$pattern" "$FAF_LOG" && exit 0

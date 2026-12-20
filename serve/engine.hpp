@@ -841,7 +841,7 @@ public:
         bool literal_tags = true;
         // Called once, on the worker thread, after a request failed with GpuFatalError (the GPU context is lost, every
         // later request would fail): that request and the queued ones have their error responses, new ones are
-        // refused. fastasfuck_server stops serving and exits non-zero, for its supervisor to restart it. Empty: the
+        // refused. faf-server stops serving and exits non-zero, for its supervisor to restart it. Empty: the
         // engine only refuses.
         std::function<void(const std::string &)> on_fatal;
         // Non-empty: what startup turned down (serve/memory_plan.hpp, low-memory adapt). Startup warns about it, every

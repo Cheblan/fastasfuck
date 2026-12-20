@@ -40,7 +40,7 @@ permissions:
   packages: write
 
 env:
-  IMAGE_NAME: ghcr.io/cheblan/fastasfuck-ci-runner
+  IMAGE_NAME: ghcr.io/cheblan/faf-ci-runner
 
 jobs:
   ensure-images:
@@ -139,7 +139,7 @@ jobs:
         if: steps.plan.outputs.action == 'build_and_push'
         run: |
           set -euo pipefail
-          repo_lc=$(printf '%s' "${{ github.repository_owner }}/fastasfuck-ci-runner" | tr '[:upper:]' '[:lower:]')
+          repo_lc=$(printf '%s' "${{ github.repository_owner }}/faf-ci-runner" | tr '[:upper:]' '[:lower:]')
           tok=$(curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo_lc}:pull" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)
           code="000"

@@ -160,7 +160,7 @@ Setting `uncensor = on` enables runtime refusal-direction projection (`L=31` raw
 
 ---
 
-## 7. Serving Configuration (`deploy/fastasfuck-server.qwen4-35b-a3b.conf`)
+## 7. Serving Configuration (`deploy/faf-server.qwen4-35b-a3b.conf`)
 
 ```ini
 weights = /models/Qwen4-35B-A3B-faf/weights.faf

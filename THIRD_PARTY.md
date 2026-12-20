@@ -1,9 +1,9 @@
 # Third-party material and upstream attribution
 
-fastasfuck is an independent fork of [shawnshekari/strixite](https://github.com/shawnshekari/strixite), licensed under
+faf is an independent fork of [shawnshekari/strixite](https://github.com/shawnshekari/strixite), licensed under
 the GNU Affero General Public License v3.0 (`LICENSE`). Upstream strixite was written from scratch (with other engines
 such as llama.cpp's Qwen support and multi-token-prediction branches studied only as read-only references), and all
-modifications and additions in fastasfuck are likewise distributed under AGPL-3.0 with full commit history preserved.
+modifications and additions in faf are likewise distributed under AGPL-3.0 with full commit history preserved.
 
 What this repository bundles from third parties is listed below, each under its own license. We make a good-faith
 effort to respect every license involved; if you believe something here falls short of a license's terms, please open
@@ -12,7 +12,7 @@ an issue and we will correct it promptly.
 ## cpp-httplib 0.56.0 - MIT
 
 `third_party/cpp-httplib/httplib.h`, by Yuji Hirose, vendored unchanged; its license is in
-`third_party/cpp-httplib/LICENSE`. It serves fastasfuck's HTTP API.
+`third_party/cpp-httplib/LICENSE`. It serves faf's HTTP API.
 
 ## stb_image 2.30 and stb_image_write 1.16 - public domain (or MIT)
 
@@ -23,7 +23,7 @@ GIF, BMP and TGA images; stb_image_write is used only by the tests.
 ## libwebp 1.6.0 (decoder only) - BSD 3-clause, with an additional patent grant
 
 `third_party/libwebp/`, by Google, the decoder subset of the official release (signature-verified; sources listed in
-`third_party/libwebp/README.strix.md`), vendored unchanged; its license is in `third_party/libwebp/COPYING` and the
+`third_party/libwebp/README.faf.md`), vendored unchanged; its license is in `third_party/libwebp/COPYING` and the
 patent grant in `third_party/libwebp/PATENTS`. It decodes WebP images.
 
 ## Unicode Character Database - Unicode License v3
@@ -77,8 +77,8 @@ authorization of the copyright holder.
 
 ## Model weights
 
-The model weights that fastasfuck executes are not distributed as part of this repository. The engine server is licensed under AGPL-3.0, whereas licenses for any served model weights, fine-tunes, tokenizers, and derived checkpoints (such as derivatives of [Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)) are governed separately by their respective original authors and creators. Please consult the corresponding model repositories and authors directly for their specific licensing terms.
+The model weights that faf executes are not distributed as part of this repository. The engine server is licensed under AGPL-3.0, whereas licenses for any served model weights, fine-tunes, tokenizers, and derived checkpoints (such as derivatives of [Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)) are governed separately by their respective original authors and creators. Please consult the corresponding model repositories and authors directly for their specific licensing terms.
 
 ## Build and test dependencies
 
-Not shipped here; each is installed by whoever builds fastasfuck, under its own license: Arch Linux native AMD ROCm packages (`rocm-hip-sdk`, `hip-runtime-amd`, `rocm-llvm`), CMake, Ninja, and GCC C++ standard library.
+Not shipped here; each is installed by whoever builds faf, under its own license: Arch Linux native AMD ROCm packages (`rocm-hip-sdk`, `hip-runtime-amd`, `rocm-llvm`), CMake, Ninja, and GCC C++ standard library.

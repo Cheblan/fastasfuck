@@ -1,0 +1,29 @@
+[Unit]
+Description=FAF LLM Inference Engine Supervisor (AMD Strix Halo gfx1151)
+After=network.target
+
+[Service]
+Type=simple
+User=faf
+Group=faf
+SupplementaryGroups=render video
+RuntimeDirectory=faf
+RuntimeDirectoryMode=0750
+StateDirectory=faf
+CacheDirectory=faf
+ProtectSystem=full
+LimitMEMLOCK=infinity
+LimitNOFILE=1048576
+Environment=HSA_DISABLE_COREDUMP_ON_EXCEPTION=1
+ExecStart=/usr/bin/faf-supervisor \
+  --server /usr/bin/faf-server \
+  --config /var/lib/faf/profiles/.active.conf \
+  --fallback-config /etc/faf/faf-server.conf \
+  --socket /run/faf/control.sock \
+  --socket-mode 0660
+TimeoutStopSec=95
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

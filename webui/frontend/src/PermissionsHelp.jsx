@@ -115,8 +115,8 @@ function CopyBlock({ code, label }) {
 
 export function buildPermissionSnippets({ deployMode, engineUser, webuiUser, hasAllowHelper, weightsPath, cacheDir, promptCache, issues }) {
   const mode = deployMode || 'bare';
-  const eUser = engineUser || (mode === 'systemd' ? 'fastasfuck' : 'user');
-  const wUser = webuiUser || (mode === 'systemd' ? 'fastasfuck-webui' : eUser);
+  const eUser = engineUser || (mode === 'systemd' ? 'faf' : 'user');
+  const wUser = webuiUser || (mode === 'systemd' ? 'faf-webui' : eUser);
   const weightsDir = parentDir(weightsPath) || '/models';
   const effectiveCacheDir = cacheDir || `${parentDir(weightsDir) || '/models'}/prompt-cache`;
   const cacheOn = promptCache === 'on' || promptCache === 'disk' || promptCache === undefined || promptCache === null;
@@ -132,7 +132,7 @@ export function buildPermissionSnippets({ deployMode, engineUser, webuiUser, has
         : ' --no-cache';
       primary.push({
         label: 'Recommended one-liner (ACLs + /home drop-ins)',
-        code: `sudo fastasfuck-allow "${weightsDir}"${cacheFlag}`,
+        code: `sudo faf-allow "${weightsDir}"${cacheFlag}`,
       });
     }
     const targetManual = hasAllowHelper ? manual : primary;
@@ -149,7 +149,7 @@ export function buildPermissionSnippets({ deployMode, engineUser, webuiUser, has
     if (needsProtectHome || homeRoot(weightsPath) || homeRoot(effectiveCacheDir)) {
       targetManual.push({
         label: 'Allow models under /home in both systemd services',
-        code: `sudo systemctl edit fastasfuck-server.service fastasfuck-webui.service\n# add:\n[Service]\nProtectHome=read-only\n\nsudo setfacl -m u:${eUser}:x,u:${wUser}:x "${homePath}"\nsudo systemctl daemon-reload && sudo systemctl restart fastasfuck-server.service fastasfuck-webui.service`,
+        code: `sudo systemctl edit faf-server.service faf-webui.service\n# add:\n[Service]\nProtectHome=read-only\n\nsudo setfacl -m u:${eUser}:x,u:${wUser}:x "${homePath}"\nsudo systemctl daemon-reload && sudo systemctl restart faf-server.service faf-webui.service`,
       });
     }
   } else if (mode === 'container') {

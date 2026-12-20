@@ -1,4 +1,4 @@
-// Command fastasfuck-supervisor supervises fastasfuck_server over a local UNIX socket
+// Command faf-supervisor supervises faf-server over a local UNIX socket
 // with a fixed 5-endpoint control API (status, start, stop, restart, logs).
 package main
 
@@ -587,10 +587,10 @@ func (s *supervisor) handler() http.Handler {
 }
 
 func main() {
-	server := flag.String("server", "/opt/fastasfuck/bin/fastasfuck_server", "path to fastasfuck_server binary")
+	server := flag.String("server", "/opt/faf/bin/faf-server", "path to faf-server binary")
 	config := flag.String("config", "/profiles/.active.conf", "primary engine config path")
 	fallback := flag.String("fallback-config", "", "optional fallback config path if --config is absent")
-	socket := flag.String("socket", "/run/fastasfuck/control.sock", "control UNIX socket path")
+	socket := flag.String("socket", "/run/faf/control.sock", "control UNIX socket path")
 	socketMode := flag.String("socket-mode", "0660", "octal permissions for control socket")
 	autostart := flag.Bool("autostart", true, "start engine automatically on boot if config exists")
 	stopTimeout := flag.Duration("stop-timeout", 90*time.Second, "SIGTERM grace period before SIGKILL")

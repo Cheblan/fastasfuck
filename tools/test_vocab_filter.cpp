@@ -150,7 +150,7 @@ void test_mtp_vocab_removed() {
     }
     FAF_CHECK(throws_containing(
                     [&] {
-                        ServerSettings s(fastasfuck_server_options("/models"));
+                        ServerSettings s(faf_server_options("/models"));
                         s.load({"--config", cfg_path});
                     },
                     "mtp-vocab-filter"),
@@ -159,7 +159,7 @@ void test_mtp_vocab_removed() {
 
     FAF_CHECK(throws_containing(
                     [] {
-                        ServerSettings s(fastasfuck_server_options("/models"));
+                        ServerSettings s(faf_server_options("/models"));
                         s.load({"--mtp-vocab", "65536"});
                     },
                     "mtp-vocab-filter"),

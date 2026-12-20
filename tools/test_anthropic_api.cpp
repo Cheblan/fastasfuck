@@ -400,7 +400,7 @@ void test_refusals() {
 void test_client_bodies() {
     const std::string history =
         R"([{"role":"user","content":[{"type":"text","text":"fix it"}]},)"
-        R"({"role":"assistant","content":[{"type":"thinking","thinking":"look first","signature":"fastasfuck-unsigned"},)"
+        R"({"role":"assistant","content":[{"type":"thinking","thinking":"look first","signature":"faf-unsigned"},)"
         R"({"type":"tool_use","id":"toolu_abc","name":"Read","input":{"file_path":"/a.c"}}]},)"
         R"({"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_abc","content":"int x;"},)"
         R"({"type":"text","text":" "},{"type":"text","text":"<system-reminder>be careful</system-reminder>","cache_control":{"type":"ephemeral"}}]}])";
@@ -542,7 +542,7 @@ void test_stop_reasons_and_body() {
     const json::Value m = J(anthropic_message_body("msg_7", "local", "hmm", "Here.", {call}, result("tool_calls", 30, 10, 7), false));
     message_schema(m, "message body");
     FAF_CHECK(m.dump() == R"({"id":"msg_7","type":"message","role":"assistant","model":"local","content":[)"
-                            R"({"type":"thinking","thinking":"hmm","signature":"fastasfuck-unsigned"},{"type":"text","text":"Here."},)"
+                            R"({"type":"thinking","thinking":"hmm","signature":"faf-unsigned"},{"type":"text","text":"Here."},)"
                             R"({"type":"tool_use","id":"toolu_q","name":"read","input":{"path":"a"}}],"stop_reason":"tool_use",)"
                             R"("stop_sequence":null,"usage":{"input_tokens":20,"cache_creation_input_tokens":0,)"
                             R"("cache_read_input_tokens":10,"output_tokens":7}})",

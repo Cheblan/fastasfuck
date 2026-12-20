@@ -67,7 +67,7 @@ func TestSupervisorRuntimeAndAutoResolve(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	rt, err := resolveRuntime("auto", sock, "fastasfuck", "fastasfuck-server.service")
+	rt, err := resolveRuntime("auto", sock, "faf", "faf-server.service")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,9 +94,9 @@ func TestSupervisorRuntimeAndAutoResolve(t *testing.T) {
 		t.Fatalf("logs() = (%v, %v)", lines, err)
 	}
 
-	a := &app{engineHost: "fastasfuck"}
+	a := &app{engineHost: "faf"}
 	addr, port := a.address([]byte("host = 0.0.0.0\nport = 5301\n"))
-	if addr != "fastasfuck:5301" || port != 5301 {
-		t.Fatalf("address() with engineHost = (%q, %d), want (fastasfuck:5301, 5301)", addr, port)
+	if addr != "faf:5301" || port != 5301 {
+		t.Fatalf("address() with engineHost = (%q, %d), want (faf:5301, 5301)", addr, port)
 	}
 }

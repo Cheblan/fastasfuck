@@ -1,6 +1,6 @@
-# Contributing to fastasfuck
+# Contributing to faf
 
-Thank you for your interest in contributing to **fastasfuck**, a high-throughput, production-grade LLM inference engine engineered specifically for the AMD Strix Halo unified memory architecture (`gfx1151`).
+Thank you for your interest in contributing to **faf**, a high-throughput, production-grade LLM inference engine engineered specifically for the AMD Strix Halo unified memory architecture (`gfx1151`).
 
 We welcome contributions from the community — bug fixes, kernel optimizations, documentation improvements, and architectural features. All contributions are accepted under the project's license, [AGPL-3.0](LICENSE).
 
@@ -50,7 +50,7 @@ Clear, well-crafted documentation is just as essential as fast kernels. High-qua
 ### B. Technical Precision & Ground Truth
 - **Grounded in Reality:** Documentation must strictly reflect the actual codebase, physical hardware limits, and verified benchmark data. Never cite theoretical peak numbers without disclosing operational parameters (e.g. Multi-Token Prediction acceptance rates, context lengths, chunk sizes).
 - **Consistent Terminology:**
-  - Project name: **fastasfuck**
+  - Project name: **faf**
   - Weight format: **`.faf`**
   - Target hardware: **AMD Strix Halo (`gfx1151`, Ryzen AI Max+ 395, 128 GB LPDDR5X-8533)**
   - Baseline environment: **Arch Linux (Linux Kernel 7.3-zen, native `/opt/rocm` packages)**

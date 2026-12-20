@@ -157,12 +157,12 @@ func (a *app) state() any {
 		}
 	}
 	if env.EngineUser == "" && env.DeployMode == "systemd" {
-		env.EngineUser = "fastasfuck"
+		env.EngineUser = "faf"
 	} else if env.EngineUser == "" && env.DeployMode == "bare" {
 		env.EngineUser = env.WebuiUser
 	}
 	if env.DeployMode == "systemd" {
-		_, err := exec.LookPath("fastasfuck-allow")
+		_, err := exec.LookPath("faf-allow")
 		env.HasAllowHelper = (err == nil)
 	}
 	profiles := []profileSummary{}

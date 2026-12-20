@@ -1,4 +1,4 @@
-name: "fastasfuck"
+name: "faf"
 arch: "amd64"
 platform: "linux"
 version: "${VERSION}"
@@ -6,21 +6,21 @@ section: "utils"
 priority: "optional"
 maintainer: "Cheblan <lminener@gmail.com>"
 description: "Production LLM inference engine for AMD Strix Halo (gfx1151) unified memory"
-homepage: "https://github.com/Cheblan/fastasfuck"
+homepage: "https://github.com/Cheblan/faf"
 license: "MIT"
 
 contents:
   # Engine, supervisor, ACL helper, and tools
-  - src: build/stage/bin/fastasfuck_server
-    dst: /usr/bin/fastasfuck_server
+  - src: build/stage/bin/faf-server
+    dst: /usr/bin/faf-server
     file_info:
       mode: 0755
-  - src: build/stage/bin/fastasfuck-supervisor
-    dst: /usr/bin/fastasfuck-supervisor
+  - src: build/stage/bin/faf-supervisor
+    dst: /usr/bin/faf-supervisor
     file_info:
       mode: 0755
-  - src: packaging/scripts/fastasfuck-allow
-    dst: /usr/bin/fastasfuck-allow
+  - src: packaging/scripts/faf-allow
+    dst: /usr/bin/faf-allow
     file_info:
       mode: 0755
   - src: build/stage/bin/inspect_faf
@@ -49,59 +49,59 @@ contents:
       mode: 0755
 
   # Default configs (preserved on upgrade)
-  - src: deploy/fastasfuck-server.conf
-    dst: /etc/fastasfuck/fastasfuck-server.conf
+  - src: deploy/faf-server.conf
+    dst: /etc/faf/faf-server.conf
     type: config|noreplace
     file_info:
       mode: 0644
-  - src: deploy/fastasfuck-server.qwen3.8-flash-next.conf
-    dst: /etc/fastasfuck/fastasfuck-server.qwen3.8-flash-next.conf
+  - src: deploy/faf-server.qwen3.8-flash-next.conf
+    dst: /etc/faf/faf-server.qwen3.8-flash-next.conf
     type: config|noreplace
     file_info:
       mode: 0644
-  - src: deploy/fastasfuck-server.qwen4-35b-a3b.conf
-    dst: /etc/fastasfuck/fastasfuck-server.qwen4-35b-a3b.conf
+  - src: deploy/faf-server.qwen4-35b-a3b.conf
+    dst: /etc/faf/faf-server.qwen4-35b-a3b.conf
     type: config|noreplace
     file_info:
       mode: 0644
-  - src: deploy/fastasfuck-server.mistral5-nano.conf
-    dst: /etc/fastasfuck/fastasfuck-server.mistral5-nano.conf
+  - src: deploy/faf-server.mistral5-nano.conf
+    dst: /etc/faf/faf-server.mistral5-nano.conf
     type: config|noreplace
     file_info:
       mode: 0644
 
   # systemd units, sysusers, tmpfiles
-  - src: packaging/systemd/fastasfuck-server.service
-    dst: /usr/lib/systemd/system/fastasfuck-server.service
+  - src: packaging/systemd/faf-server.service
+    dst: /usr/lib/systemd/system/faf-server.service
     file_info:
       mode: 0644
-  - src: packaging/systemd/fastasfuck.sysusers
-    dst: /usr/lib/sysusers.d/fastasfuck.conf
+  - src: packaging/systemd/faf.sysusers
+    dst: /usr/lib/sysusers.d/faf.conf
     file_info:
       mode: 0644
-  - src: packaging/systemd/fastasfuck.tmpfiles
-    dst: /usr/lib/tmpfiles.d/fastasfuck.conf
+  - src: packaging/systemd/faf.tmpfiles
+    dst: /usr/lib/tmpfiles.d/faf.conf
     file_info:
       mode: 0644
 
   # Presets and docs
   - src: presets
-    dst: /usr/share/fastasfuck/presets
+    dst: /usr/share/faf/presets
     type: tree
   - src: docs/CONFIGURATION.md
-    dst: /usr/share/fastasfuck/CONFIGURATION.md
+    dst: /usr/share/faf/CONFIGURATION.md
     file_info:
       mode: 0644
   - src: docs/DEPLOYMENT.md
-    dst: /usr/share/doc/fastasfuck/DEPLOYMENT.md
+    dst: /usr/share/doc/faf/DEPLOYMENT.md
     file_info:
       mode: 0644
   - src: LICENSE
-    dst: /usr/share/doc/fastasfuck/LICENSE
+    dst: /usr/share/doc/faf/LICENSE
     file_info:
       mode: 0644
   - src: THIRD_PARTY.md
-    dst: /usr/share/doc/fastasfuck/THIRD_PARTY.md
+    dst: /usr/share/doc/faf/THIRD_PARTY.md
     file_info:
       mode: 0644
 

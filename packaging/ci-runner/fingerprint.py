@@ -38,7 +38,7 @@ REPO_FILES = [
 
 
 def fetch_json(url, headers=None):
-    req = urllib.request.Request(url, headers=headers or {"User-Agent": "fastasfuck-ci-fingerprint"})
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": "faf-ci-fingerprint"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -65,7 +65,7 @@ def inspect_remote_tag(image, tag, actor, token):
             return False, ""
         try:
             cfg = json.loads(res.stdout)
-            h = cfg.get("config", {}).get("Labels", {}).get("io.fastasfuck.toolchain_hash", "")
+            h = cfg.get("config", {}).get("Labels", {}).get("io.faf.toolchain_hash", "")
             return True, h
         except Exception:
             return True, ""
@@ -75,7 +75,7 @@ def inspect_remote_tag(image, tag, actor, token):
         return False, ""
     repo = image[len("ghcr.io/"):].lower()
     try:
-        tok_headers = {"User-Agent": "fastasfuck-ci-fingerprint"}
+        tok_headers = {"User-Agent": "faf-ci-fingerprint"}
         if actor and token:
             import base64
             cred = base64.b64encode(f"{actor}:{token}".encode("utf-8")).decode("ascii")
@@ -116,7 +116,7 @@ def inspect_remote_tag(image, tag, actor, token):
         )
         with urllib.request.urlopen(cfg_req, timeout=10) as resp:
             cfg = json.loads(resp.read().decode("utf-8"))
-        h = cfg.get("config", {}).get("Labels", {}).get("io.fastasfuck.toolchain_hash", "")
+        h = cfg.get("config", {}).get("Labels", {}).get("io.faf.toolchain_hash", "")
         return True, h
     except Exception:
         return False, ""
@@ -125,7 +125,7 @@ def inspect_remote_tag(image, tag, actor, token):
 def main():
     parser = argparse.ArgumentParser(description="Compute Arch + GitHub + repo toolchain fingerprint.")
     parser.add_argument("--repo-root", default=".", help="Path to repository root")
-    parser.add_argument("--image", default="ghcr.io/cheblan/fastasfuck-ci-runner", help="OCI image name without tag")
+    parser.add_argument("--image", default="ghcr.io/cheblan/faf-ci-runner", help="OCI image name without tag")
     parser.add_argument("--skip-registry", action="store_true", help="Skip skopeo registry inspection")
     parser.add_argument("--hash-only", action="store_true", help="Print only the 64-char sha256 hash")
     parser.add_argument("--github-output", default="", help="Optional path to append GitHub Actions outputs")
@@ -136,7 +136,7 @@ def main():
         data = fetch_json(f"https://archlinux.org/packages/{repo}/x86_64/{pkg}/json/")
         arch_versions[pkg] = f"{data['pkgver']}-{data['pkgrel']}"
 
-    gh_headers = {"User-Agent": "fastasfuck-ci-fingerprint", "Accept": "application/vnd.github+json"}
+    gh_headers = {"User-Agent": "faf-ci-fingerprint", "Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token:
         gh_headers["Authorization"] = f"Bearer {token}"

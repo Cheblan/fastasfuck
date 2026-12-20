@@ -2,7 +2,7 @@
 
 ## 1. Project Manifesto and Lineage
 
-This repository is **fastasfuck**, an independent, production-grade LLM inference engine engineered specifically for AMD Strix Halo unified memory architecture under heavy, concurrent multi-agent workloads.
+This repository is **faf**, an independent, production-grade LLM inference engine engineered specifically for AMD Strix Halo unified memory architecture under heavy, concurrent multi-agent workloads.
 
 ### Why We Forked
 1. **Rejection of Upstream Closed Development:** Upstream operates via an opaque private repository (`strix-infer`) and periodically dumps monolithic `sync` commits into public GitHub, rejecting community pull requests (`CONTRIBUTING.md: issues only, no pull requests`).

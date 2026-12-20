@@ -278,7 +278,7 @@ const char *error_type(int status) {
 
 // An opaque signature for the thinking blocks: the clients keep a thinking block (and send it back next turn) only
 // with one; nothing here ever checks it.
-constexpr const char *kThinkingSignature = "fastasfuck-unsigned";
+constexpr const char *kThinkingSignature = "faf-unsigned";
 
 std::string tool_id(const std::string &call_id) {
     return "toolu_" + (call_id.rfind("call_", 0) == 0 ? call_id.substr(5) : call_id);

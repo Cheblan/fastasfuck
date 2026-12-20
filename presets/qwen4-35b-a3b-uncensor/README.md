@@ -2,7 +2,7 @@
 
 Runtime refusal-direction projection for `Qwen4-35B-A3B` (`qwen4_moe`) with zero weight edits and zero throughput overhead.
 
-Use it with `uncensor = on` in [`deploy/fastasfuck-server.qwen4-35b-a3b.conf`](../../deploy/fastasfuck-server.qwen4-35b-a3b.conf) or `--uncensor on`: the loader resolves `uncensor_spec.json` next to `weights.faf` first, and otherwise falls back automatically to `presets/qwen4-35b-a3b-uncensor/uncensor_spec.json` next to the binary or source tree (`uncensor_direction.st` must sit next to `uncensor_spec.json`).
+Use it with `uncensor = on` in [`deploy/faf-server.qwen4-35b-a3b.conf`](../../deploy/faf-server.qwen4-35b-a3b.conf) or `--uncensor on`: the loader resolves `uncensor_spec.json` next to `weights.faf` first, and otherwise falls back automatically to `presets/qwen4-35b-a3b-uncensor/uncensor_spec.json` next to the binary or source tree (`uncensor_direction.st` must sit next to `uncensor_spec.json`).
 
 ## Spec Details
 

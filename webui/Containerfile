@@ -1,5 +1,5 @@
-# fastasfuck web UI image. The build context is the repository root:
-#   podman build -t fastasfuck-webui:latest -f webui/Containerfile .
+# faf web UI image. The build context is the repository root:
+#   podman build -t faf-webui:latest -f webui/Containerfile .
 # webui/up.sh builds and runs it.
 
 FROM docker.io/library/node:24-slim AS ui

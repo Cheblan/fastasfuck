@@ -31,14 +31,14 @@ meta = {
     "toolchain_hash": os.environ["TOOLCHAIN_HASH"],
     "arch_packages": versions,
 }
-with open("/etc/fastasfuck-toolchain.json", "w", encoding="utf-8") as f:
+with open("/etc/faf-toolchain.json", "w", encoding="utf-8") as f:
     json.dump(meta, f, indent=2, sort_keys=True)
     f.write("\n")
 EOF
 
-LABEL io.fastasfuck.toolchain_hash="${TOOLCHAIN_HASH}" \
-      io.fastasfuck.role="base" \
-      org.opencontainers.image.source="https://github.com/Cheblan/fastasfuck"
+LABEL io.faf.toolchain_hash="${TOOLCHAIN_HASH}" \
+      io.faf.role="base" \
+      org.opencontainers.image.source="https://github.com/Cheblan/faf"
 
 # --- Target 2: :builder (full CI runner + build/packaging toolchain + offline caches) ---
 FROM base AS builder
@@ -118,7 +118,7 @@ meta = {
     "package_lock_sha256": lock_sha,
     "arch_packages": versions,
 }
-with open("/etc/fastasfuck-toolchain.json", "w", encoding="utf-8") as f:
+with open("/etc/faf-toolchain.json", "w", encoding="utf-8") as f:
     json.dump(meta, f, indent=2, sort_keys=True)
     f.write("\n")
 EOF
@@ -130,9 +130,9 @@ ENV FAF_ROCM_ROOT=/opt/rocm \
     NPM_CONFIG_CACHE=/opt/ci-cache/npm \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
 
-LABEL io.fastasfuck.toolchain_hash="${TOOLCHAIN_HASH}" \
-      io.fastasfuck.role="builder" \
-      org.opencontainers.image.source="https://github.com/Cheblan/fastasfuck"
+LABEL io.faf.toolchain_hash="${TOOLCHAIN_HASH}" \
+      io.faf.role="builder" \
+      org.opencontainers.image.source="https://github.com/Cheblan/faf"
 
 USER 1001
 WORKDIR /home/runner

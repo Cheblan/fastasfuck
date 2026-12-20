@@ -176,8 +176,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Print runner toolchain metadata
-        run: cat /etc/fastasfuck-toolchain.json || true
-      - name: Configure and build fastasfuck_server + tools (gfx1151)
+        run: cat /etc/faf-toolchain.json || true
+      - name: Configure and build faf-server + tools (gfx1151)
         run: |
           if [[ -n "${FAF_CCACHE_URL:-}" ]]; then
             if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
@@ -189,10 +189,10 @@ jobs:
           cmake --preset prod \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build/prod --target fastasfuck_server tools -j"$(nproc)"
+          cmake --build build/prod --target faf-server tools -j"$(nproc)"
       - name: Audit HIP kernels (0 spills required)
         run: |
-          python3 tools/audit_kernels.py build/prod/fastasfuck_server --max-spills 0
+          python3 tools/audit_kernels.py build/prod/faf-server --max-spills 0
           ccache -s
 
   webui-go:
@@ -206,7 +206,7 @@ jobs:
           set -euo pipefail
           g++ -O2 -std=c++20 -I. webui/cfgcheck.cpp serve/server_config.cpp -o /tmp/cfgcheck
           diff -u webui/testdata/help.txt <(/tmp/cfgcheck --help)
-          for f in deploy/fastasfuck-server*.conf; do
+          for f in deploy/faf-server*.conf; do
             /tmp/cfgcheck --config "$f" --print-config >/dev/null
           done
       - name: Go vet and race tests (offline)
@@ -226,8 +226,8 @@ jobs:
       - name: Check baked npm cache freshness
         working-directory: webui/frontend
         run: |
-          cat /etc/fastasfuck-toolchain.json || true
-          baked=$(python3 -c 'import json; print(json.load(open("/etc/fastasfuck-toolchain.json")).get("package_lock_sha256",""))' 2>/dev/null || true)
+          cat /etc/faf-toolchain.json || true
+          baked=$(python3 -c 'import json; print(json.load(open("/etc/faf-toolchain.json")).get("package_lock_sha256",""))' 2>/dev/null || true)
           actual=$(sha256sum package-lock.json | awk '{print $1}')
           if [[ -n "$baked" && "$baked" != "$actual" ]]; then
             echo "::warning::package-lock.json ($actual) differs from runner image ($baked); rebuild toolchain image on main if new npm packages were added."
@@ -244,14 +244,14 @@ jobs:
     runs-on: faf-pr
     steps:
       - uses: actions/checkout@v4
-      - name: Lint packaging scripts and run fastasfuck-allow tests
+      - name: Lint packaging scripts and run faf-allow tests
         run: |
           set -euo pipefail
           for s in packaging/scripts/*.sh; do
             sh -n "$s"
           done
-          bash -n packaging/scripts/fastasfuck-allow
-          packaging/scripts/test_fastasfuck_allow.sh
+          bash -n packaging/scripts/faf-allow
+          packaging/scripts/test_faf_allow.sh
       - name: Validate nfpm configs and stub-build deb/rpm/archlinux
         run: |
           set -euo pipefail
@@ -277,7 +277,7 @@ jobs:
           PY
           if command -v nfpm >/dev/null 2>&1; then
             mkdir -p build/stage/bin build/stage/libexec webui/frontend/dist /tmp/nfpm-smoke
-            for b in fastasfuck_server fastasfuck-supervisor fastasfuck-webui inspect_faf convert_qwen4exp convert_qwen4moe convert_mistral5 convert_ngram_table transcode_ngram_table; do
+            for b in faf-server faf-supervisor faf-webui inspect_faf convert_qwen4exp convert_qwen4moe convert_mistral5 convert_ngram_table transcode_ngram_table; do
               printf '#!/bin/sh\nexit 0\n' > "build/stage/bin/$b"
               chmod 0755 "build/stage/bin/$b"
             done

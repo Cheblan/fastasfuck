@@ -267,7 +267,7 @@ export default function App() {
       >
         <Mark size={48} />
         <Typography variant="caption" sx={{ mt: 0.5, fontWeight: 600 }}>
-          fastasfuck
+          faf
         </Typography>
         <Box component="nav" aria-label="Main" sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, width: '100%', mt: 3, mb: 'auto' }}>
           <Destinations page={page} />
@@ -283,7 +283,7 @@ export default function App() {
       <Box component="header" sx={{ display: { xs: 'flex', sm: 'none' }, alignItems: 'center', gap: 1.5, px: 2, height: 64 }}>
         <Mark size={36} />
         <Typography variant="h5" component="span" sx={{ mr: 'auto' }}>
-          fastasfuck
+          faf
         </Typography>
         <Tooltip title="Repeat setup">
           <IconButton aria-label="Repeat setup" onClick={() => openSetup(0)} sx={{ color: 'md.onSurfaceVariant' }}>

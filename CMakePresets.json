@@ -44,12 +44,12 @@
     {
       "name": "prod",
       "configurePreset": "prod",
-      "targets": ["fastasfuck_server"]
+      "targets": ["faf-server"]
     },
     {
       "name": "test",
       "configurePreset": "test",
-      "targets": ["fastasfuck_server", "tests"]
+      "targets": ["faf-server", "tests"]
     },
     {
       "name": "tools",
@@ -64,12 +64,12 @@
     {
       "name": "profile",
       "configurePreset": "profile",
-      "targets": ["fastasfuck_server"]
+      "targets": ["faf-server"]
     },
     {
       "name": "strix",
       "configurePreset": "strix",
-      "targets": ["fastasfuck_server"]
+      "targets": ["faf-server"]
     }
   ]
 }

@@ -79,7 +79,7 @@ func (f *fakePodman) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	gone := f.gone
 	f.mu.Unlock()
-	what, found := strings.CutPrefix(r.URL.Path, "/containers/fastasfuck/")
+	what, found := strings.CutPrefix(r.URL.Path, "/containers/faf/")
 	if !found || gone {
 		reply(404, map[string]any{"cause": "no such container", "message": "no such container", "response": 404})
 		return
@@ -89,7 +89,7 @@ func (f *fakePodman) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		state := f.state
 		f.mu.Unlock()
-		reply(200, map[string]any{"Name": "/fastasfuck", "State": state})
+		reply(200, map[string]any{"Name": "/faf", "State": state})
 	case r.Method == "GET" && what == "logs":
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
 		w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")

@@ -1,0 +1,29 @@
+[Unit]
+Description=FAF Web UI Control Panel
+After=network.target faf-server.service
+
+[Service]
+Type=simple
+User=faf-webui
+Group=faf
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/faf/profiles /run/faf
+ExecStart=/usr/bin/faf-webui \
+  --runtime supervisor \
+  --socket /run/faf/control.sock \
+  --profiles /var/lib/faf/profiles \
+  --checker /usr/libexec/faf/cfgcheck \
+  --models-dir /models \
+  --static /usr/share/faf-webui/static \
+  --docs /usr/share/faf/CONFIGURATION.md \
+  --seed /etc/faf \
+  --host 0.0.0.0 \
+  --port 5380
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

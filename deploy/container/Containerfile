@@ -1,23 +1,23 @@
-# fastasfuck release container image: server and tools built natively on Arch Linux for AMD Strix Halo (gfx1151).
+# faf release container image: server and tools built natively on Arch Linux for AMD Strix Halo (gfx1151).
 # Weights are not included in the image - mount your model directory at /models.
 #
 # Run (podman or docker) with writable /models (default prompt-cache-dir = /models/prompt-cache):
-#   podman run -d --name fastasfuck \
+#   podman run -d --name faf \
 #       --device /dev/kfd --device /dev/dri \
 #       --security-opt seccomp=unconfined \
 #       -p 5300:5300 \
 #       -v /path/to/models:/models:rw \
-#       ghcr.io/cheblan/fastasfuck:latest
+#       ghcr.io/cheblan/faf:latest
 #
 # Or keep /models read-only and mount a separate read-write directory for the NVMe prompt cache:
-#   podman run -d --name fastasfuck \
+#   podman run -d --name faf \
 #       --device /dev/kfd --device /dev/dri \
 #       --security-opt seccomp=unconfined \
 #       -p 5300:5300 \
 #       -v /path/to/models:/models:ro \
 #       -v /path/to/prompt-cache:/cache:rw \
-#       ghcr.io/cheblan/fastasfuck:latest \
-#       --config /opt/fastasfuck/fastasfuck-server.conf --prompt-cache-dir /cache
+#       ghcr.io/cheblan/faf:latest \
+#       --config /opt/faf/faf-server.conf --prompt-cache-dir /cache
 #
 # Notes:
 #   - prompt-cache = on requires a writable prompt-cache-dir on a filesystem supporting O_DIRECT (NVMe/ext4/xfs/btrfs).
@@ -25,10 +25,10 @@
 #     --prompt-cache ram (RAM-only) / --prompt-cache off.
 #   - On SELinux hosts (Fedora/RHEL), append :Z to -v mounts (e.g. -v /path/to/models:/models:rw,Z).
 #   - Override config cleanly by mounting your own overlay conf and chaining --config:
-#     --config /opt/fastasfuck/fastasfuck-server.conf --config /etc/fastasfuck/my.conf
+#     --config /opt/faf/faf-server.conf --config /etc/faf/my.conf
 
-ARG BUILDER_IMAGE=ghcr.io/cheblan/fastasfuck-ci-runner:builder
-ARG BASE_IMAGE=ghcr.io/cheblan/fastasfuck-ci-runner:base
+ARG BUILDER_IMAGE=ghcr.io/cheblan/faf-ci-runner:builder
+ARG BASE_IMAGE=ghcr.io/cheblan/faf-ci-runner:base
 
 # --- Stage 1: Build ---
 FROM ${BUILDER_IMAGE} AS build
@@ -43,22 +43,22 @@ RUN cmake --preset prod && \
     cmake --build --preset tools
 
 # Stage binaries and configs
-RUN mkdir -p /opt/fastasfuck/bin /opt/fastasfuck/share && \
-    for b in fastasfuck_server inspect_faf convert_qwen4exp convert_qwen4moe convert_mistral5 convert_ngram_table transcode_ngram_table; do \
+RUN mkdir -p /opt/faf/bin /opt/faf/share && \
+    for b in faf-server inspect_faf convert_qwen4exp convert_qwen4moe convert_mistral5 convert_ngram_table transcode_ngram_table; do \
         test -x build/prod/$b || { echo "Containerfile: build/prod/$b missing"; exit 1; }; \
-        cp build/prod/$b /opt/fastasfuck/bin/; \
+        cp build/prod/$b /opt/faf/bin/; \
     done && \
-    (cd /src/webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o /opt/fastasfuck/bin/fastasfuck-supervisor ./cmd/supervisor) && \
-    cp deploy/fastasfuck-server*.conf /opt/fastasfuck/ && \
-    cp -r presets /opt/fastasfuck/ && \
-    cp LICENSE THIRD_PARTY.md /opt/fastasfuck/share/
+    (cd /src/webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o /opt/faf/bin/faf-supervisor ./cmd/supervisor) && \
+    cp deploy/faf-server*.conf /opt/faf/ && \
+    cp -r presets /opt/faf/ && \
+    cp LICENSE THIRD_PARTY.md /opt/faf/share/
 
 # --- Stage 2: Runtime ---
 FROM ${BASE_IMAGE} AS runtime
 
-COPY --from=build /opt/fastasfuck /opt/fastasfuck
+COPY --from=build /opt/faf /opt/faf
 
-ENV PATH=/opt/fastasfuck/bin:/usr/bin:/bin \
+ENV PATH=/opt/faf/bin:/usr/bin:/bin \
     LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/lib/llvm/lib:/usr/lib \
     FAF_MODELS_DIR=/models \
     HSA_DISABLE_COREDUMP_ON_EXCEPTION=1
@@ -66,5 +66,5 @@ ENV PATH=/opt/fastasfuck/bin:/usr/bin:/bin \
 VOLUME /models
 EXPOSE 5300
 
-ENTRYPOINT ["/opt/fastasfuck/bin/fastasfuck_server"]
-CMD ["--config", "/opt/fastasfuck/fastasfuck-server.conf"]
+ENTRYPOINT ["/opt/faf/bin/faf-server"]
+CMD ["--config", "/opt/faf/faf-server.conf"]

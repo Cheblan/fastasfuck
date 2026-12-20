@@ -39,18 +39,18 @@ jobs:
           cmake --preset prod \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build/prod --target fastasfuck_server tools -j"$(nproc)"
-          python3 tools/audit_kernels.py build/prod/fastasfuck_server --max-spills 0
+          cmake --build build/prod --target faf-server tools -j"$(nproc)"
+          python3 tools/audit_kernels.py build/prod/faf-server --max-spills 0
 
           mkdir -p build/stage/bin build/stage/libexec
-          for b in fastasfuck_server inspect_faf convert_qwen4exp convert_qwen4moe convert_mistral5 convert_ngram_table transcode_ngram_table; do
+          for b in faf-server inspect_faf convert_qwen4exp convert_qwen4moe convert_mistral5 convert_ngram_table transcode_ngram_table; do
             cp "build/prod/$b" build/stage/bin/
           done
 
           g++ -O2 -std=c++20 -static-libstdc++ -static-libgcc -I. webui/cfgcheck.cpp serve/server_config.cpp -o build/stage/libexec/cfgcheck
 
-          (cd webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o ../build/stage/bin/fastasfuck-supervisor ./cmd/supervisor)
-          (cd webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o ../build/stage/bin/fastasfuck-webui .)
+          (cd webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o ../build/stage/bin/faf-supervisor ./cmd/supervisor)
+          (cd webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o ../build/stage/bin/faf-webui .)
           (cd webui/frontend && npm ci --offline && npm run build)
 
       - name: Upload staged package files
@@ -154,8 +154,8 @@ jobs:
           trap 'rm -f "$HOME/.docker/config.json"' EXIT
 
           OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
-          ENGINE_IMG="ghcr.io/${OWNER}/fastasfuck"
-          WEBUI_IMG="ghcr.io/${OWNER}/fastasfuck-webui"
+          ENGINE_IMG="ghcr.io/${OWNER}/faf"
+          WEBUI_IMG="ghcr.io/${OWNER}/faf-webui"
 
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             VER="${{ needs.packages.outputs.version }}"

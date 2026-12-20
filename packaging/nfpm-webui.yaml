@@ -1,31 +1,31 @@
-name: "fastasfuck-webui"
+name: "faf-webui"
 arch: "amd64"
 platform: "linux"
 version: "${VERSION}"
 section: "web"
 priority: "optional"
 maintainer: "Cheblan <lminener@gmail.com>"
-description: "Web UI control panel for FastAsFuck inference engine"
-homepage: "https://github.com/Cheblan/fastasfuck"
+description: "Web UI control panel for FAF inference engine"
+homepage: "https://github.com/Cheblan/faf"
 license: "MIT"
 
 depends:
-  - fastasfuck
+  - faf
 
 contents:
-  - src: build/stage/bin/fastasfuck-webui
-    dst: /usr/bin/fastasfuck-webui
+  - src: build/stage/bin/faf-webui
+    dst: /usr/bin/faf-webui
     file_info:
       mode: 0755
   - src: build/stage/libexec/cfgcheck
-    dst: /usr/libexec/fastasfuck/cfgcheck
+    dst: /usr/libexec/faf/cfgcheck
     file_info:
       mode: 0755
   - src: webui/frontend/dist
-    dst: /usr/share/fastasfuck-webui/static
+    dst: /usr/share/faf-webui/static
     type: tree
-  - src: packaging/systemd/fastasfuck-webui.service
-    dst: /usr/lib/systemd/system/fastasfuck-webui.service
+  - src: packaging/systemd/faf-webui.service
+    dst: /usr/lib/systemd/system/faf-webui.service
     file_info:
       mode: 0644
 

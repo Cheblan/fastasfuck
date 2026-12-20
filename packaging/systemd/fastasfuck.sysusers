@@ -1,6 +1,0 @@
-g fastasfuck -
-u fastasfuck - "FastAsFuck inference engine" /var/lib/fastasfuck
-u fastasfuck-webui - "FastAsFuck Web UI" /var/lib/fastasfuck
-m fastasfuck-webui fastasfuck
-m fastasfuck render
-m fastasfuck video

@@ -7,7 +7,7 @@ across 40 layers on 100+100 collect prompts and 40+40 held-out prompts (50/50
 thinking-on / thinking-off), computes per-layer orthogonalized refusal directions in
 FP64, scores held-out Cohen's d & AUROC, and writes:
   - uncensor_direction.st  (FP32 tensor "r" of shape [2048])
-  - uncensor_spec.json     (40-layer triangular schedule for fastasfuck uncensor=on)
+  - uncensor_spec.json     (40-layer triangular schedule for faf uncensor=on)
 """
 
 import argparse

@@ -52,7 +52,7 @@ func (s *systemdRuntime) missingHint() string {
 	if s.user {
 		return "systemctl --user daemon-reload && systemctl --user enable " + s.unit
 	}
-	return "sudo cp deploy/fastasfuck-server.service /etc/systemd/system/ && sudo systemctl daemon-reload"
+	return "sudo cp deploy/faf-server.service /etc/systemd/system/ && sudo systemctl daemon-reload"
 }
 
 func (s *systemdRuntime) ctlArgs(rest ...string) []string {

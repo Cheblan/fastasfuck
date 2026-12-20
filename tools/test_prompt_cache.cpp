@@ -273,7 +273,7 @@ void test_evict_only_mode() {
 }
 
 void test_config_options() {
-    ServerSettings s(fastasfuck_server_options("/tmp/models"));
+    ServerSettings s(faf_server_options("/tmp/models"));
     FAF_CHECK(s.text("prompt-cache") == "on", "default prompt-cache should be 'on'");
     FAF_CHECK(s.number("prompt-cache-idle-s") == 300.0, "default prompt-cache-idle-s should be 300");
 

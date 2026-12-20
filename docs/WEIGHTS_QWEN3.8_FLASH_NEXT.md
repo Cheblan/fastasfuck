@@ -2,13 +2,13 @@
 
 > Looking for **`Qwen4-35B-A3B`**? See [`WEIGHTS_QWEN4_35B_A3B.md`](WEIGHTS_QWEN4_35B_A3B.md).
 
-This document specifies the exact quantization geometry, `.faf` binary layout, calibration pipeline, and **best practices for quantizing custom weights** (fine-tunes, ThinkingCap / Swift / Qwen 3.8-Flash-Next derivatives) for the **fastasfuck** inference engine on AMD Strix Halo silicon (Ryzen AI Max+ 395, `gfx1151`, 128 GB Unified LPDDR5X-8533).
+This document specifies the exact quantization geometry, `.faf` binary layout, calibration pipeline, and **best practices for quantizing custom weights** (fine-tunes, ThinkingCap / Swift / Qwen 3.8-Flash-Next derivatives) for the **faf** inference engine on AMD Strix Halo silicon (Ryzen AI Max+ 395, `gfx1151`, 128 GB Unified LPDDR5X-8533).
 
 ---
 
 ## 1. Executive Summary: Hybrid Q6 / Q4 / Q8 + Calibrated FP64 ActOrder GPTQ
 
-- **Weights Container Format:** `.faf` v4 (FastAsFuck unified memory tensor package). Full drop-in compatibility with legacy `.strixw` files and standalone calibrated `weights.faf` replacements (`70,337,409,024` bytes / **`65.51 GiB`**).
+- **Weights Container Format:** `.faf` v4 (FAF unified memory tensor package). Full drop-in compatibility with legacy `.strixw` files and standalone calibrated `weights.faf` replacements (`70,337,409,024` bytes / **`65.51 GiB`**).
 - **Target Baseline Model:** Qwen 3.8-Flash-Next (`125B–128.4B` total MoE parameters / `~6B` active per token, 48 hybrid layers: 36 GDN + 12 QSA, 512 routed experts top-10 + 1 shared expert, `mtp.layers.0`).
 - **Zero-Overhead Calibration (`static_groups=True`):** Calibrating the three `q4g128` modules (`gdn_in`, `exp_gu`, `exp_down` — **63.54 GiB**, holding >95% of quantization variance) via **FP64 ActOrder GPTQ + Empirical Bayes Shrinkage** cuts held-out KLD vs. BF16 by **`-30.7%`** (`0.031249 → 0.021643`, and `0.021547` in full-FP64 cross-check) with **exact byte parity, zero `g_idx` gather overhead, and identical HIP WMMA kernel throughput**.
 - **Prompt Cache Isolation:** Calibrated weights embed `"calibration"` JSON metadata and `"prebuilt_fingerprint"` in the `.faf` v4 header. `Qwen4ExpBackend::state_fingerprint()` (`serve/qwen_session_backend.cpp`) appends `cal-<prebuilt_fingerprint>` to `.pcache` and `mtp_calib_cache.json` keys so calibrated and uncalibrated weights never collide.
@@ -111,7 +111,7 @@ In addition to the 14 layout fields:
    ```
 
 4. **Run Sterile A/B Verification (`AGENTS.md` Standard):**
-   Start `fastasfuck_server` with **`--prompt-cache off`** (never `--prompt-cache-gib 0`, which can purge cached `.pcache` files on disk!) and run:
+   Start `faf-server` with **`--prompt-cache off`** (never `--prompt-cache-gib 0`, which can purge cached `.pcache` files on disk!) and run:
    ```bash
    python3 -u tools/bench/bench_ab_quant.py \
      --url http://127.0.0.1:5300 \
@@ -176,7 +176,7 @@ Every method below was implemented and evaluated identically across all 48 layer
 
 ## 5. Serving Configuration
 
-In `deploy/fastasfuck-server.qwen3.8-flash-next.conf`:
+In `deploy/faf-server.qwen3.8-flash-next.conf`:
 
 ```ini
 # Path to packed .faf weights (RTN or calibrated GPTQ drop-in)
