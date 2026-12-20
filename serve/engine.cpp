@@ -1385,11 +1385,13 @@ void Engine::run(Job &job, Slot &sl) {
         LogitMasks row_masks;  // the masks of the forward being made (kept alive across the call)
         // The request's logit bias rides along on every sampled forward (LogitMasks::bias), with or without masks.
         const bool biased = req.logit_bias != nullptr && !req.logit_bias->empty();
+        const Sampler *live_sampler = &probe_sampler;
         const auto masks_for = [&](const std::vector<int32_t> &pending) -> const LogitMasks * {
             if (!so && !biased && !shortlist) return nullptr;
             row_masks = so ? so->masks_for(pending) : LogitMasks{};
             if (biased) row_masks.bias = req.logit_bias;
             row_masks.shortlist = shortlist_spec;
+            row_masks.shortlist_sampler = shortlist ? live_sampler : nullptr;
             return &row_masks;
         };
         // A chunk ends at the backend's max chunk, and at the turn / user-start / system snapshot points.
@@ -1567,6 +1569,7 @@ void Engine::run(Job &job, Slot &sl) {
         } decoding{*this, sl, sl.proxy.get(), t_first};
 
         Sampler sampler(req.sampling, tok_.size());
+        live_sampler = &sampler;
         OutputParser::Config parser_cfg = req.parser;
         // Literal tags (config literal-tags) - not under a response_format grammar, whose think-block end is the token.
         parser_cfg.literal_tags = options_.literal_tags && !so;

@@ -670,13 +670,19 @@ public:
     // ahead of logits_topk - in runs' order: row0 ascending, a run's ids ascending, runs' row ranges disjoint, every
     // row range inside that forward's n_logits (checked there); copied here into a pinned buffer like the masks.
     void want_candidates(int64_t n_valid, const uint32_t *masks = nullptr, int64_t mask_rows = 0, int64_t mask_words = 0,
-                         const kernels::LogitBiasEntry *bias = nullptr, int64_t bias_n = 0);
+                         const kernels::LogitBiasEntry *bias = nullptr, int64_t bias_n = 0, bool shortlist = false);
     struct Candidates {
         int64_t rows = 0;
         std::vector<kernels::LogitCand> cand;  // [rows, kernels::kLogitCands]
         std::vector<uint32_t> nan;             // [rows]
+        int64_t sl_cap = 0;                    // > 0 when 2-stage shortlist was captured
+        std::vector<float> sl_v;
+        std::vector<int32_t> sl_id;
+        std::vector<int32_t> sl_cnt;
+        std::vector<int32_t> sl_thr24;
     };
     const Candidates &candidates() const { return cand_host_; }  // from the last forward that wanted them
+    std::vector<float> last_full_logits();  // recompute full rows from last_logits_src_ on shortlist fallback/audit
     // Draft verification without a snapshot copy: forward_verify is forward() writing the GDN states into a spare
     // set (the ones before it kept); then exactly one of keep_verify() (the spare set becomes current: as if it were
     // forward()) or drop_verify() (the session is back where it was before the call - position, GDN, PLE, indexer
@@ -999,6 +1005,9 @@ private:
     // logits, into cand_host_.
     std::vector<float> read_back(size_t n_floats, const char *what, int64_t n_cand_rows = 0);
     int64_t cand_n_valid_ = 0;  // want_candidates() for the next forward; 0 = full rows
+    bool want_shortlist_ = false;
+    DeviceBuffer<uint8_t> last_logits_src_buf_;
+    int64_t last_n_logits_ = 0;
     // Structured-output masks for the next forward (want_candidates): mask_rows_ rows of mask_words_ in mask_host_
     // (pinned), uploaded into mask_dev_ by that forward. The pinned buffer is written again only after the event of
     // its last upload completed (an ungated pinned-buffer reuse corrupted transfers on gfx1151, measured). Both

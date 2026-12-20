@@ -85,6 +85,7 @@ public:
     // Vision: the model carries the tower when it was built with a vision.faf; the image
     // forward mirrors rows_of, with the block's triples set first (the session checks the continuation).
     bool has_vision() const override { return model_.has_vision(); }
+    bool supports_shortlist() const override { return model_.has_lm_head_2s(); }
     int64_t max_positions() const override { return model_.dims().max_positions(); }
     LogitRows forward_image_prefill(const std::vector<int32_t> &ids, const PrefillImage &image,
                                     const std::vector<int64_t> &pos3, int64_t n_logits, bool cands,
@@ -230,9 +231,14 @@ private:
     // no bits when no run has any; and every run's logit bias as kernel entries over its rows (bias_out).
     LogitMasks batch_masks(const std::vector<VerifyRun> &runs, std::vector<kernels::LogitBiasEntry> &bias_out) const;
     // session_->want_candidates with masks' bits (if any) and bias entries (empty: none).
-    void want_candidates(int64_t n_valid, const LogitMasks *masks, const std::vector<kernels::LogitBiasEntry> &bias);
+    void want_candidates(int64_t n_valid, const LogitMasks *masks, const std::vector<kernels::LogitBiasEntry> &bias,
+                         bool shortlist = false);
     // The same for a one-run forward of n_logits rows: masks' bias (if any) over all of them.
-    void want_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits);
+    void want_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits, bool shortlist = false);
+    bool shortlist_rows(const SamplingParams &p, int64_t at, int64_t rows, int64_t n_valid, LogitRows &out,
+                        const Sampler *sampler = nullptr) const;
+    LogitRows shortlist_or_full(const LogitMasks &masks, int64_t at, int64_t rows, int64_t n_valid,
+                                std::vector<float> &full);
     LogitRows rows_of(const std::vector<int32_t> &ids, int64_t n_logits, bool cands, int64_t n_valid,
                       const LogitMasks *masks, bool verify);
     void build_session();  // session_ + snapshots_ from the settings below (the constructor and renew)

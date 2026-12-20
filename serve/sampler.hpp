@@ -94,6 +94,7 @@ struct LogitMasks {
     // supports_shortlist()): the backend returns the 2-stage head's exact shortlist where it covers them
     // (shortlist_covers), full rows otherwise. Null: plain candidates / full rows as `cands` says.
     std::shared_ptr<const SamplingParams> shortlist;
+    const class Sampler *shortlist_sampler = nullptr;  // live Sampler (holds gen_counts_) valid during synchronous call
     bool has_bits() const { return rows > 0; }
     bool has_bias() const { return bias != nullptr && !bias->empty(); }
     bool empty() const { return !has_bits() && !has_bias(); }
@@ -134,9 +135,14 @@ public:
     // Whether a row's top kCandidates hold everything these params can draw: greedy, or top_k in 1..kCandidates (no
     // penalties). Anything else - top_k off or above kCandidates, penalties - takes full rows.
     bool takes_candidates() const;
-    // Whether shortlist rows can serve these params (they may still fall back to full rows, per row): T > 0, no
-    // penalties, and min_p > 0 or top_k in 1..kShortlistSupport.
+    // Whether shortlist rows can serve these params (they may still fall back to full rows, per row): T > 0,
+    // non-encouraging penalties (rep >= 1, pres >= 0, freq >= 0), and min_p > 0 or top_k in 1..kShortlistSupport.
     bool shortlist_may_cover() const;
+    // Exact post-penalty coverage check over gathered shortlist rows (with ban_tokens margin of 3 top tokens).
+    bool shortlist_covers(const float *v, const int32_t *id, int64_t m, float preview_cutoff = -1e30f,
+                          float preview_margin = 2.0f) const;
+    bool has_penalties() const { return p_.has_penalties(); }
+    float penalize_logit(int32_t id, float logit) const { return penalize(id, logit); }
     // sample() from a row's top candidates (v / id, m of them, sorted as in LogitRows; m >= kCandidates or every
     // valid id) and whether the row had a NaN: the same result, margin, errors and random draws as sample() on the
     // whole row. Requires takes_candidates(). A masked row (structured output) may end in padding entries

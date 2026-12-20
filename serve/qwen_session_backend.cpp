@@ -12,7 +12,10 @@
 
 #include <algorithm>
 #include <climits>
+#include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -222,17 +225,151 @@ void append_bias(std::vector<kernels::LogitBiasEntry> &out, const LogitMasks *ma
 
 template <typename Traits>
 void QwenSessionBackend<Traits>::want_candidates(int64_t n_valid, const LogitMasks *masks,
-                                      const std::vector<kernels::LogitBiasEntry> &bias) {
+                                      const std::vector<kernels::LogitBiasEntry> &bias, bool shortlist) {
     const bool bits = masks != nullptr && masks->has_bits();
     session_->want_candidates(n_valid, bits ? masks->bits.data() : nullptr, bits ? masks->rows : 0,
-                              bits ? masks->words : 0, bias.empty() ? nullptr : bias.data(), (int64_t)bias.size());
+                              bits ? masks->words : 0, bias.empty() ? nullptr : bias.data(), (int64_t)bias.size(),
+                              shortlist);
 }
 
 template <typename Traits>
-void QwenSessionBackend<Traits>::want_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits) {
+void QwenSessionBackend<Traits>::want_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits,
+                                                 bool shortlist) {
     std::vector<kernels::LogitBiasEntry> bias;
     append_bias(bias, masks, 0, n_logits);
-    want_candidates(n_valid, masks, bias);
+    want_candidates(n_valid, masks, bias, shortlist);
+}
+
+namespace {
+
+bool qwen_shortlist_audit_on() {
+    static const bool on = [] {
+        const char *e = std::getenv("FAF_SHORTLIST_AUDIT");
+        return e != nullptr && e[0] == '1';
+    }();
+    return on;
+}
+
+// Separates Q4->Q8 preview_margin misses (raw logit > u_out) from true penalty formula misses (must be 0).
+void qwen_shortlist_audit(const char *cls, const LogitRows &sl, const std::vector<float> &full, int64_t at,
+                          int64_t vocab, const SamplingParams &p, int64_t n_valid, const Sampler *sampler,
+                          const std::vector<int32_t> &thr24) {
+    static std::atomic<int64_t> rows_seen{0}, rows_missed{0}, formula_miss{0}, margin_miss{0};
+    const bool pen = sampler && sampler->has_penalties();
+    bool any_miss = false;
+    for (int64_t r = 0; r < sl.rows; ++r) {
+        const float *raw = full.data() + (at + r) * vocab;
+        std::vector<float> x((size_t)n_valid);
+        for (int64_t i = 0; i < n_valid; ++i) x[(size_t)i] = pen ? sampler->penalize_logit((int32_t)i, raw[i]) : raw[i];
+        float preview_cutoff = -1e30f;
+        if ((size_t)(at + r) < thr24.size()) {
+            const uint32_t k = ((uint32_t)thr24[(size_t)(at + r)] << 8) | 0xFFu;
+            const uint32_t u = (k & 0x80000000u) ? (k & 0x7FFFFFFFu) : ~k;
+            std::memcpy(&preview_cutoff, &u, sizeof(preview_cutoff));
+        }
+        const double u_out = (double)preview_cutoff + 2.0;
+
+        float top = -std::numeric_limits<float>::infinity();
+        for (int64_t i = 0; i < n_valid; ++i) top = std::max(top, x[(size_t)i]);
+        std::vector<int32_t> have(sl.cand_id.begin() + r * sl.cands, sl.cand_id.begin() + (r + 1) * sl.cands);
+        std::sort(have.begin(), have.end());
+        std::vector<int32_t> need;
+        if (p.min_p > 0.0) {
+            const double cut = (double)top + p.temperature * std::log(p.min_p);
+            for (int64_t i = 0; i < n_valid; ++i)
+                if ((double)x[(size_t)i] >= cut) need.push_back((int32_t)i);
+        }
+        if (p.top_k > 0) {
+            std::vector<int32_t> ord((size_t)n_valid);
+            for (int64_t i = 0; i < n_valid; ++i) ord[(size_t)i] = (int32_t)i;
+            const int64_t k = std::min<int64_t>(p.top_k, n_valid);
+            std::partial_sort(ord.begin(), ord.begin() + k, ord.end(),
+                              [&](int32_t a, int32_t b) { return x[(size_t)a] != x[(size_t)b] ? x[(size_t)a] > x[(size_t)b] : a < b; });
+            ord.resize((size_t)k);
+            if (p.min_p > 0.0) {
+                std::sort(ord.begin(), ord.end());
+                std::vector<int32_t> both;
+                std::set_intersection(need.begin(), need.end(), ord.begin(), ord.end(), std::back_inserter(both));
+                need.swap(both);
+            } else {
+                need.swap(ord);
+            }
+        }
+        int64_t f_miss = 0, m_miss = 0;
+        for (int32_t i : need) {
+            if (!std::binary_search(have.begin(), have.end(), i)) {
+                if ((double)raw[i] > u_out) ++m_miss;
+                else ++f_miss;
+            }
+        }
+        ++rows_seen;
+        if (f_miss || m_miss) {
+            ++rows_missed;
+            formula_miss += f_miss;
+            margin_miss += m_miss;
+            any_miss = true;
+        }
+    }
+    const int64_t seen = rows_seen.load();
+    if (any_miss || seen % 512 < (int64_t)sl.rows)
+        std::fprintf(stderr, "[shortlist-audit %s] rows %lld, missed_rows %lld, formula_miss %lld, margin_miss %lld\n",
+                     cls, (long long)seen, (long long)rows_missed.load(),
+                     (long long)formula_miss.load(), (long long)margin_miss.load());
+}
+
+}  // namespace
+
+template <typename Traits>
+bool QwenSessionBackend<Traits>::shortlist_rows(const SamplingParams &p, int64_t at, int64_t rows, int64_t n_valid,
+                                                LogitRows &out, const Sampler *sampler) const {
+    const auto &c = session_->candidates();
+    if (c.sl_cap == 0) return false;
+    const int64_t cap = c.sl_cap;
+    out = LogitRows{};
+    out.rows = rows, out.row = logits_row(), out.cands = cap, out.shortlist = true;
+    out.cand_v.assign((size_t)(rows * cap), -std::numeric_limits<float>::infinity());
+    out.cand_id.assign((size_t)(rows * cap), INT32_MAX);
+    out.nan.assign((size_t)rows, 0);
+    for (int64_t r = 0; r < rows; ++r) {
+        const int64_t src = at + r;
+        if (c.nan[(size_t)src] != 0) return false;
+        const int64_t n = std::min<int64_t>(c.sl_cnt[(size_t)src], cap);
+        std::copy_n(c.sl_v.begin() + src * cap, n, out.cand_v.begin() + r * cap);
+        std::copy_n(c.sl_id.begin() + src * cap, n, out.cand_id.begin() + r * cap);
+        float preview_cutoff = -1e30f;
+        if ((size_t)src < c.sl_thr24.size()) {
+            const uint32_t k = ((uint32_t)c.sl_thr24[(size_t)src] << 8) | 0xFFu;
+            const uint32_t u = (k & 0x80000000u) ? (k & 0x7FFFFFFFu) : ~k;
+            std::memcpy(&preview_cutoff, &u, sizeof(preview_cutoff));
+        }
+        const bool ok = sampler ? sampler->shortlist_covers(out.cand_v.data() + r * cap, out.cand_id.data() + r * cap,
+                                                            cap, preview_cutoff)
+                                : shortlist_covers(p, out.cand_v.data() + r * cap, out.cand_id.data() + r * cap, cap,
+                                                   n_valid, preview_cutoff);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+template <typename Traits>
+LogitRows QwenSessionBackend<Traits>::shortlist_or_full(const LogitMasks &masks, int64_t at, int64_t rows,
+                                                        int64_t n_valid, std::vector<float> &full) {
+    const SamplingParams &p = *masks.shortlist;
+    LogitRows l;
+    if (shortlist_rows(p, at, rows, n_valid, l, masks.shortlist_sampler)) {
+        if (qwen_shortlist_audit_on()) {
+            if (full.empty()) full = session_->last_full_logits();
+            qwen_shortlist_audit(Traits::kClassName, l, full, at, logits_row(), p, n_valid,
+                                 masks.shortlist_sampler, session_->candidates().sl_thr24);
+        }
+        return l;
+    }
+    if (full.empty()) full = session_->last_full_logits();
+    LogitRows f;
+    f.rows = rows, f.row = logits_row();
+    f.full.assign(full.begin() + at * f.row, full.begin() + (at + rows) * f.row);
+    apply_masks(f, masks);
+    return f;
 }
 
 template <typename Traits>
@@ -245,9 +382,14 @@ LogitRows QwenSessionBackend<Traits>::rows_of(const std::vector<int32_t> &ids, i
         if (masks != nullptr) apply_masks(l, *masks);
         return l;
     }
-    want_candidates(n_valid, masks, n_logits);
+    const bool sl = masks != nullptr && masks->shortlist != nullptr;
+    want_candidates(n_valid, masks, n_logits, sl);
     if (verify) session_->forward_verify(ids, n_logits);
     else session_->forward(ids, n_logits);
+    if (sl) {
+        std::vector<float> full;
+        return shortlist_or_full(*masks, 0, n_logits, n_valid, full);
+    }
     return candidate_rows(n_logits);
 }
 
@@ -320,8 +462,13 @@ LogitRows QwenSessionBackend<Traits>::forward_rows(int seq, const std::vector<in
         if (masks != nullptr) apply_masks(l, *masks);
         return l;
     }
-    want_candidates(n_valid, masks, n_logits);
+    const bool sl = masks != nullptr && masks->shortlist != nullptr;
+    want_candidates(n_valid, masks, n_logits, sl);
     session_->forward_batch(run);
+    if (sl) {
+        std::vector<float> full;
+        return shortlist_or_full(*masks, 0, n_logits, n_valid, full);
+    }
     return candidate_rows(n_logits);
 }
 
@@ -381,18 +528,38 @@ std::vector<LogitRows> QwenSessionBackend<Traits>::verify_batch(const std::vecto
         }
         return out;
     }
-    want_candidates(n_valid, &masks, bias);
+    bool any_shortlist = false;
+    for (const VerifyRun &r : runs) any_shortlist |= r.masks != nullptr && r.masks->shortlist != nullptr;
+    want_candidates(n_valid, &masks, bias, any_shortlist);
     session_->forward_batch_verify(batch);
-    const LogitRows all = candidate_rows(rows);
+    const LogitRows all = any_shortlist ? LogitRows{} : candidate_rows(rows);
+    std::vector<float> full;
     int64_t at = 0;
     for (const VerifyRun &r : runs) {
-        const int64_t n = (int64_t)r.ids.size(), K = all.cands;
-        LogitRows l;
-        l.rows = n, l.row = all.row, l.cands = K;
-        l.cand_v.assign(all.cand_v.begin() + at * K, all.cand_v.begin() + (at + n) * K);
-        l.cand_id.assign(all.cand_id.begin() + at * K, all.cand_id.begin() + (at + n) * K);
-        l.nan.assign(all.nan.begin() + at, all.nan.begin() + at + n);
-        out.push_back(std::move(l));
+        const int64_t n = (int64_t)r.ids.size();
+        if (r.masks && r.masks->shortlist) {
+            out.push_back(shortlist_or_full(*r.masks, at, n, n_valid, full));
+        } else if (any_shortlist) {
+            const auto &c = session_->candidates();
+            constexpr int64_t K = kernels::kLogitCands;
+            LogitRows l;
+            l.rows = n, l.row = logits_row(), l.cands = K;
+            l.cand_v.resize((size_t)(n * K)), l.cand_id.resize((size_t)(n * K)), l.nan.resize((size_t)n);
+            for (int64_t i = 0; i < n * K; ++i) {
+                l.cand_v[(size_t)i] = c.cand[(size_t)(at * K + i)].v;
+                l.cand_id[(size_t)i] = c.cand[(size_t)(at * K + i)].id;
+            }
+            for (int64_t i = 0; i < n; ++i) l.nan[(size_t)i] = c.nan[(size_t)(at + i)] != 0;
+            out.push_back(std::move(l));
+        } else {
+            const int64_t K = all.cands;
+            LogitRows l;
+            l.rows = n, l.row = all.row, l.cands = K;
+            l.cand_v.assign(all.cand_v.begin() + at * K, all.cand_v.begin() + (at + n) * K);
+            l.cand_id.assign(all.cand_id.begin() + at * K, all.cand_id.begin() + (at + n) * K);
+            l.nan.assign(all.nan.begin() + at, all.nan.begin() + at + n);
+            out.push_back(std::move(l));
+        }
         at += n;
     }
     return out;

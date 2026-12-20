@@ -283,8 +283,68 @@ bool Sampler::takes_candidates() const {
 }
 
 bool Sampler::shortlist_may_cover() const {
-    if (p_.temperature <= 0 || p_.has_penalties()) return false;
+    if (p_.temperature <= 0) return false;
+    if (p_.repetition_penalty < 1.0 || p_.presence_penalty < 0.0 || p_.frequency_penalty < 0.0) return false;
     return p_.min_p > 0.0 || (p_.top_k >= 1 && p_.top_k <= kShortlistSupport);
+}
+
+bool Sampler::shortlist_covers(const float *v, const int32_t *id, int64_t m, float preview_cutoff,
+                               float preview_margin) const {
+    if (!shortlist_may_cover() || m < 1) return false;
+    const bool pen = p_.has_penalties() && !gen_counts_.empty();
+    const bool has_u = std::isfinite(preview_cutoff) && preview_cutoff > -1e29f;
+    const double u_out = has_u ? ((double)preview_cutoff + (double)preview_margin) : -1e30;
+
+    // Collect valid post-penalty logits. Non-encouraging penalties (rep>=1, pres>=0, freq>=0) can only lower
+    // logits (apply_penalty(v) <= v for all finite v), so any token outside the shortlist still has L'_j <= L_j <= u_out.
+    // Keep room for up to 3 top tokens banned by engine guards (ban_tokens).
+    constexpr int64_t kBanGuard = 3;
+    std::vector<float> vals;
+    vals.reserve((size_t)m);
+    for (int64_t i = 0; i < m; ++i) {
+        if (id[i] < 0 || id[i] >= n_valid_ || !(v[i] > -std::numeric_limits<float>::infinity())) continue;
+        if (v[i] != v[i]) return false;  // NaN: let the full row report it
+        vals.push_back(pen ? penalize(id[i], v[i]) : v[i]);
+    }
+    if (vals.empty()) return false;
+
+    const int64_t need_ref = std::min<int64_t>((int64_t)vals.size(), kBanGuard + 1);
+    const int64_t need_k = (p_.top_k > 0) ? (p_.top_k + kBanGuard) : 0;
+    if (need_k > (int64_t)vals.size()) return false;  // fewer unbanned candidates possible than top_k
+
+    const int64_t part = std::max<int64_t>(need_ref, need_k);
+    if (part < (int64_t)vals.size()) {
+        std::nth_element(vals.begin(), vals.begin() + part - 1, vals.end(), std::greater<float>());
+        std::sort(vals.begin(), vals.begin() + part, std::greater<float>());
+    } else {
+        std::sort(vals.begin(), vals.end(), std::greater<float>());
+    }
+
+    const float ref = vals[(size_t)(need_ref - 1)];  // 4th-best post-penalty (or last if <4)
+    if (!std::isfinite(ref)) return false;
+
+    const bool has_minp = p_.min_p > 0.0;
+    const double cut = has_minp ? ((double)ref + p_.temperature * (std::log(p_.min_p) - 1e-3)) : -1e30;
+    const double kth = (p_.top_k > 0) ? (double)vals[(size_t)(need_k - 1)] : -1e30;
+
+    // Strict '>' prevents tie-breaking mismatches with lower token IDs outside the shortlist.
+    if (has_u) {
+        if (p_.top_k > 0) {
+            const double guard = has_minp ? std::max(kth, cut) : kth;
+            if (!(guard > u_out)) return false;
+        } else {
+            if (!(cut > u_out)) return false;
+        }
+    }
+
+    int64_t support = (int64_t)vals.size();
+    if (has_minp) {
+        support = 0;
+        for (float x : vals)
+            if ((double)x >= cut) ++support;
+    }
+    if (p_.top_k > 0) support = std::min<int64_t>(support, p_.top_k);
+    return support <= kShortlistSupport;
 }
 
 bool shortlist_covers(const SamplingParams &p, const float *v, const int32_t *id, int64_t m, int64_t n_valid,
@@ -328,21 +388,22 @@ int32_t Sampler::sample(const LogitRows &l, int64_t r, float *out_margin) {
                 "Sampler::sample: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " / ", l.nan.size(),
                 " for ", l.rows, " rows of ", l.cands);
     if (l.shortlist) {  // an exact shortlist covering these params (checked by the backend): its truncated softmax
-        FAF_CHECK(p_.temperature > 0 && !p_.has_penalties(), "Sampler::sample: shortlist rows for temperature ",
-                    p_.temperature, (p_.has_penalties() ? " with penalties" : ""));
+        FAF_CHECK(p_.temperature > 0, "Sampler::sample: shortlist rows for temperature ", p_.temperature);
         FAF_CHECK(!l.nan[(size_t)r], "Sampler::sample: NaN logit(s) in the row of ", n_valid_);
         const float *v = l.cand_v.data() + r * l.cands;
         const int32_t *id = l.cand_id.data() + r * l.cands;
+        const bool pen = p_.has_penalties() && !gen_counts_.empty();
         if (out_margin) {
             float a = -std::numeric_limits<float>::infinity(), b = a;
             for (int64_t i = 0; i < l.cands; ++i)
                 if (id[i] >= 0 && id[i] < n_valid_) {
-                    if (v[i] > a) b = a, a = v[i];
-                    else if (v[i] > b) b = v[i];
+                    const float x = pen ? penalize(id[i], v[i]) : v[i];
+                    if (x > a) b = a, a = x;
+                    else if (x > b) b = x;
                 }
             *out_margin = a - b;
         }
-        return draw_from(trunc_dist_from_cands(v, id, l.cands, p_.temperature));
+        return draw_from(trunc_dist_from_cands(v, id, l.cands, p_.temperature, /*apply_pen=*/true));
     }
     return sample_candidates(l.cand_v.data() + r * l.cands, l.cand_id.data() + r * l.cands, l.cands, l.nan[(size_t)r] != 0,
                              out_margin);

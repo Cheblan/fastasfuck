@@ -148,7 +148,8 @@ private:
     LogitRows candidate_rows(int64_t rows) const;
     void prepare_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits, bool shortlist = false);
     // Rows [at, at + rows) of the last forward as shortlist rows, when every one of them covers p (shortlist_covers).
-    bool shortlist_rows(const SamplingParams &p, int64_t at, int64_t rows, int64_t n_valid, LogitRows &out) const;
+    bool shortlist_rows(const SamplingParams &p, int64_t at, int64_t rows, int64_t n_valid, LogitRows &out,
+                        const Sampler *sampler = nullptr) const;
     // A logits forward that asked for shortlist rows: them where they cover, else the exact full rows (masked).
     LogitRows shortlist_or_full(const LogitMasks &masks, int64_t at, int64_t rows, int64_t n_valid,
                                 std::vector<float> &full);
