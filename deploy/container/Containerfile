@@ -60,7 +60,7 @@ COPY --from=build /opt/fastasfuck /opt/fastasfuck
 
 ENV PATH=/opt/fastasfuck/bin:/usr/bin:/bin \
     LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/lib/llvm/lib:/usr/lib \
-    STRIX_MODELS_DIR=/models \
+    FAF_MODELS_DIR=/models \
     HSA_DISABLE_COREDUMP_ON_EXCEPTION=1
 
 VOLUME /models

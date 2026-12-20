@@ -179,8 +179,8 @@ def query_chat_stream(
             usage = frame["usage"]
         if frame.get("timings"):
             timings = frame["timings"]
-        if frame.get("strix"):
-            strix = frame["strix"]
+        if frame.get("faf"):
+            strix = frame["faf"]
 
         choices = frame.get("choices", [])
         if not choices:
@@ -247,7 +247,7 @@ def query_chat_nonstream(
     top_p: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Query /v1/chat/completions without streaming, capturing usage and strix acceleration stats.
+    Query /v1/chat/completions without streaming, capturing usage and faf acceleration stats.
     """
     url = f"{base_url.rstrip('/')}/v1/chat/completions"
     payload: Dict[str, Any] = {
@@ -271,7 +271,7 @@ def query_chat_nonstream(
     wall_sec = end_time - start_time
     usage = resp_data.get("usage", {})
     timings = resp_data.get("timings", {})
-    strix = resp_data.get("strix", {})
+    strix = resp_data.get("faf", {})
     choices = resp_data.get("choices", [])
 
     content = ""

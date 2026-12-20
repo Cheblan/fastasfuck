@@ -1175,7 +1175,7 @@ void Engine::run(Job &job, Slot &sl) {
     bool finished = false;  // finish() ran once: the stats counted, the result delivered (or its delivery was
                             // attempted) - it is never re-counted and never re-delivered
     double cache_load_s = 0;  // the state-restore phase (measured around resume_point); finish() books it
-    int resume_src = kResumeCold;  // where resume_point found the state (strix_agg_resume_total{source})
+    int resume_src = kResumeCold;  // where resume_point found the state (faf_agg_resume_total{source})
     const auto finish = [&](const std::string &reason) {
         if (finished) {  // the catch reached finish a second time: the first one's delivery happened (or threw in
                          // the sink - result_sent then says) - keep the first result, log the second trouble

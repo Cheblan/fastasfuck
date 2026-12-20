@@ -98,7 +98,7 @@ def check_format(samples, types):
     missing = {n for n in {k.split("{")[0] for k in samples}
                if n not in types and not any(t == "histogram" and n.startswith(p + "_") for p, t in types.items())}
     check("format: every name typed", not missing, str(sorted(missing)[:3]))
-    for fam in ("strix_agg_ttft_seconds", "strix_agg_turn_seconds"):
+    for fam in ("faf_agg_ttft_seconds", "faf_agg_turn_seconds"):
         buckets = [(le, v) for k, v in samples.items()
                    if (m := re.match(re.escape(fam) + r"_bucket\{le=\"([^\"]+)\"\}$", k)) and (le := m.group(1))]
         cum = [v for le, v in sorted(buckets, key=lambda x: float("inf") if x[0] == "+Inf" else float(x[0]))]
@@ -112,38 +112,38 @@ def main():
     a1 = chat([{"role": "user", "content": "ping"}], max_tokens=5)
     s0, t0 = parse(metrics_text())
     check_format(s0, t0)
-    check("format: no legacy names", not any(k.startswith(("strix_kv_", "strix_mtp_tuner", "faf_cluster_tau",
-                                                           "strix_verify_", "strix_draft_")) for k in s0))
+    check("format: no legacy names", not any(k.startswith(("faf_kv_", "faf_mtp_tuner", "faf_cluster_tau",
+                                                           "faf_verify_", "faf_draft_")) for k in s0))
 
     # --- case A: one active slot (extends the warmup conversation) ---
     big = "Summarize these notes in one short sentence: " + filler(600, 2)  # > 1024 new tokens
     chat([{"role": "user", "content": "ping"}, {"role": "assistant", "content": a1},
           {"role": "user", "content": big}], max_tokens=150)
     s, _ = parse(metrics_text())
-    populated = get(s, "strix_agg_populated_slots")
+    populated = get(s, "faf_agg_populated_slots")
     check("A: one populated slot", populated == 1, "populated=%s" % populated)
-    agg_tps = get(s, "strix_agg_decode_tokens_per_second")
-    wall_tps = get(s, "strix_wall_decode_tokens_per_second")
-    raw_tps = get(s, "strix_raw_decode_tokens_per_second", slot="0")
+    agg_tps = get(s, "faf_agg_decode_tokens_per_second")
+    wall_tps = get(s, "faf_wall_decode_tokens_per_second")
+    raw_tps = get(s, "faf_raw_decode_tokens_per_second", slot="0")
     check("A: agg == raw{0} == wall decode tps",
           abs(agg_tps - raw_tps) < 1e-6 * max(agg_tps, 1) and abs(agg_tps - wall_tps) < 1e-6 * max(agg_tps, 1),
           "agg %s raw %s wall %s" % (agg_tps, raw_tps, wall_tps))
     check("A: live_tokens_avg == total",
-          get(s, "strix_agg_live_tokens_avg") == get(s, "strix_agg_live_tokens_total"))
-    ttft = get(s, "strix_agg_ttft_seconds_total")
-    parts = sum(get(s, "strix_agg_" + n + "_seconds_total")
+          get(s, "faf_agg_live_tokens_avg") == get(s, "faf_agg_live_tokens_total"))
+    ttft = get(s, "faf_agg_ttft_seconds_total")
+    parts = sum(get(s, "faf_agg_" + n + "_seconds_total")
                 for n in ("queue", "cache_load", "vision", "prefill"))
     check("A: ttft == queue+load+vision+prefill", abs(ttft - parts) < 0.05, "ttft %s parts %s" % (ttft, parts))
-    check("A: 60s window live", get(s, "strix_agg_decode_tokens_per_second_60s") > 0)
+    check("A: 60s window live", get(s, "faf_agg_decode_tokens_per_second_60s") > 0)
     check("A: requests_total == hist _count",
-          sum(get(s, "strix_agg_requests_total", outcome=o) for o in ("ok", "error", "cancelled"))
-          == get(s, "strix_agg_turn_seconds_count"))
+          sum(get(s, "faf_agg_requests_total", outcome=o) for o in ("ok", "error", "cancelled"))
+          == get(s, "faf_agg_turn_seconds_count"))
     # Two sequential requests ran on slot 0 (warmup + this turn): the per-step verify tick must reach the
     # lifetime counters (not just the ring), grow monotonically, and stay in the physical 1..8 band.
-    vs, vs0 = get(s, "strix_agg_mtp_verify_steps_total"), get(s0, "strix_agg_mtp_verify_steps_total")
+    vs, vs0 = get(s, "faf_agg_mtp_verify_steps_total"), get(s0, "faf_agg_mtp_verify_steps_total")
     check("A: verify_steps counted", vs > 0, "vs=%s" % vs)
     check("A: verify_steps monotonic", vs > vs0, "%s -> %s" % (vs0, vs))
-    for name in ("strix_agg_mtp_tokens_per_step", "strix_agg_mtp_tokens_per_step_60s"):
+    for name in ("faf_agg_mtp_tokens_per_step", "faf_agg_mtp_tokens_per_step_60s"):
         v = get(s, name)
         check("A: %s in [1, 8]" % name, v is not None and 1.0 <= v <= 8.0, "value=%s" % v)
 
@@ -158,12 +158,12 @@ def main():
     for t in th:
         t.join()
     s, _ = parse(metrics_text())
-    wall_tps = get(s, "strix_wall_decode_tokens_per_second")
-    conc = get(s, "strix_wall_turn_concurrency")
-    agg_tps = get(s, "strix_agg_decode_tokens_per_second")
+    wall_tps = get(s, "faf_wall_decode_tokens_per_second")
+    conc = get(s, "faf_wall_turn_concurrency")
+    agg_tps = get(s, "faf_agg_decode_tokens_per_second")
     check("B: wall_decode_tps == agg_tps * decode_concurrency",
-          abs(wall_tps - agg_tps * get(s, "strix_wall_decode_concurrency")) < 0.02 * wall_tps,
-          "wall %s vs %s*%s" % (wall_tps, agg_tps, get(s, "strix_wall_decode_concurrency")))
+          abs(wall_tps - agg_tps * get(s, "faf_wall_decode_concurrency")) < 0.02 * wall_tps,
+          "wall %s vs %s*%s" % (wall_tps, agg_tps, get(s, "faf_wall_decode_concurrency")))
     check("B: turn concurrency grew past one slot", conc > 1.2, "conc=%s" % conc)
 
     # --- case C: a tail mutation resumes from the user-turn snapshot ---
@@ -174,13 +174,13 @@ def main():
                          {"role": "assistant", "content": "Noted."},
                          {"role": "user", "content": user2(tail)}]
     chat(msgs(filler(120, 4)), max_tokens=30)
-    before = get(parse(metrics_text())[0], "strix_agg_resume_total", source="vram_user")
+    before = get(parse(metrics_text())[0], "faf_agg_resume_total", source="vram_user")
     chat(msgs(filler(120, 5)), max_tokens=30)  # same history, rewritten tail: divergence at ust
-    after = get(parse(metrics_text())[0], "strix_agg_resume_total", source="vram_user")
+    after = get(parse(metrics_text())[0], "faf_agg_resume_total", source="vram_user")
     check("C: vram_user resume counted", after > before, "%s -> %s" % (before, after))
 
     text = metrics_text()
-    idx = {p: text.find("strix_" + p) for p in ("wall_", "agg_", "turn_", "raw_", "prompt_cache_")}
+    idx = {p: text.find("faf_" + p) for p in ("wall_", "agg_", "turn_", "raw_", "prompt_cache_")}
     check("format: class order wall<agg<turn<raw<cache",
           all(0 <= idx[a] < idx[b] for a, b in zip(list(idx), list(idx)[1:])), str(idx))
 

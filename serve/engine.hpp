@@ -644,7 +644,7 @@ struct GenerationResult {
     // for a result, and the client would otherwise read the turn as finished (serve/output_parser.hpp).
     bool ends_on_written_call = false;
     // What the answer's last line was when it was handed over, if that line is one an answer cannot end on
-    // (serve/engine.cpp::ends_where). Reported on the response as `strix.cut_tail` and counted per shape.
+    // (serve/engine.cpp::ends_where). Reported on the response as `faf.cut_tail` and counted per shape.
     // The guard's veto is only available where the model *asked* to stop and could be refused: a request that spent
     // its budget, or one a provider cut, reaches the client with the same hole in the text and no signal at all.
     // A client that can send a turn asks; the label is what makes asking possible.
@@ -687,7 +687,7 @@ public:
     virtual bool cancelled() = 0;  // polled between chunks and tokens
 };
 
-// Where a request's state came from (strix_agg_resume_total{source}): the live session, a VRAM snapshot (turn end,
+// Where a request's state came from (faf_agg_resume_total{source}): the live session, a VRAM snapshot (turn end,
 // user-turn start, system end), the prompt cache's RAM or disk tier, or nothing at all (cold prefill).
 enum ResumeSource : uint8_t { kResumeLive = 0, kResumeVramTurn, kResumeVramUser, kResumeVramSys, kResumeRam,
                               kResumeDisk, kResumeCold, kResumeSources };

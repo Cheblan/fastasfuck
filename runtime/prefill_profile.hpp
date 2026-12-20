@@ -46,7 +46,7 @@ struct PrefillProfiler {
 
     static bool env_on() {
         static const bool on = [] {
-            const char *v = std::getenv("STRIX_PREFILL_PROFILE");
+            const char *v = std::getenv("FAF_PREFILL_PROFILE");
             return v && v[0] == '1';
         }();
         return on;

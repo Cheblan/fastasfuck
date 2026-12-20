@@ -118,7 +118,7 @@ int64_t clamp_max_tokens(const std::optional<int64_t> &asked, int64_t prompt_tok
 struct ResponseMeta {
     std::string id, model;
     int64_t created = 0;
-    std::string thinking;            // strix.thinking: "on" | "off" | "skipped" (thinking_left_out); empty = not reported
+    std::string thinking;            // faf.thinking: "on" | "off" | "skipped" (thinking_left_out); empty = not reported
     std::string system_fingerprint;  // optional fp_... fingerprint
 };
 // A streamed call (OutputParser::Config::stream_calls) as OpenAI streams one: the first delta with id, type, name

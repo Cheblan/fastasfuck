@@ -30,7 +30,7 @@
       "inherits": "prod",
       "binaryDir": "${sourceDir}/build/profile",
       "cacheVariables": {
-        "STRIX_ROCTX": "ON"
+        "FAF_ROCTX": "ON"
       }
     },
     {

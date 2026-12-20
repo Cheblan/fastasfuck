@@ -126,7 +126,7 @@ jobs:
           cmake --preset prod \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DSTRIX_HOST_ARCH=x86-64
+            -DFAF_HOST_ARCH=x86-64
           cmake --build build/prod --target \
             test_log \
             test_server_config \

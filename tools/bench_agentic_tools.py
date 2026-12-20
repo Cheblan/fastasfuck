@@ -310,7 +310,7 @@ def stream_chat(base_url: str, model: str, messages: list[dict], max_tokens: int
         if ev.get("usage"):
             usage = ev["usage"]
         timings = ev.get("timings") or timings
-        strix = ev.get("strix") or strix
+        strix = ev.get("faf") or strix
         choices = ev.get("choices") or []
         if not choices:
             continue
@@ -466,9 +466,9 @@ def main() -> None:
                 m0 = get_metrics(args.url)
                 r = stream_chat(args.url, args.model, cfg["messages"], 1024, cfg["tools"], cfg["tool_choice"])
                 m1 = get_metrics(args.url)
-                r["mtp_drafted_delta"] = m1.get("strix_agg_mtp_drafted_tokens_total", 0) - m0.get("strix_agg_mtp_drafted_tokens_total", 0)
-                r["mtp_accepted_delta"] = m1.get("strix_agg_mtp_accepted_tokens_total", 0) - m0.get("strix_agg_mtp_accepted_tokens_total", 0)
-                r["forwards_delta"] = m1.get("strix_agg_mtp_verify_steps_total", 0) - m0.get("strix_agg_mtp_verify_steps_total", 0)
+                r["mtp_drafted_delta"] = m1.get("faf_agg_mtp_drafted_tokens_total", 0) - m0.get("faf_agg_mtp_drafted_tokens_total", 0)
+                r["mtp_accepted_delta"] = m1.get("faf_agg_mtp_accepted_tokens_total", 0) - m0.get("faf_agg_mtp_accepted_tokens_total", 0)
+                r["forwards_delta"] = m1.get("faf_agg_mtp_verify_steps_total", 0) - m0.get("faf_agg_mtp_verify_steps_total", 0)
                 runs.append(r)
             toks = [r["tok_s"] for r in runs]
             srv_toks = [r["srv_tok_s"] for r in runs]

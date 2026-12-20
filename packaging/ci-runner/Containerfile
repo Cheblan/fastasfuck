@@ -124,7 +124,7 @@ with open("/etc/fastasfuck-toolchain.json", "w", encoding="utf-8") as f:
 EOF
 RUN rm -rf /home/runner/_diag
 
-ENV STRIX_ROCM_ROOT=/opt/rocm \
+ENV FAF_ROCM_ROOT=/opt/rocm \
     PATH=/opt/rocm/lib/llvm/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     GOMODCACHE=/opt/ci-cache/gomod \
     NPM_CONFIG_CACHE=/opt/ci-cache/npm \

@@ -194,15 +194,15 @@ func fakeEngine(model string, unhealthy bool) http.Handler {
 			}
 			json.NewEncoder(w).Encode(body)
 		case "/metrics":
-			fmt.Fprint(w, "# HELP strix_wall_decode_tokens_per_second_60s Same over the last 60 seconds.\n"+
-				"# TYPE strix_wall_decode_tokens_per_second_60s gauge\n"+
-				"strix_wall_decode_tokens_per_second_60s 81.5\n"+
-				"# HELP strix_agg_requests_total Chat completion requests by outcome.\n"+
-				"# TYPE strix_agg_requests_total counter\n"+
-				"strix_agg_requests_total{outcome=\"ok\"} 3\nstrix_agg_requests_total{outcome=\"error\"} 0\n"+
-				"# TYPE strix_ttft_seconds histogram\n"+
-				"strix_ttft_seconds_bucket{le=\"0.5\"} 1\nstrix_ttft_seconds_bucket{le=\"+Inf\"} 3\n"+
-				"strix_ttft_seconds_sum 2.5\nstrix_ttft_seconds_count 3\nstrix_not_a_number NaN\n")
+			fmt.Fprint(w, "# HELP faf_wall_decode_tokens_per_second_60s Same over the last 60 seconds.\n"+
+				"# TYPE faf_wall_decode_tokens_per_second_60s gauge\n"+
+				"faf_wall_decode_tokens_per_second_60s 81.5\n"+
+				"# HELP faf_agg_requests_total Chat completion requests by outcome.\n"+
+				"# TYPE faf_agg_requests_total counter\n"+
+				"faf_agg_requests_total{outcome=\"ok\"} 3\nfaf_agg_requests_total{outcome=\"error\"} 0\n"+
+				"# TYPE faf_ttft_seconds histogram\n"+
+				"faf_ttft_seconds_bucket{le=\"0.5\"} 1\nfaf_ttft_seconds_bucket{le=\"+Inf\"} 3\n"+
+				"faf_ttft_seconds_sum 2.5\nfaf_ttft_seconds_count 3\nfaf_not_a_number NaN\n")
 		default:
 			http.NotFound(w, r)
 		}

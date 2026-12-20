@@ -25,35 +25,35 @@ const MAX_QUERIED = 200;
 
 // Generation and prefill differ by orders of magnitude, so each gets its own axis and chart.
 const DEFAULTS = {
-  generation: { title: 'Generation', unit: 'tok/s', series: [{ key: 'strix_wall_decode_tokens_per_second_60s' }] },
-  prefill: { title: 'Prefill', unit: 'tok/s', series: [{ key: 'strix_agg_prefill_tokens_total', rate: true }] },
+  generation: { title: 'Generation', unit: 'tok/s', series: [{ key: 'faf_wall_decode_tokens_per_second_60s' }] },
+  prefill: { title: 'Prefill', unit: 'tok/s', series: [{ key: 'faf_agg_prefill_tokens_total', rate: true }] },
   slots: {
     title: 'Slots',
     unit: 'requests',
     series: [
-      { key: 'strix_agg_active_slots', label: 'Active' },
-      { key: 'strix_agg_queue_depth', label: 'Queued' },
+      { key: 'faf_agg_active_slots', label: 'Active' },
+      { key: 'faf_agg_queue_depth', label: 'Queued' },
     ],
   },
-  tokens: { title: 'Live tokens', unit: 'tokens', series: [{ key: 'strix_agg_live_tokens_total' }] },
-  ttft: { title: 'Time to first token', unit: 's', series: [{ key: 'strix_agg_ttft_seconds_avg_60s' }] },
-  mtp: { title: 'MTP', unit: 'tokens/step', series: [{ key: 'strix_agg_mtp_tokens_per_step_60s' }] },
-  cache: { title: 'Prompt cache hits', unit: '%', scale: 100, series: [{ key: 'strix_prompt_cache_hit_rate' }] },
-  mtp_acceptance: { title: 'MTP acceptance rate', unit: '%', scale: 100, series: [{ key: 'strix_agg_mtp_acceptance_rate' }] },
+  tokens: { title: 'Live tokens', unit: 'tokens', series: [{ key: 'faf_agg_live_tokens_total' }] },
+  ttft: { title: 'Time to first token', unit: 's', series: [{ key: 'faf_agg_ttft_seconds_avg_60s' }] },
+  mtp: { title: 'MTP', unit: 'tokens/step', series: [{ key: 'faf_agg_mtp_tokens_per_step_60s' }] },
+  cache: { title: 'Prompt cache hits', unit: '%', scale: 100, series: [{ key: 'faf_prompt_cache_hit_rate' }] },
+  mtp_acceptance: { title: 'MTP acceptance rate', unit: '%', scale: 100, series: [{ key: 'faf_agg_mtp_acceptance_rate' }] },
   mtp_tokens_rate: {
     title: 'MTP drafted vs accepted',
     unit: 'tok/s',
     series: [
-      { key: 'strix_agg_mtp_drafted_tokens_total', rate: true, label: 'Drafted' },
-      { key: 'strix_agg_mtp_accepted_tokens_total', rate: true, label: 'Accepted' },
+      { key: 'faf_agg_mtp_drafted_tokens_total', rate: true, label: 'Drafted' },
+      { key: 'faf_agg_mtp_accepted_tokens_total', rate: true, label: 'Accepted' },
     ],
   },
   arbiter_verify: {
     title: 'Arbiter verify batches vs runs',
     unit: 'ops/s',
     series: [
-      { key: 'strix_arbiter_verify_batches_total', rate: true, label: 'Batches' },
-      { key: 'strix_arbiter_verify_runs_total', rate: true, label: 'Runs' },
+      { key: 'faf_arbiter_verify_batches_total', rate: true, label: 'Batches' },
+      { key: 'faf_arbiter_verify_runs_total', rate: true, label: 'Runs' },
     ],
   },
   cache_memory: {
@@ -61,17 +61,17 @@ const DEFAULTS = {
     unit: 'GiB',
     scale: 2 ** -30,
     series: [
-      { key: 'strix_prompt_cache_ram_bytes', label: 'RAM' },
-      { key: 'strix_prompt_cache_disk_bytes', label: 'Disk' },
+      { key: 'faf_prompt_cache_ram_bytes', label: 'RAM' },
+      { key: 'faf_prompt_cache_disk_bytes', label: 'Disk' },
     ],
   },
-  ple_hit_rate: { title: 'PLE cache hit rate', unit: '%', scale: 100, series: [{ key: 'strix_agg_ple_cache_hit_rate' }] },
+  ple_hit_rate: { title: 'PLE cache hit rate', unit: '%', scale: 100, series: [{ key: 'faf_agg_ple_cache_hit_rate' }] },
   ple_rows_rate: {
     title: 'PLE rows (cached vs read)',
     unit: 'rows/s',
     series: [
-      { key: 'strix_agg_ple_rows_cached_total', rate: true, label: 'Cached' },
-      { key: 'strix_agg_ple_rows_read_total', rate: true, label: 'Read' },
+      { key: 'faf_agg_ple_rows_cached_total', rate: true, label: 'Cached' },
+      { key: 'faf_agg_ple_rows_read_total', rate: true, label: 'Read' },
     ],
   },
 };
@@ -86,23 +86,23 @@ const PRESETS = [
     id: 'slots',
     label: 'Per-Slot',
     charts: [
-      'group:strix_raw_decode_last_tokens_per_second',
-      'group:strix_raw_prefill_last_tokens_per_second',
-      'group:strix_raw_live_tokens',
-      'group:strix_raw_mtp_tokens_per_step',
-      'group:strix_raw_mtp_acceptance_rate',
-      'group:strix_turn_last_ttft_seconds',
+      'group:faf_raw_decode_last_tokens_per_second',
+      'group:faf_raw_prefill_last_tokens_per_second',
+      'group:faf_raw_live_tokens',
+      'group:faf_raw_mtp_tokens_per_step',
+      'group:faf_raw_mtp_acceptance_rate',
+      'group:faf_turn_last_ttft_seconds',
     ],
   },
   {
     id: 'mtp',
     label: 'MTP & Spec',
-    charts: ['mtp', 'mtp_acceptance', 'group:strix_raw_mtp_tokens_per_step', 'mtp_tokens_rate', 'arbiter_verify', 'generation'],
+    charts: ['mtp', 'mtp_acceptance', 'group:faf_raw_mtp_tokens_per_step', 'mtp_tokens_rate', 'arbiter_verify', 'generation'],
   },
   {
     id: 'cache',
     label: 'Cache & PLE',
-    charts: ['cache', 'cache_memory', 'group:strix_agg_resume_total', 'ple_hit_rate', 'group:strix_raw_ple_wait_seconds_total', 'ple_rows_rate'],
+    charts: ['cache', 'cache_memory', 'group:faf_agg_resume_total', 'ple_hit_rate', 'group:faf_raw_ple_wait_seconds_total', 'ple_rows_rate'],
   },
 ];
 
@@ -124,7 +124,7 @@ function inferUnitAndScale(name, rate) {
 
 function prettyName(name) {
   return name
-    .replace(/^strix_(?:agg_|raw_|wall_|turn_)?/, '')
+    .replace(/^faf_(?:agg_|raw_|wall_|turn_)?/, '')
     .replace(/_total$/, '')
     .replace(/_/g, ' ');
 }

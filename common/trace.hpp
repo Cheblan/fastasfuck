@@ -1,7 +1,7 @@
 #pragma once
 
 // ROCTX ranges for profiler timelines (rocprofv3 --marker-trace; Optiq): compiled in only when the build sets
-// STRIX_ROCTX (CMake option, preset strix-roctx). Off - every shipping build - the
+// FAF_ROCTX (CMake option, preset strix-roctx). Off - every shipping build - the
 // macros expand to nothing and their name arguments are never evaluated, so they cost nothing.
 //
 // Ranges are host-side: they mark when the host *enqueued* the work, which runs ahead of the GPU. A kernel's range is
@@ -11,7 +11,7 @@
 //   FAF_TRACE_STAGE(stage);            // a range that moves along a scope: set() pops the last one, pushes
 //   FAF_TRACE_SET(stage, "L3 mixer");  // the next; the last pops at the end of the scope
 
-#if defined(STRIX_ROCTX) && STRIX_ROCTX
+#if defined(FAF_ROCTX) && FAF_ROCTX
 #include <rocprofiler-sdk-roctx/roctx.h>
 
 #include <string>

@@ -1301,7 +1301,7 @@ void Qwen4MoeSession::prepare_positions(Qwen4MoeSeqState &sq, int64_t seq, int64
 }
 
 void Qwen4MoeSession::trace_upload(const UploadTrace &p) const {
-    static const char *dir = std::getenv("STRIX_POS_PROBE");  // read once; tests set it before the session
+    static const char *dir = std::getenv("FAF_POS_PROBE");  // read once; tests set it before the session
     if (dir == nullptr || dir[0] == 0) return;
     const std::string path = std::string(dir) + "/uploads.bin";
     FILE *f = std::fopen(path.c_str(), "ab");

@@ -4,12 +4,12 @@ cmake_minimum_required(VERSION 3.28)
 # Everything here runs before project(): that runs CMake's compiler ABI check, which already compiles and links a
 # trivial C++ program with the compiler and flags chosen below.
 #
-# STRIX_ROCM_ROOT: the ROCm install. Its clang compiles host and device alike. Set it with
-# -DSTRIX_ROCM_ROOT=PATH or the STRIX_ROCM_ROOT environment variable; defaults to Arch Linux native /opt/rocm.
+# FAF_ROCM_ROOT: the ROCm install. Its clang compiles host and device alike. Set it with
+# -DFAF_ROCM_ROOT=PATH or the FAF_ROCM_ROOT environment variable; defaults to Arch Linux native /opt/rocm.
 # The compiler follows from it (lib/llvm/bin/clang++) unless CMAKE_CXX_COMPILER is given.
-if(NOT "$ENV{STRIX_ROCM_ROOT}" STREQUAL "")
-    set(faf_rocm_default "$ENV{STRIX_ROCM_ROOT}")
-    set(faf_rocm_from "the STRIX_ROCM_ROOT environment variable")
+if(NOT "$ENV{FAF_ROCM_ROOT}" STREQUAL "")
+    set(faf_rocm_default "$ENV{FAF_ROCM_ROOT}")
+    set(faf_rocm_from "the FAF_ROCM_ROOT environment variable")
 elseif(EXISTS "/opt/rocm/include/hip/hip_runtime.h")
     set(faf_rocm_default "/opt/rocm")
     set(faf_rocm_from "native system /opt/rocm")
@@ -17,43 +17,43 @@ else()
     set(faf_rocm_default "$ENV{HOME}/tools/therock-tarball/install")
     set(faf_rocm_from "the default")
 endif()
-set(STRIX_ROCM_ROOT "${faf_rocm_default}" CACHE PATH "ROCm install (its clang builds everything)")
-if(NOT EXISTS "${STRIX_ROCM_ROOT}/include/hip/hip_runtime.h")
-    message(FATAL_ERROR "STRIX_ROCM_ROOT=${STRIX_ROCM_ROOT} (from ${faf_rocm_from} or the cache) has no "
+set(FAF_ROCM_ROOT "${faf_rocm_default}" CACHE PATH "ROCm install (its clang builds everything)")
+if(NOT EXISTS "${FAF_ROCM_ROOT}/include/hip/hip_runtime.h")
+    message(FATAL_ERROR "FAF_ROCM_ROOT=${FAF_ROCM_ROOT} (from ${faf_rocm_from} or the cache) has no "
                         "include/hip/hip_runtime.h. Install native Arch Linux packages (pacman -S rocm-hip-sdk) or point at yours with "
-                        "-DSTRIX_ROCM_ROOT=PATH or the STRIX_ROCM_ROOT environment variable.")
+                        "-DFAF_ROCM_ROOT=PATH or the FAF_ROCM_ROOT environment variable.")
 endif()
 # C (only the vendored libwebp decoder, third_party/libwebp): the same clang, never the system cc.
 if(NOT DEFINED CACHE{CMAKE_C_COMPILER})
-    set(CMAKE_C_COMPILER "${STRIX_ROCM_ROOT}/lib/llvm/bin/clang")
+    set(CMAKE_C_COMPILER "${FAF_ROCM_ROOT}/lib/llvm/bin/clang")
 endif()
 if(NOT DEFINED CACHE{CMAKE_CXX_COMPILER})
-    set(CMAKE_CXX_COMPILER "${STRIX_ROCM_ROOT}/lib/llvm/bin/clang++")
+    set(CMAKE_CXX_COMPILER "${FAF_ROCM_ROOT}/lib/llvm/bin/clang++")
     if(NOT EXISTS "${CMAKE_CXX_COMPILER}")
-        message(FATAL_ERROR "STRIX_ROCM_ROOT=${STRIX_ROCM_ROOT} has no lib/llvm/bin/clang++")
+        message(FATAL_ERROR "FAF_ROCM_ROOT=${FAF_ROCM_ROOT} has no lib/llvm/bin/clang++")
     endif()
 endif()
 
 # Host C++ stdlib: The ROCm clang uses native GCC install libstdc++.
-#   STRIX_GCC_INSTALL_DIR: the GCC install to use instead (clang --gcc-install-dir), e.g.
+#   FAF_GCC_INSTALL_DIR: the GCC install to use instead (clang --gcc-install-dir), e.g.
 #     /usr/lib/gcc/x86_64-pc-linux-gnu/14 - the directory holding that GCC's crtbegin.o.
 #   On Arch Linux: native GCC / libstdc++ headers are used directly.
 # $CXXFLAGS is kept: a normal CMAKE_CXX_FLAGS set here shadows the cache entry project() fills from it.
-set(STRIX_GCC_INSTALL_DIR "" CACHE PATH "GCC install whose C++ stdlib clang uses (--gcc-install-dir); empty = clang's choice")
-set(STRIX_BREW_GCC_ROOT "/home/linuxbrew/.linuxbrew" CACHE PATH "Linuxbrew prefix providing gcc-15's C++ stdlib")
-set(STRIX_BREW_CXX_INCLUDE "${STRIX_BREW_GCC_ROOT}/include/c++/15")
-if(STRIX_GCC_INSTALL_DIR)
-    if(NOT EXISTS "${STRIX_GCC_INSTALL_DIR}/crtbegin.o")
-        message(FATAL_ERROR "STRIX_GCC_INSTALL_DIR=${STRIX_GCC_INSTALL_DIR} has no crtbegin.o - expected a GCC "
+set(FAF_GCC_INSTALL_DIR "" CACHE PATH "GCC install whose C++ stdlib clang uses (--gcc-install-dir); empty = clang's choice")
+set(FAF_BREW_GCC_ROOT "/home/linuxbrew/.linuxbrew" CACHE PATH "Linuxbrew prefix providing gcc-15's C++ stdlib")
+set(FAF_BREW_CXX_INCLUDE "${FAF_BREW_GCC_ROOT}/include/c++/15")
+if(FAF_GCC_INSTALL_DIR)
+    if(NOT EXISTS "${FAF_GCC_INSTALL_DIR}/crtbegin.o")
+        message(FATAL_ERROR "FAF_GCC_INSTALL_DIR=${FAF_GCC_INSTALL_DIR} has no crtbegin.o - expected a GCC "
                             "install directory such as /usr/lib/gcc/x86_64-pc-linux-gnu/14 (g++-14 -print-libgcc-file-name "
                             "prints a file in it)")
     endif()
-    set(CMAKE_CXX_FLAGS "$ENV{CXXFLAGS} --gcc-install-dir=${STRIX_GCC_INSTALL_DIR}")
-    set(faf_stdlib_from "STRIX_GCC_INSTALL_DIR=${STRIX_GCC_INSTALL_DIR}")
-elseif(EXISTS "${STRIX_BREW_CXX_INCLUDE}/vector")
-    set(CMAKE_CXX_FLAGS "$ENV{CXXFLAGS} -isystem${STRIX_BREW_CXX_INCLUDE} -isystem${STRIX_BREW_CXX_INCLUDE}/x86_64-pc-linux-gnu")
-    set(CMAKE_EXE_LINKER_FLAGS "-L${STRIX_BREW_GCC_ROOT}/lib/gcc/15")
-    set(faf_stdlib_from "Linuxbrew gcc-15 at ${STRIX_BREW_GCC_ROOT}")
+    set(CMAKE_CXX_FLAGS "$ENV{CXXFLAGS} --gcc-install-dir=${FAF_GCC_INSTALL_DIR}")
+    set(faf_stdlib_from "FAF_GCC_INSTALL_DIR=${FAF_GCC_INSTALL_DIR}")
+elseif(EXISTS "${FAF_BREW_CXX_INCLUDE}/vector")
+    set(CMAKE_CXX_FLAGS "$ENV{CXXFLAGS} -isystem${FAF_BREW_CXX_INCLUDE} -isystem${FAF_BREW_CXX_INCLUDE}/x86_64-pc-linux-gnu")
+    set(CMAKE_EXE_LINKER_FLAGS "-L${FAF_BREW_GCC_ROOT}/lib/gcc/15")
+    set(faf_stdlib_from "Linuxbrew gcc-15 at ${FAF_BREW_GCC_ROOT}")
 else()
     set(faf_stdlib_from "the GCC install clang found")
 endif()
@@ -72,30 +72,30 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # API only need the headers and __HIP_PLATFORM_AMD__. gfx1151 is the only
 # shipping target; gfx1100 exists only as a local dev-loop build for
 # correctness checks (xtx-dev preset).
-set(STRIX_GPU_ARCH "gfx1151" CACHE STRING "Device code target (gfx1151 ships; gfx1100 = local dev only)")
-string(FIND "${CMAKE_CXX_COMPILER}" "${STRIX_ROCM_ROOT}/" faf_compiler_at)
+set(FAF_GPU_ARCH "gfx1151" CACHE STRING "Device code target (gfx1151 ships; gfx1100 = local dev only)")
+string(FIND "${CMAKE_CXX_COMPILER}" "${FAF_ROCM_ROOT}/" faf_compiler_at)
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT faf_compiler_at EQUAL 0)
-    message(FATAL_ERROR "CMAKE_CXX_COMPILER must be the ROCm clang under STRIX_ROCM_ROOT=${STRIX_ROCM_ROOT} "
-                        "(got ${CMAKE_CXX_COMPILER}, ${CMAKE_CXX_COMPILER_ID}). If you changed STRIX_ROCM_ROOT, "
+    message(FATAL_ERROR "CMAKE_CXX_COMPILER must be the ROCm clang under FAF_ROCM_ROOT=${FAF_ROCM_ROOT} "
+                        "(got ${CMAKE_CXX_COMPILER}, ${CMAKE_CXX_COMPILER_ID}). If you changed FAF_ROCM_ROOT, "
                         "delete the build directory (${CMAKE_BINARY_DIR}): it keeps the compiler of its first configure.")
 endif()
-message(STATUS "ROCm at ${STRIX_ROCM_ROOT}")
+message(STATUS "ROCm at ${FAF_ROCM_ROOT}")
 
 # The host C++ stdlib must parse with this clang the way host-only files use it - after HIP's headers (see "Host C++
 # stdlib" above and common/hip_runtime.hpp): fail here, with the remedy, rather than 20 files into the build.
 include(CheckCXXSourceCompiles)
-set(CMAKE_REQUIRED_INCLUDES "${CMAKE_SOURCE_DIR}" "${STRIX_ROCM_ROOT}/include")
+set(CMAKE_REQUIRED_INCLUDES "${CMAKE_SOURCE_DIR}" "${FAF_ROCM_ROOT}/include")
 set(CMAKE_REQUIRED_DEFINITIONS -D__HIP_PLATFORM_AMD__)
-unset(STRIX_HOST_STDLIB_OK CACHE)   # re-checked every configure, so a fix (STRIX_GCC_INSTALL_DIR) is seen
+unset(FAF_HOST_STDLIB_OK CACHE)   # re-checked every configure, so a fix (FAF_GCC_INSTALL_DIR) is seen
 check_cxx_source_compiles("#include \"common/hip_runtime.hpp\"
 #include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
-int main() { return 0; }" STRIX_HOST_STDLIB_OK)
+int main() { return 0; }" FAF_HOST_STDLIB_OK)
 unset(CMAKE_REQUIRED_INCLUDES)
 unset(CMAKE_REQUIRED_DEFINITIONS)
-if(NOT STRIX_HOST_STDLIB_OK)
+if(NOT FAF_HOST_STDLIB_OK)
     separate_arguments(faf_flags UNIX_COMMAND "${CMAKE_CXX_FLAGS}")
     execute_process(COMMAND ${CMAKE_COMMAND} -E echo "#include <version>\n_GLIBCXX_RELEASE"
                     COMMAND ${CMAKE_CXX_COMPILER} ${faf_flags} -std=c++20 -x c++ -E -P -
@@ -105,35 +105,35 @@ if(NOT STRIX_HOST_STDLIB_OK)
                         "<memory>, <string>, <thread> from the host C++ stdlib it uses (${faf_stdlib_from}; "
                         "libstdc++ release '${faf_glibcxx}'). GCC 13-16 are known to work; a newer one may not yet. "
                         "Install an older GCC next to your system's and point at it, e.g. "
-                        "-DSTRIX_GCC_INSTALL_DIR=/usr/lib/gcc/x86_64-pc-linux-gnu/15 (the directory of "
+                        "-DFAF_GCC_INSTALL_DIR=/usr/lib/gcc/x86_64-pc-linux-gnu/15 (the directory of "
                         "`g++-15 -print-libgcc-file-name`). The compiler errors are in "
                         "${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml.")
 endif()
 
-find_library(STRIX_HIP_LIB amdhip64 PATHS "${STRIX_ROCM_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+find_library(FAF_HIP_LIB amdhip64 PATHS "${FAF_ROCM_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 
 add_library(faf_rocm INTERFACE)
-target_include_directories(faf_rocm SYSTEM INTERFACE "${STRIX_ROCM_ROOT}/include")
+target_include_directories(faf_rocm SYSTEM INTERFACE "${FAF_ROCM_ROOT}/include")
 target_compile_definitions(faf_rocm INTERFACE __HIP_PLATFORM_AMD__)
-target_link_libraries(faf_rocm INTERFACE "${STRIX_HIP_LIB}")
-target_link_options(faf_rocm INTERFACE "-Wl,-rpath,${STRIX_ROCM_ROOT}/lib")
+target_link_libraries(faf_rocm INTERFACE "${FAF_HIP_LIB}")
+target_link_options(faf_rocm INTERFACE "-Wl,-rpath,${FAF_ROCM_ROOT}/lib")
 
 # Mark a target's .hip sources for device compilation.
 function(faf_hip_sources target)
     foreach(src IN LISTS ARGN)
         set_source_files_properties(${src} PROPERTIES
             LANGUAGE CXX
-            COMPILE_OPTIONS "-x;hip;--offload-arch=${STRIX_GPU_ARCH};--rocm-path=${STRIX_ROCM_ROOT}")
+            COMPILE_OPTIONS "-x;hip;--offload-arch=${FAF_GPU_ARCH};--rocm-path=${FAF_ROCM_ROOT}")
     endforeach()
     target_sources(${target} PRIVATE ${ARGN})
 endfunction()
 
 # --- host flags ----------------------------------------------------------------
 # The engine's machine is Zen 5 (Strix Halo); the xtx-dev user preset overrides this for the gfx1100 dev box.
-set(STRIX_HOST_ARCH "znver5" CACHE STRING "Host -march (default znver5: every shipped target is Zen 5)")
+set(FAF_HOST_ARCH "znver5" CACHE STRING "Host -march (default znver5: every shipped target is Zen 5)")
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=${STRIX_HOST_ARCH} -flto -DNDEBUG")
-set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -march=${STRIX_HOST_ARCH} -flto -g -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=${FAF_HOST_ARCH} -flto -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -march=${FAF_HOST_ARCH} -flto -g -DNDEBUG")
 add_link_options(-fuse-ld=lld)
 if(CMAKE_BUILD_TYPE MATCHES "Rel")
     add_link_options(-flto)
@@ -216,15 +216,15 @@ target_link_libraries(faf_kernels PUBLIC faf_rocm faf_formats)
 # encoder's byte-exactness contract with the CPU reference rests on libstdc++ 16 nth_element permutation and
 # strict IEEE FP, so this target carries -fno-fast-math -ffp-contract=off (the file #errors otherwise). Device
 # code ships for both hosts: the quantizer runs on gfx1100, verification on gfx1151.
-set(STRIX_HT4_ARCH "gfx1100;gfx1151" CACHE STRING "Device code(s) for the HT4 trellis encoder libraries")
+set(FAF_HT4_ARCH "gfx1100;gfx1151" CACHE STRING "Device code(s) for the HT4 trellis encoder libraries")
 set(ht4_offload_flags "")
-foreach(a IN LISTS STRIX_HT4_ARCH)
+foreach(a IN LISTS FAF_HT4_ARCH)
     list(APPEND ht4_offload_flags "--offload-arch=${a}")
 endforeach()
 add_library(ht_trellis_hip SHARED EXCLUDE_FROM_ALL tools/ht_trellis/ht_trellis_hip.hip)
 set_source_files_properties(tools/ht_trellis/ht_trellis_hip.hip PROPERTIES
     LANGUAGE CXX
-    COMPILE_OPTIONS "-x;hip;${ht4_offload_flags};--rocm-path=${STRIX_ROCM_ROOT}")
+    COMPILE_OPTIONS "-x;hip;${ht4_offload_flags};--rocm-path=${FAF_ROCM_ROOT}")
 target_link_libraries(ht_trellis_hip PRIVATE faf_rocm)
 target_compile_options(ht_trellis_hip PRIVATE -fno-fast-math -ffp-contract=off)
 add_library(ht_trellis_cpu SHARED EXCLUDE_FROM_ALL tools/ht_trellis/ht_trellis.cpp)
@@ -236,11 +236,11 @@ add_library(faf_model STATIC runtime/qwen4exp.cpp runtime/qwen4moe.cpp runtime/m
     runtime/faf_loader.cpp runtime/ngram_rows.cpp runtime/ngram_table.cpp runtime/act_pca.cpp)
 target_link_libraries(faf_model PUBLIC faf_kernels faf_formats faf_runtime)
 # ROCTX ranges (common/trace.hpp) for profiler timelines - off in every shipping build.
-option(STRIX_ROCTX "Compile in ROCTX ranges (forward / layer / sublayer) for rocprofv3 --marker-trace" OFF)
-if(STRIX_ROCTX)
-    find_package(rocprofiler-sdk-roctx REQUIRED PATHS "${STRIX_ROCM_ROOT}/lib/cmake" NO_DEFAULT_PATH)
+option(FAF_ROCTX "Compile in ROCTX ranges (forward / layer / sublayer) for rocprofv3 --marker-trace" OFF)
+if(FAF_ROCTX)
+    find_package(rocprofiler-sdk-roctx REQUIRED PATHS "${FAF_ROCM_ROOT}/lib/cmake" NO_DEFAULT_PATH)
     target_link_libraries(faf_model PUBLIC rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
-    target_compile_definitions(faf_model PUBLIC STRIX_ROCTX=1)
+    target_compile_definitions(faf_model PUBLIC FAF_ROCTX=1)
 endif()
 
 
@@ -323,7 +323,7 @@ faf_add_exe(test_prompt_cache faf_serve)
 faf_add_exe(test_arbiter_prefill faf_serve)
 faf_add_exe(bench_arbiter_prefill faf_serve)
 faf_add_exe(test_server_config faf_serve)
-target_compile_definitions(test_server_config PRIVATE STRIX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_definitions(test_server_config PRIVATE FAF_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 faf_add_exe(test_log faf_serve)
 faf_add_exe(test_think_nudge faf_serve)
 faf_add_exe(test_chat_template faf_serve)

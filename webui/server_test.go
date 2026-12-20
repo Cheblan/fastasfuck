@@ -498,9 +498,9 @@ func TestStartRestartSwitchStop(t *testing.T) {
 	}
 
 	_, data := e.do("GET", "/api/metrics", nil, nil)
-	for _, want := range []string{`{"name":"strix_agg_requests_total","labels":{"outcome":"ok"},"value":3}`,
-		`"strix_agg_requests_total":"Chat completion requests by outcome."`, `"strix_ttft_seconds":"histogram"`,
-		`"strix_agg_requests_total":"counter"`, `"strix_wall_decode_tokens_per_second_60s":"gauge"`} {
+	for _, want := range []string{`{"name":"faf_agg_requests_total","labels":{"outcome":"ok"},"value":3}`,
+		`"faf_agg_requests_total":"Chat completion requests by outcome."`, `"faf_ttft_seconds":"histogram"`,
+		`"faf_agg_requests_total":"counter"`, `"faf_wall_decode_tokens_per_second_60s":"gauge"`} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("metrics lack %s: %s", want, data)
 		}
@@ -539,16 +539,16 @@ func TestMetricHistory(t *testing.T) {
 	e.app.actions.Wait()
 	e.app.sample(now.Add(-5 * time.Second)) // down: a gap, not a sample
 
-	query := url.Values{"series": {"strix_wall_decode_tokens_per_second_60s", `strix_agg_requests_total{outcome="ok"}`,
-		`strix_ttft_seconds_bucket{le="+Inf"}`, "strix_not_a_number", "unknown"}}
+	query := url.Values{"series": {"faf_wall_decode_tokens_per_second_60s", `faf_agg_requests_total{outcome="ok"}`,
+		`faf_ttft_seconds_bucket{le="+Inf"}`, "faf_not_a_number", "unknown"}}
 	_, data := e.do("GET", "/api/metrics/history?"+query.Encode(), nil, nil)
 	want := fmt.Sprintf(`{"interval":5,"t":[%d],"series":{`, now.Add(-10*time.Second).Unix())
 	if !strings.HasPrefix(string(data), want) {
 		t.Fatalf("default range is 15 minutes: %s", data)
 	}
-	for _, part := range []string{`"strix_wall_decode_tokens_per_second_60s":[81.5]`,
-		`"strix_agg_requests_total{outcome=\"ok\"}":[3]`, `"strix_ttft_seconds_bucket{le=\"+Inf\"}":[3]`,
-		`"strix_not_a_number":[null]`, `"unknown":[null]`} {
+	for _, part := range []string{`"faf_wall_decode_tokens_per_second_60s":[81.5]`,
+		`"faf_agg_requests_total{outcome=\"ok\"}":[3]`, `"faf_ttft_seconds_bucket{le=\"+Inf\"}":[3]`,
+		`"faf_not_a_number":[null]`, `"unknown":[null]`} {
 		if !strings.Contains(string(data), part) {
 			t.Errorf("history lacks %s: %s", part, data)
 		}

@@ -93,7 +93,7 @@ private:
 // library's own default (NgramTableRows::kDefaultCacheRows, 2^18) stays for tools and benches.
 constexpr int64_t kServedNgramCacheRows = 16777216;
 
-// fastasfuck_server's option table. models_dir: $STRIX_MODELS_DIR (else ~/models/strix-infer), under which the default
+// fastasfuck_server's option table. models_dir: $FAF_MODELS_DIR (else ~/models/strix-infer), under which the default
 // paths live. Every default is the served value (the defaults are what a dedicated headless Strix Halo serving a
 // coding agent uses), and deploy/fastasfuck-server.conf lists the same values.
 std::vector<ConfigOption> faf_server_options(const std::string &models_dir);

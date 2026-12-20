@@ -652,7 +652,7 @@ std::string usage_chunk_impl(const ResponseMeta &m, const GenerationResult &r, b
     b.set("choices", json::Value::array());
     b.set("usage", usage_json(r));
     b.set("timings", timings_json(r));
-    b.set("strix", faf_ext(r, clamped, m.thinking));
+    b.set("faf", faf_ext(r, clamped, m.thinking));
     return b.dump();
 }
 }  // namespace
@@ -687,7 +687,7 @@ std::string completion_body_multi(const ResponseMeta &m, const std::vector<ChatC
     b.set("choices", std::move(choices));
     b.set("usage", usage_json(r));
     b.set("timings", timings_json(r));
-    b.set("strix", faf_ext(r, clamped, m.thinking));
+    b.set("faf", faf_ext(r, clamped, m.thinking));
     return b.dump();
 }
 
@@ -723,7 +723,7 @@ std::string text_completion_body_multi(const ResponseMeta &m, const std::vector<
     b.set("choices", std::move(choices));
     b.set("usage", usage_json(r));
     b.set("timings", timings_json(r));
-    b.set("strix", faf_ext(r, clamped, m.thinking));
+    b.set("faf", faf_ext(r, clamped, m.thinking));
     return b.dump();
 }
 

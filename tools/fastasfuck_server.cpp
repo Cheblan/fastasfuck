@@ -5,7 +5,7 @@
 // Settings (serve/server_config.hpp): `--config PATH` reads a key = value file
 // (deploy/fastasfuck-server.conf is the served one), `--name value` flags override it, `--print-config` prints the
 // effective settings and exits, `--help` lists every option with its default and range.
-// Default paths are under $STRIX_MODELS_DIR (else ~/models/strix-infer).
+// Default paths are under $FAF_MODELS_DIR (else ~/models/strix-infer).
 
 #include "common/check.hpp"
 #include "formats/faf.hpp"
@@ -48,10 +48,10 @@ using namespace faf;
 namespace {
 
 std::string models_dir() {
-    const char *env = std::getenv("STRIX_MODELS_DIR");
+    const char *env = std::getenv("FAF_MODELS_DIR");
     if (env && *env) return env;
     const char *home = std::getenv("HOME");
-    FAF_CHECK(home && *home, "fastasfuck_server: neither STRIX_MODELS_DIR nor HOME is set");
+    FAF_CHECK(home && *home, "fastasfuck_server: neither FAF_MODELS_DIR nor HOME is set");
     return std::string(home) + "/models/strix-infer";
 }
 

@@ -4,7 +4,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>  // third_party/stb (on the include path)
 
-#ifdef STRIX_STB_IMPL_TEST_ONLY
+#ifdef FAF_STB_IMPL_TEST_ONLY
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 #endif

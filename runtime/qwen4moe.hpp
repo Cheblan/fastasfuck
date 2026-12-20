@@ -934,7 +934,7 @@ private:
     // seq; both null while the last prepared forward is on today's scalar path.
     kernels::MropePos mk_block_{}, mk_jobs_{};
     std::vector<int64_t> stage3_;            // host staging for the upload (no allocation on the scalar path)
-    // Upload probe for tests (STRIX_POS_PROBE=<dir> env, read once): appends one UploadTrace per prepared span
+    // Upload probe for tests (FAF_POS_PROBE=<dir> env, read once): appends one UploadTrace per prepared span
     // per forward to <dir>/uploads.bin - lets a test see exactly what the kernels would receive, including that
     // a text-only forward prepares nothing. Null when unset (the normal path; the only per-forward extra is a
     // pointer test).
