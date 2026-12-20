@@ -346,7 +346,7 @@ void OnlineMtpLut::observe_seen(int regime, int64_t step, int bin) {
 }
 
 float OnlineMtpLut::expected_option_value(int regime, int64_t step, float p_cum, float tau_global,
-                                          float delta_verify) const {
+                                          float delta_verify, float rollback_ms) const {
     const int r = std::clamp(regime, 0, kRegimes - 1);
     const int k = static_cast<int>(std::clamp<int64_t>(step, 0, kMaxK - 1));
     std::lock_guard<std::mutex> lock(mu_);
@@ -355,7 +355,10 @@ float OnlineMtpLut::expected_option_value(int regime, int64_t step, float p_cum,
     for (int b = 0; b < kBins; ++b) {
         const float w = seen_bins_[r][k][b];
         total += w;
-        ev_sum += w * std::max(0.0f, p_cum * tau_global * prob_mono_[r][k][b] - delta_verify);
+        const float pb = prob_mono_[r][k][b];
+        // Marginal rollback cost for rejecting at step k is p_cum * (1 - pb) * rollback_ms;
+        // telescoping sum over k=0..d-1 equals (1 - P_accept_all(d)) * rollback_ms. Dropped bins clamp to 0.
+        ev_sum += w * std::max(0.0f, p_cum * tau_global * pb - delta_verify - p_cum * (1.0f - pb) * rollback_ms);
     }
     return (total >= kMinSeen) ? (ev_sum / total) : std::max(0.0f, p_cum * tau_global - delta_verify);
 }

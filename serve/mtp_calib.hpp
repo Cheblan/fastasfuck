@@ -143,7 +143,8 @@ public:
 
     float cond_prob(int regime, int64_t step, int bin) const;
     void observe_seen(int regime, int64_t step, int bin);
-    float expected_option_value(int regime, int64_t step, float p_cum, float tau_global, float delta_verify) const;
+    float expected_option_value(int regime, int64_t step, float p_cum, float tau_global, float delta_verify,
+                                float rollback_ms = 0.0f) const;
     void update(int regime, const DraftObs* obs, size_t count, int accepted, bool ended_or_cut);
 
     uint64_t updates_total() const;

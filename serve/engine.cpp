@@ -1749,6 +1749,13 @@ void Engine::run(Job &job, Slot &sl) {
         const int64_t sfx_gen_start = (int64_t)sl.seq.size();  // source tokens below it are the prompt's
         int64_t sfx_line_seen = sfx_gen_start;                  // output positions below it were scanned for line ends
         bool prev_round_rollback = false;
+        float mtp_step0_ema = 0.65f;     // rolling hit rate of step 0 (binary acc>=1 per round, immune to 0/7 burst)
+        int mtp_step0_hit_streak = 0;    // consecutive rounds with acc>=1 for fast asymmetric recovery
+        int mtp_backoff_tier = 0;        // 0: full, 1: <=3, 2: <=1, 3: off (with exponential probe 12->24->48)
+        int mtp_backoff_off_tokens = 0;
+        int mtp_backoff_probe_interval = 12;
+        int mtp_backoff_obs_rounds = 0;
+        int mtp_backoff_cooldown = 0;
         const auto ends_line = [&](int32_t t) {
             return t >= 0 && (size_t)t < ends_line_.size() && ends_line_[(size_t)t] != 0;
         };
@@ -1951,6 +1958,21 @@ void Engine::run(Job &job, Slot &sl) {
                 const int64_t n = std::max<int64_t>(1, arbiter_->decoding_count());
                 int64_t draft_max =
                     std::min(mtp_cfg.draft, std::max<int64_t>(1, arbiter_->backend().max_verify_rows() / n - 1));
+                if (active_gate == Options::MtpGateRule::Cost && mtp_backoff_obs_rounds >= 3) {
+                    if (mtp_backoff_tier == 1) {
+                        draft_max = std::min<int64_t>(draft_max, 3);
+                    } else if (mtp_backoff_tier == 2) {
+                        draft_max = std::min<int64_t>(draft_max, 1);
+                    } else if (mtp_backoff_tier == 3) {
+                        if (mtp_backoff_off_tokens >= mtp_backoff_probe_interval) {
+                            draft_max = 1;
+                            mtp_backoff_off_tokens = 0;
+                        } else {
+                            draft_max = 0;
+                            ++mtp_backoff_off_tokens;
+                        }
+                    }
+                }
                 const int64_t steps = std::min(draft_max, room);
                 std::vector<int32_t> ids{id};
                 // Each token's PLE rows start loading as soon as it is known, while the next draft runs - so the
@@ -2069,6 +2091,17 @@ void Engine::run(Job &job, Slot &sl) {
                 OnlineMtpLut::DraftObs lut_obs[OnlineMtpLut::kMaxK]{};
                 size_t lut_obs_n = 0;
 
+                const uint64_t rb_cnt_hw = g_hw_stats.rb_draft_count.load(std::memory_order_relaxed);
+                const uint64_t d_cnt_hw = g_hw_stats.draft_count.load(std::memory_order_relaxed);
+                float avg_rb_only_ms = 0.0f;
+                if (rb_cnt_hw >= 2 && d_cnt_hw >= 4) {
+                    const double avg_rb_ms =
+                        (double)g_hw_stats.rb_draft_time_ns.load(std::memory_order_relaxed) / 1e6 / (double)rb_cnt_hw;
+                    const double avg_d_ms =
+                        (double)g_hw_stats.draft_time_ns.load(std::memory_order_relaxed) / 1e6 / (double)d_cnt_hw;
+                    avg_rb_only_ms = (float)std::clamp(avg_rb_ms - avg_d_ms, 0.0, 3.0);
+                }
+
                 for (int64_t step = 0; step < steps; ++step) {
                     const int64_t k_curr = step;
                     const int m = (n_dec > 1) ? arbiter_->active_drafting_count() : 1;
@@ -2087,8 +2120,8 @@ void Engine::run(Job &job, Slot &sl) {
                     if (active_gate == Options::MtpGateRule::Cost && !(step == 0 && sfx_k > 0)) {
                         if (is_auto_lut) {
                             const float draft_cost_eff = c_draft / (float)m;
-                            if (active_lut.expected_option_value(mtp_regime, step, P_cum, tau_global, delta_verify) <=
-                                draft_cost_eff) {
+                            if (active_lut.expected_option_value(mtp_regime, step, P_cum, tau_global, delta_verify,
+                                                                 avg_rb_only_ms) <= draft_cost_eff) {
                                 break;
                             }
                         } else if (P_cum * tau_global <= delta_T) {
@@ -2391,6 +2424,47 @@ void Engine::run(Job &job, Slot &sl) {
                         if (sfx_declined) head_rate.observe((double)round_E, (double)round_T, (double)decay);
                     }
                     arbiter_->report_slot_acceptance(sl.index, 1 + (int)acc);
+                    if (!suffix_round && active_gate == Options::MtpGateRule::Cost) {
+                        const bool hit0 = (acc >= 1);
+                        mtp_step0_ema = 0.80f * mtp_step0_ema + 0.20f * (hit0 ? 1.0f : 0.0f);
+                        mtp_step0_hit_streak = hit0 ? (mtp_step0_hit_streak + 1) : 0;
+                        ++mtp_backoff_obs_rounds;
+                        if (mtp_backoff_cooldown > 0) --mtp_backoff_cooldown;
+                        if (mtp_backoff_tier == 3) {
+                            if (hit0) {
+                                // Clear stale Cyrillic zeros and climb fast on recovery (off -> <=3 -> full).
+                                mtp_backoff_tier = 1;
+                                mtp_step0_ema = 0.55f;
+                                mtp_backoff_probe_interval = 12;
+                                mtp_backoff_off_tokens = 0;
+                                mtp_backoff_cooldown = 2;
+                            } else {
+                                mtp_backoff_probe_interval = std::min(48, mtp_backoff_probe_interval * 2);
+                            }
+                        } else if (mtp_backoff_obs_rounds >= 3) {
+                            if (mtp_backoff_cooldown == 0) {
+                                if (mtp_backoff_tier == 0 && mtp_step0_ema < 0.35f) {
+                                    mtp_backoff_tier = 1;
+                                    mtp_backoff_cooldown = 3;
+                                } else if (mtp_backoff_tier == 1 && mtp_step0_ema < 0.28f) {
+                                    mtp_backoff_tier = 2;
+                                    mtp_backoff_cooldown = 2;
+                                } else if (mtp_backoff_tier == 2 && mtp_step0_ema < 0.22f) {
+                                    mtp_backoff_tier = 3;
+                                    mtp_backoff_off_tokens = 0;
+                                    mtp_backoff_probe_interval = 12;
+                                    mtp_backoff_cooldown = 2;
+                                }
+                            }
+                            if (mtp_backoff_tier == 2 && (mtp_step0_ema > 0.38f || mtp_step0_hit_streak >= 2)) {
+                                mtp_backoff_tier = 1;
+                                mtp_backoff_cooldown = 2;
+                            } else if (mtp_backoff_tier == 1 && (mtp_step0_ema > 0.45f || mtp_step0_hit_streak >= 2)) {
+                                mtp_backoff_tier = 0;
+                                mtp_backoff_cooldown = 3;
+                            }
+                        }
+                    }
 
                     if (cut) {  // at the budget's stop (above): id and j accepted drafts kept
                         sl.be->keep_verify_prefix(ids, j + 1);
@@ -2463,8 +2537,13 @@ void Engine::run(Job &job, Slot &sl) {
             LogitRows ml = sl.be->forward_verify_rows({id}, 1, cands, n_valid, masks_for({}));
             const auto t_v1 = std::chrono::steady_clock::now();
             const uint64_t ns_v = std::chrono::duration_cast<std::chrono::nanoseconds>(t_v1 - t_v0).count();
-            g_hw_stats.verify_time_ns[1].fetch_add(ns_v, std::memory_order_relaxed);
-            g_hw_stats.verify_count[1].fetch_add(1, std::memory_order_relaxed);
+            if (!prev_round_rollback) {
+                g_hw_stats.verify_time_ns[1].fetch_add(ns_v, std::memory_order_relaxed);
+                g_hw_stats.verify_count[1].fetch_add(1, std::memory_order_relaxed);
+            } else {
+                // Skip one calibration sample when d=0 follows a rollback so async replay doesn't skew verify(M=1).
+                prev_round_rollback = false;
+            }
             FAF_CHECK(ml.rows == 1, "Engine: verify of 1 token (no draft) returned ", ml.rows, " logits rows");
             sl.be->keep_verify();
             logits = ml.row_of(0);
