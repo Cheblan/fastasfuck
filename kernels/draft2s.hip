@@ -207,12 +207,25 @@ __device__ __forceinline__ uint32_t q8_code_pair(const uint32_t (&words)[4], int
     return pack_bf16_pair_exact((float)((w >> sh) & 0xFFu), (float)((w >> (sh + 8)) & 0xFFu));
 }
 
-template <int MR, bool FUSE_HIST1, bool P16>
+constexpr int kDraft2SBufW3 = 0x31004000;
+constexpr size_t kDraft2SMallPinBytes = 28ull * 1024 * 1024;
+
+__device__ __forceinline__ __amdgpu_buffer_rsrc_t d2s_make_rsrc(const void *p, uint32_t bytes) {
+    return __builtin_amdgcn_make_buffer_rsrc(const_cast<void *>(p), short(0), int(bytes), kDraft2SBufW3);
+}
+
+__device__ __forceinline__ uint4 d2s_load_u4_slc(const void *base_uniform, uint32_t byte_off) {
+    auto rs = d2s_make_rsrc(base_uniform, 0x7fffffffu);
+    auto v = __builtin_amdgcn_raw_buffer_load_b128(rs, byte_off, 0u, 6 /* SLC|DLC */);
+    return make_uint4(v[0], v[1], v[2], v[3]);
+}
+
+template <int MR, bool FUSE_HIST1, bool P16, bool PIN_MALL>
 __global__ void __launch_bounds__(kThreads)
     draft2s_preview_q4_kernel(const uint16_t *__restrict__ x, const uint8_t *__restrict__ q,
                               const uint16_t *__restrict__ scale, const uint16_t *__restrict__ minv,
                               float *__restrict__ y, uint32_t *__restrict__ hist1, uint32_t *__restrict__ row_nan,
-                              int64_t M, int64_t N) {
+                              int64_t M, int64_t N, size_t pin_bytes) {
     constexpr int64_t K = 512;
     constexpr int G = 64;
     constexpr int64_t kChunks = K / 32;
@@ -249,13 +262,23 @@ __global__ void __launch_bounds__(kThreads)
         const int64_t c = k / 32;
         if constexpr (P16) {
             const int64_t p = n / 16, rr = n & 15;
-            const uint8_t *tp = q + (p * kChunks + c) * 256;
-            lo = reinterpret_cast<const uint4 *>(tp)[rr];
+            const size_t tile_off = (size_t)(p * kChunks + c) * 256 + (size_t)rr * 16;
+            if constexpr (PIN_MALL) {
+                lo = (tile_off >= pin_bytes) ? d2s_load_u4_slc(q, (uint32_t)tile_off)
+                                             : *reinterpret_cast<const uint4 *>(q + tile_off);
+            } else {
+                lo = *reinterpret_cast<const uint4 *>(q + tile_off);
+            }
             s = bf16_bits_to_f32(scale[(p * kGroups + k / G) * 16 + rr]);
             mn = bf16_bits_to_f32(minv[(p * kGroups + k / G) * 16 + rr]);
         } else {
-            const uint8_t *row = q + n * (K / 2);
-            lo = reinterpret_cast<const uint4 *>(row)[c];
+            const size_t tile_off = (size_t)n * (K / 2) + (size_t)c * 16;
+            if constexpr (PIN_MALL) {
+                lo = (tile_off >= pin_bytes) ? d2s_load_u4_slc(q, (uint32_t)tile_off)
+                                             : *reinterpret_cast<const uint4 *>(q + tile_off);
+            } else {
+                lo = *reinterpret_cast<const uint4 *>(q + tile_off);
+            }
             s = bf16_bits_to_f32(scale[n * kGroups + k / G]);
             mn = bf16_bits_to_f32(minv[n * kGroups + k / G]);
         }
@@ -670,18 +693,49 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
     preview_zero_kernel<<<zg, kThreads, 0, stream>>>(hist1, hist2, cnt_gt, cnt_eq, row_nan, T);
 
     const bool fast_q4 = (p.R == 512 && p.P_q4.G == 64 && T <= 8 && p.P_q4.N == p.V);
-    const bool fuse_h1 = (fast_q4 && T == 1 && lora == nullptr && n_valid == p.V);
+    // Separated preview_hist1_kernel (256 blocks) beats fused hist1 on T=1 (-16..-52 us) and is required
+    // for T>1 because the fused kernel only holds a single-row lhist[kBins] and writes row 0's hist1.
+    const bool fuse_h1 = false;
     if (fast_q4) {
         const dim3 qgrid((unsigned)((p.V + 15) / 16), 1);
         const bool p16 = (p.P_q4.layout == WeightLayout::Panel16);
+        // Pin draft_head_2s (reused every draft step) up to 28 MiB in 32 MiB MALL; stream the tail and
+        // stream all of lm_head_2s (one-shot ~68-72 MiB scan) with SLC|DLC so they never evict the prefix.
+        const size_t q_bytes = (size_t)p.V * (size_t)(p.R / 2);
+        const size_t pin_bytes = (p.row_map != nullptr) ? kDraft2SMallPinBytes : 0u;
+        const bool pin_mall = (q_bytes > pin_bytes);
         auto launch_q4 = [&](auto mr_c) {
             constexpr int MR = decltype(mr_c)::value;
             if (fuse_h1) {
-                if (p16) draft2s_preview_q4_kernel<MR, true, true><<<qgrid, kThreads, 0, stream>>>(xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V);
-                else draft2s_preview_q4_kernel<MR, true, false><<<qgrid, kThreads, 0, stream>>>(xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V);
+                if (pin_mall) {
+                    if (p16)
+                        draft2s_preview_q4_kernel<MR, true, true, true><<<qgrid, kThreads, 0, stream>>>(
+                            xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, pin_bytes);
+                    else
+                        draft2s_preview_q4_kernel<MR, true, false, true><<<qgrid, kThreads, 0, stream>>>(
+                            xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, pin_bytes);
+                } else {
+                    if (p16)
+                        draft2s_preview_q4_kernel<MR, true, true, false><<<qgrid, kThreads, 0, stream>>>(
+                            xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, 0u);
+                    else
+                        draft2s_preview_q4_kernel<MR, true, false, false><<<qgrid, kThreads, 0, stream>>>(
+                            xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, 0u);
+                }
+            } else if (pin_mall) {
+                if (p16)
+                    draft2s_preview_q4_kernel<MR, false, true, true><<<qgrid, kThreads, 0, stream>>>(
+                        xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, pin_bytes);
+                else
+                    draft2s_preview_q4_kernel<MR, false, false, true><<<qgrid, kThreads, 0, stream>>>(
+                        xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, pin_bytes);
             } else {
-                if (p16) draft2s_preview_q4_kernel<MR, false, true><<<qgrid, kThreads, 0, stream>>>(xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V);
-                else draft2s_preview_q4_kernel<MR, false, false><<<qgrid, kThreads, 0, stream>>>(xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V);
+                if (p16)
+                    draft2s_preview_q4_kernel<MR, false, true, false><<<qgrid, kThreads, 0, stream>>>(
+                        xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, 0u);
+                else
+                    draft2s_preview_q4_kernel<MR, false, false, false><<<qgrid, kThreads, 0, stream>>>(
+                        xr, p.P_q4.q, p.P_q4.scale, p.P_q4.minv, preview, hist1, row_nan, T, p.V, 0u);
             }
         };
         switch (T) {
