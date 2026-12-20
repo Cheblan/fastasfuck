@@ -23,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -41,7 +41,7 @@ void pread_all(int fd, void *p, size_t n, uint64_t at, const std::string &where)
     while (n > 0) {
         const ssize_t got = ::pread(fd, b, n, (off_t)at);
         if (got < 0 && errno == EINTR) continue;
-        STRIX_CHECK(got > 0, where, ": read of ", n, " bytes at ", at, " failed: ", got < 0 ? std::strerror(errno) : "end of file");
+        FAF_CHECK(got > 0, where, ": read of ", n, " bytes at ", at, " failed: ", got < 0 ? std::strerror(errno) : "end of file");
         b += got, n -= (size_t)got, at += (uint64_t)got;
     }
 }
@@ -61,21 +61,21 @@ void for_chunks(int64_t total, int64_t chunk, unsigned threads, Fn fn) {
 
 int run(int argc, char **argv) {
     std::string in_path, out_dir, dtype_s, git;
-    STRIX_CHECK(argc % 2 == 1, "usage: transcode_ngram_table --in PATH --out DIR --dtype fp8|q8 --git HASH");
+    FAF_CHECK(argc % 2 == 1, "usage: transcode_ngram_table --in PATH --out DIR --dtype fp8|q8 --git HASH");
     for (int i = 1; i < argc; i += 2) {
         const std::string k = argv[i], v = argv[i + 1];
         if (k == "--in") in_path = v;
         else if (k == "--out") out_dir = v;
         else if (k == "--dtype") dtype_s = v;
         else if (k == "--git") git = v;
-        else STRIX_FAIL("transcode_ngram_table: unknown option '", k, "'");
+        else FAF_FAIL("transcode_ngram_table: unknown option '", k, "'");
     }
-    STRIX_CHECK(!in_path.empty() && !out_dir.empty() && !dtype_s.empty() && !git.empty(),
+    FAF_CHECK(!in_path.empty() && !out_dir.empty() && !dtype_s.empty() && !git.empty(),
                 "usage: transcode_ngram_table --in PATH --out DIR --dtype fp8|q8 --git HASH");
     const NgramDtype dtype = parse_ngram_dtype(dtype_s);
-    STRIX_CHECK(dtype != NgramDtype::BF16, "transcode_ngram_table: --dtype bf16 is the input format; use fp8 or q8");
+    FAF_CHECK(dtype != NgramDtype::BF16, "transcode_ngram_table: --dtype bf16 is the input format; use fp8 or q8");
     const NgramTableFile in(in_path);
-    STRIX_CHECK(in.info().dtype == NgramDtype::BF16, "transcode_ngram_table: '", in_path, "' is ",
+    FAF_CHECK(in.info().dtype == NgramDtype::BF16, "transcode_ngram_table: '", in_path, "' is ",
                 ngram_dtype_name(in.info().dtype), ", expected a BF16 table");
     const int64_t R = in.info().rows, D = in.info().row_dim;
     const unsigned threads = std::max(1u, std::min(32u, std::thread::hardware_concurrency()));
@@ -101,9 +101,9 @@ int run(int argc, char **argv) {
             }
             amax[me] = m;
         });
-        STRIX_CHECK(bad < 0, "transcode_ngram_table: row ", bad.load(), " holds a non-finite value");
+        FAF_CHECK(bad < 0, "transcode_ngram_table: row ", bad.load(), " holds a non-finite value");
         const float a = *std::max_element(amax.begin(), amax.end());
-        STRIX_CHECK(a > 0, "transcode_ngram_table: the table is all zeros");
+        FAF_CHECK(a > 0, "transcode_ngram_table: the table is all zeros");
         out.fp8_scale = a / 448.0f;
         std::fprintf(stderr, "transcode_ngram_table: absmax %.9g -> FP8 scale %.9g (%.1f s)\n", a, out.fp8_scale, now_s() - t0);
     }
@@ -142,7 +142,7 @@ int run(int argc, char **argv) {
         pread_all(in.fd(), row.data(), (size_t)D * 2, kNgramTableDataOffset + (uint64_t)ids[k] * D * 2, in_path);
         ngram_encode_rows(out, row.data(), 1, e.data());
         ngram_decode_row(out, e.data(), want.data());
-        STRIX_CHECK(std::equal(want.begin(), want.end(), got.begin() + (int64_t)k * D), "transcode_ngram_table: verify: row ",
+        FAF_CHECK(std::equal(want.begin(), want.end(), got.begin() + (int64_t)k * D), "transcode_ngram_table: verify: row ",
                     ids[k], " read back differs from decode(encode(row))");
         double num = 0, den = 0;
         for (int64_t d = 0; d < D; ++d) {

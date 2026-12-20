@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 enum class Act { F32, BF16 };
 
@@ -21,7 +21,7 @@ inline const char *act_name(Act a) {
 }
 
 inline size_t act_elem_size(const char *fn, Act act) {
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
     return act == Act::F32 ? 4 : 2;
 }
 
@@ -30,4 +30,4 @@ inline bool buffers_overlap(const void *a, size_t a_bytes, const void *b, size_t
     return x < y + b_bytes && y < x + a_bytes;
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

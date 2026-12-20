@@ -20,7 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int kLogitCands = 20;
 constexpr int64_t kLogitsTopkMaxValid = 1 << 24;  // ids stay well inside int32
@@ -44,4 +44,4 @@ void logits_topk(const float *logits, int64_t rows, int64_t ld, int64_t n_valid,
                  void *workspace, size_t workspace_bytes, hipStream_t stream, const uint32_t *mask = nullptr,
                  int64_t mask_words = 0);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

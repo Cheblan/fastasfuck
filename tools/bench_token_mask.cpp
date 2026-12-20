@@ -7,10 +7,10 @@
 #include <cstdio>
 #include <ctime>
 
-using namespace strix;
+using namespace faf;
 
 int main(int argc, char **argv) {
-    STRIX_CHECK(argc == 2, "usage: bench_token_mask <tokenizer.json>");
+    FAF_CHECK(argc == 2, "usage: bench_token_mask <tokenizer.json>");
     const Tokenizer tok(argv[1]);
     const TokenMasker masker(tok, (tok.size() + 255) / 256 * 256);
     const auto grammar = json_schema::compile_any_object();
@@ -21,10 +21,10 @@ int main(int argc, char **argv) {
         StructuredOutput output(automaton, masker, tok, think, {end}, true);
         for (int32_t id : tokens) {
             const auto mask = output.masks_for({});
-            STRIX_CHECK(TokenMasker::allowed(mask.bits, id), "disallowed token ", id);
+            FAF_CHECK(TokenMasker::allowed(mask.bits, id), "disallowed token ", id);
             output.feed(id);
         }
-        STRIX_CHECK(output.complete() && TokenMasker::allowed(output.masks_for({}).bits, end), "missing end token");
+        FAF_CHECK(output.complete() && TokenMasker::allowed(output.masks_for({}).bits, end), "missing end token");
     };
 
     const auto cached = std::make_shared<grammar::GrammarAutomaton>(grammar);

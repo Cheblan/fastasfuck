@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <stdexcept>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 constexpr int64_t kKvPageSize = 256;
 constexpr int64_t kKvPageShift = 8;
@@ -14,4 +14,4 @@ struct KvPoolExhaustedError : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

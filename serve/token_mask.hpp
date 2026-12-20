@@ -17,7 +17,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class TokenMasker {
 public:
@@ -51,4 +51,4 @@ private:
     size_t longest_token_ = 0;
 };
 
-}  // namespace strix
+}  // namespace faf

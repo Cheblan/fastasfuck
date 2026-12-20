@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int kFwhtBlockElems = 128;
 constexpr float kInvSqrt128 = 0.08838834764831845f;  // 1 / sqrt(128)
@@ -66,4 +66,4 @@ __device__ __forceinline__ void fwht128_wave(float &v0, float &v1, float &v2, fl
 
 #endif
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

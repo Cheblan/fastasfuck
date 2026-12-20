@@ -18,7 +18,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int kWmmaKC = 64;             // K per step (a multiple of every group size's 32-code chunk)
 constexpr int kWmmaLd = kWmmaKC + 8;    // LDS row stride in BF16 elements (padding against bank conflicts)
@@ -530,4 +530,4 @@ __device__ inline void wmma_step_scaled(const uint16_t *xs, const uint16_t *ws, 
 
 #endif
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

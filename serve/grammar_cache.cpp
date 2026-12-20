@@ -3,7 +3,7 @@
 #include "common/check.hpp"
 #include "serve/json_schema.hpp"
 
-namespace strix {
+namespace faf {
 
 template <typename Compile>
 std::shared_ptr<grammar::GrammarAutomaton> GrammarCache::get(const std::string &key, Compile compile) {
@@ -37,7 +37,7 @@ std::shared_ptr<grammar::GrammarAutomaton> GrammarCache::any_object() {
 }
 
 std::shared_ptr<grammar::GrammarAutomaton> GrammarCache::schema(const json::Value &schema, const std::string &path) {
-    STRIX_CHECK(!path.empty(), "GrammarCache::schema needs the schema's path for its error messages");
+    FAF_CHECK(!path.empty(), "GrammarCache::schema needs the schema's path for its error messages");
     return get("json_schema " + schema.dump(), [&] { return json_schema::compile(schema, path); });
 }
 
@@ -51,4 +51,4 @@ int64_t GrammarCache::misses() const {
     return misses_;
 }
 
-}  // namespace strix
+}  // namespace faf

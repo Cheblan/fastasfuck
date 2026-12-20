@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -120,10 +120,10 @@ __global__ void __launch_bounds__(128)
 
 void linear_pack_x_f16(const void *x, uint16_t *x_packed, int64_t M, int64_t K, Act act, hipStream_t stream) {
     const char *fn = "linear_pack_x_f16";
-    STRIX_CHECK(x != nullptr && x_packed != nullptr, fn, ": null pointer");
-    STRIX_CHECK(M >= 1 && M <= kMaxM, fn, ": M=", M);
-    STRIX_CHECK(K >= 16 && K % 16 == 0, fn, ": K=", K, " must be a multiple of 16");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0 && reinterpret_cast<uintptr_t>(x_packed) % 16 == 0, fn,
+    FAF_CHECK(x != nullptr && x_packed != nullptr, fn, ": null pointer");
+    FAF_CHECK(M >= 1 && M <= kMaxM, fn, ": M=", M);
+    FAF_CHECK(K >= 16 && K % 16 == 0, fn, ": K=", K, " must be a multiple of 16");
+    FAF_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0 && reinterpret_cast<uintptr_t>(x_packed) % 16 == 0, fn,
                 ": x and x_packed must be 16-byte aligned");
     const int64_t R_pad = (M + 15) & ~int64_t(15);
     const int64_t KB = K / 16;
@@ -131,28 +131,28 @@ void linear_pack_x_f16(const void *x, uint16_t *x_packed, int64_t M, int64_t K, 
     if (act == Act::F32) {
         linear_pack_x_f16_kernel<float><<<grid, block, 0, stream>>>(static_cast<const float *>(x), x_packed, M, R_pad, KB);
     } else {
-        STRIX_CHECK(act == Act::BF16, fn, ": unsupported act ", act_name(act));
+        FAF_CHECK(act == Act::BF16, fn, ": unsupported act ", act_name(act));
         linear_pack_x_f16_kernel<uint16_t><<<grid, block, 0, stream>>>(static_cast<const uint16_t *>(x), x_packed, M, R_pad, KB);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " K=", K);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " K=", K);
 }
 
 void linear_bf16w_wmma(const void *x, const uint16_t *w, void *y, int64_t M, int64_t N, int64_t K, Act act, Act out_act,
                        hipStream_t stream) {
     const char *fn = "linear_bf16w_wmma";
-    STRIX_CHECK(x != nullptr && w != nullptr && y != nullptr, fn, ": null pointer (x=", x, ", w=", (const void *)w,
+    FAF_CHECK(x != nullptr && w != nullptr && y != nullptr, fn, ": null pointer (x=", x, ", w=", (const void *)w,
                 ", y=", y, ")");
-    STRIX_CHECK(M >= 1 && M <= kMaxM, fn, ": M (rows of x) = ", M, ", expected 1..", kMaxM);
-    STRIX_CHECK(N >= 1 && N <= 0x7fffffff, fn, ": N = ", N, ", expected 1..2^31-1");
-    STRIX_CHECK(K >= kWmmaKC && K % kWmmaKC == 0 && K <= (1 << 24), fn, ": K = ", K, ", expected a multiple of ",
+    FAF_CHECK(M >= 1 && M <= kMaxM, fn, ": M (rows of x) = ", M, ", expected 1..", kMaxM);
+    FAF_CHECK(N >= 1 && N <= 0x7fffffff, fn, ": N = ", N, ", expected 1..2^31-1");
+    FAF_CHECK(K >= kWmmaKC && K % kWmmaKC == 0 && K <= (1 << 24), fn, ": K = ", K, ", expected a multiple of ",
                 kWmmaKC, " (the K step), <= 2^24");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w) % 16 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0, fn,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w) % 16 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0, fn,
                 ": weights ", (const void *)w, " and x ", x, " must be 16-byte aligned");
     const size_t es = act_elem_size(fn, act), oes = act_elem_size(fn, out_act);
-    STRIX_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), fn, ": output dtype ", act_name(out_act),
+    FAF_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), fn, ": output dtype ", act_name(out_act),
                 " with input ", act_name(act), " unsupported (same dtype, or BF16 -> F32)");
-    STRIX_CHECK(device_warp_size(kWmmaThreads) == 32, fn, ": needs wave32 (gfx11 WMMA)");
-    STRIX_CHECK(!buffers_overlap(x, (size_t)(M * K) * es, y, (size_t)(M * N) * oes), fn, ": output y [", y,
+    FAF_CHECK(device_warp_size(kWmmaThreads) == 32, fn, ": needs wave32 (gfx11 WMMA)");
+    FAF_CHECK(!buffers_overlap(x, (size_t)(M * K) * es, y, (size_t)(M * N) * oes), fn, ": output y [", y,
                 ", +", M * N * (int64_t)oes, " B) overlaps input x [", x, ", +", M * K * (int64_t)es, " B)");
     const dim3 grid((unsigned)((N + BN - 1) / BN), (unsigned)((M + BM - 1) / BM)), block(kWmmaThreads);
     if (act == Act::F32)
@@ -164,7 +164,7 @@ void linear_bf16w_wmma(const void *x, const uint16_t *w, void *y, int64_t M, int
     else
         linear_bf16w_wmma_kernel<uint16_t, uint16_t><<<grid, block, 0, stream>>>(static_cast<const uint16_t *>(x), w,
                                                                                  static_cast<uint16_t *>(y), M, N, K);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", N, " K=", K);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", N, " K=", K);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class Tokenizer {
 public:
@@ -69,4 +69,4 @@ private:
     void encode_plain(std::string_view text, std::vector<int32_t> &out) const;
 };
 
-}  // namespace strix
+}  // namespace faf

@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // The Anthropic body as a chat completions body; throws ApiError 400 naming the field. system -> one leading system
 // message (text blocks joined by a blank line); a messages[] system turn -> user text (the template takes one system
@@ -85,4 +85,4 @@ private:
     bool in_string_ = false, escape_ = false, args_closed_ = false;
 };
 
-}  // namespace strix
+}  // namespace faf

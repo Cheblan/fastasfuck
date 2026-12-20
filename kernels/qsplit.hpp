@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 template <int HB>
 __host__ __device__ constexpr int64_t qsplit_row_bytes(int64_t K) {
@@ -31,4 +31,4 @@ struct QHigh32 {
     }
 };
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

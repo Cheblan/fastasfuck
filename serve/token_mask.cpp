@@ -6,10 +6,10 @@
 #include <limits>
 #include <string_view>
 
-namespace strix {
+namespace faf {
 
 TokenMasker::TokenMasker(const Tokenizer &tokenizer, int32_t mask_rows) : mask_rows_(mask_rows) {
-    STRIX_CHECK(mask_rows >= tokenizer.size(), "TokenMasker: mask_rows ", mask_rows,
+    FAF_CHECK(mask_rows >= tokenizer.size(), "TokenMasker: mask_rows ", mask_rows,
                 " must cover the tokenizer's ", tokenizer.size(), " ids (the logits row width)");
     struct Token {
         std::string_view bytes;
@@ -22,12 +22,12 @@ TokenMasker::TokenMasker(const Tokenizer &tokenizer, int32_t mask_rows) : mask_r
         if (tokenizer.is_added(id)) continue;
         const std::string &bytes = tokenizer.token_bytes(id);
         if (bytes.empty()) continue;
-        STRIX_CHECK(bytes.size() < std::numeric_limits<uint16_t>::max(), "TokenMasker: token ", id, " has ",
+        FAF_CHECK(bytes.size() < std::numeric_limits<uint16_t>::max(), "TokenMasker: token ", id, " has ",
                     bytes.size(), " bytes, more than a uint16 prefix length holds");
         tokens.push_back({bytes, id});
         longest_token_ = std::max(longest_token_, bytes.size());
     }
-    STRIX_CHECK(!tokens.empty(), "TokenMasker: the tokenizer has no plain (non-added, non-empty) tokens");
+    FAF_CHECK(!tokens.empty(), "TokenMasker: the tokenizer has no plain (non-added, non-empty) tokens");
     std::sort(tokens.begin(), tokens.end(), [](const Token &a, const Token &b) { return a.bytes < b.bytes; });
 
     // Each token contributes only its suffix after the previous token's common prefix. Count first so
@@ -39,7 +39,7 @@ TokenMasker::TokenMasker(const Tokenizer &tokenizer, int32_t mask_rows) : mask_r
         count += bytes.size() - shared;
         previous = bytes;
     }
-    STRIX_CHECK(count <= std::numeric_limits<uint32_t>::max(), "TokenMasker: vocabulary trie exceeds 32-bit offsets");
+    FAF_CHECK(count <= std::numeric_limits<uint32_t>::max(), "TokenMasker: vocabulary trie exceeds 32-bit offsets");
     edges_.reserve(count);
     // The open path is the previous token. A shorter common prefix closes the remaining subtrees.
     std::vector<uint32_t> path;
@@ -55,7 +55,7 @@ TokenMasker::TokenMasker(const Tokenizer &tokenizer, int32_t mask_rows) : mask_r
             path.push_back(static_cast<uint32_t>(edges_.size()));
             edges_.push_back({-1, 0, static_cast<uint16_t>(d), static_cast<uint8_t>(bytes[d])});
         }
-        STRIX_CHECK(edges_.back().id == -1, "TokenMasker: duplicate byte string for token ", id, " and ",
+        FAF_CHECK(edges_.back().id == -1, "TokenMasker: duplicate byte string for token ", id, " and ",
                     edges_.back().id);
         edges_.back().id = id;  // Tokenizer guarantees unique byte strings, sorted prefixes come first.
     }
@@ -63,7 +63,7 @@ TokenMasker::TokenMasker(const Tokenizer &tokenizer, int32_t mask_rows) : mask_r
 }
 
 std::vector<uint32_t> TokenMasker::compute(grammar::GrammarAutomaton &automaton, int32_t state) const {
-    STRIX_CHECK(state >= 0 && static_cast<size_t>(state) < automaton.state_count(), "TokenMasker::compute: state ",
+    FAF_CHECK(state >= 0 && static_cast<size_t>(state) < automaton.state_count(), "TokenMasker::compute: state ",
                 state, " outside the automaton's [0, ", automaton.state_count(), ")");
     std::vector<uint32_t> mask(static_cast<size_t>(mask_words()), 0u);
     std::vector<int32_t> states_by_depth(longest_token_ + 1);
@@ -98,4 +98,4 @@ std::shared_ptr<const std::vector<uint32_t>> TokenMasker::mask(grammar::GrammarA
     return automaton.store_mask(state, this, std::move(fresh));  // takes them itself; concurrent misses converge)
 }
 
-}  // namespace strix
+}  // namespace faf

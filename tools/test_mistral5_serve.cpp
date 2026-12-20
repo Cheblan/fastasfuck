@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -71,7 +71,7 @@ std::string write_synthetic_tekken_json() {
 
     const std::string path = "/tmp/test_m5_ckpt_tekken_" + std::to_string((long long)::getpid()) + ".json";
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    STRIX_CHECK(f.good(), "failed to write synthetic Tekken JSON: ", path);
+    FAF_CHECK(f.good(), "failed to write synthetic Tekken JSON: ", path);
     f << root.dump();
     f.close();
     return path;
@@ -101,7 +101,7 @@ public:
 
     std::vector<float> forward(const std::vector<int32_t> &ids, int64_t n_logits) override {
         for (int32_t id : ids) {
-            STRIX_CHECK(id >= 0 && id < vocab_, "TekkenFakeBackend: invalid token id ", id);
+            FAF_CHECK(id >= 0 && id < vocab_, "TekkenFakeBackend: invalid token id ", id);
             ctx_.push_back(id);
         }
         if (n_logits == 0) return {};
@@ -178,7 +178,7 @@ GenerationResult run_req(Engine &eng, int64_t id, std::vector<int32_t> prompt, b
     auto fut = sink->done.get_future();
     eng.submit(std::move(req), sink);
     GenerationResult r = fut.get();
-    STRIX_CHECK(r.error.empty(), "Engine::submit error on req ", id, ": ", r.error);
+    FAF_CHECK(r.error.empty(), "Engine::submit error on req ", id, ": ", r.error);
     return r;
 }
 
@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
             } cleanup{syn_path};
 
             Tokenizer syn_tok(syn_path);
-            STRIX_CHECK(syn_tok.is_tekken(), "expected synthetic Tekken tokenizer");
+            FAF_CHECK(syn_tok.is_tekken(), "expected synthetic Tekken tokenizer");
             // The synthetic tokenizer emits one token per byte except for special tokens.
             // Several stops can complete together when a whole [THINK] arrives in a call.
             {
@@ -228,10 +228,10 @@ int main(int argc, char **argv) {
                 OutputParser parser(syn_tok, cfg);
                 std::vector<OutputEvent> events;
                 for (int32_t id : syn_tok.encode("[TOOL_CALLS]first[ARGS]{}[TOOL_CALLS]second[ARGS]{\"k\":1}abc"))
-                    STRIX_CHECK(!parser.feed(id, events), "premature stop on partial marker");
-                STRIX_CHECK(parser.feed(syn_tok.id_of("[THINK]"), events), "missed cross-token stop");
+                    FAF_CHECK(!parser.feed(id, events), "premature stop on partial marker");
+                FAF_CHECK(parser.feed(syn_tok.id_of("[THINK]"), events), "missed cross-token stop");
                 parser.finish(events);
-                STRIX_CHECK(events.size() == 2 && events[0].call.name == "first" &&
+                FAF_CHECK(events.size() == 2 && events[0].call.name == "first" &&
                                 events[1].call.name == "second" && events[1].call.arguments.dump() == "{\"k\":1}" &&
                                 !parser.dropped_partial_call(), "earliest stop must preserve both calls");
             }
@@ -273,12 +273,12 @@ int main(int argc, char **argv) {
                     break;
                 }
             }
-            STRIX_CHECK(first_inst > 0, "expected [INST] after system prompt");
+            FAF_CHECK(first_inst > 0, "expected [INST] after system prompt");
             be.set_script(syn_tok.encode("[THINK]t[/THINK][TOOL_CALLS]f[ARGS]{}</s>"));
             (void)run_req(eng, 1, p1, true);
-            STRIX_CHECK(be.snapshot_pos(LmBackend::kSystemSlot) == first_inst,
+            FAF_CHECK(be.snapshot_pos(LmBackend::kSystemSlot) == first_inst,
                         "Turn 1 kSystemSlot expected ", first_inst, ", got ", be.snapshot_pos(LmBackend::kSystemSlot));
-            STRIX_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p1.size(),
+            FAF_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p1.size(),
                         "Turn 1 kTurnSlot expected ", p1.size(), ", got ", be.snapshot_pos(LmBackend::kTurnSlot));
 
             // Turn 2: tool-call continuation (user_turn = false). kTurnSlot must advance to P2 (not stay at first_inst).
@@ -289,7 +289,7 @@ int main(int argc, char **argv) {
                 true);
             be.set_script(syn_tok.encode("[THINK]plan[/THINK]ans1</s>"));
             (void)run_req(eng, 2, p2, false);
-            STRIX_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p2.size(),
+            FAF_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p2.size(),
                         "Turn 2 kTurnSlot expected ", p2.size(), ", got ", be.snapshot_pos(LmBackend::kTurnSlot));
 
             // Turn 3: mismatch in Turn 2's generated reply tail + new user turn. Must resume at P2 (not first_inst!).
@@ -307,14 +307,14 @@ int main(int argc, char **argv) {
                     break;
                 }
             }
-            STRIX_CHECK(second_inst > (int64_t)p2.size(), "expected second [INST] after P2");
+            FAF_CHECK(second_inst > (int64_t)p2.size(), "expected second [INST] after P2");
             be.set_script(syn_tok.encode("[THINK]ok[/THINK]done</s>"));
             const GenerationResult r3 = run_req(eng, 3, p3, true);
-            STRIX_CHECK(r3.cached_tokens == (int64_t)p2.size(),
+            FAF_CHECK(r3.cached_tokens == (int64_t)p2.size(),
                         "Turn 3 expected resume at P2=", p2.size(), ", got ", r3.cached_tokens);
-            STRIX_CHECK(be.snapshot_pos(LmBackend::kUserSlot) == second_inst,
+            FAF_CHECK(be.snapshot_pos(LmBackend::kUserSlot) == second_inst,
                         "Turn 3 kUserSlot expected ", second_inst, ", got ", be.snapshot_pos(LmBackend::kUserSlot));
-            STRIX_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p3.size(),
+            FAF_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p3.size(),
                         "Turn 3 kTurnSlot expected ", p3.size(), ", got ", be.snapshot_pos(LmBackend::kTurnSlot));
 
             // Turn 4: non-thinking mode appends [THINK][/THINK] at end; kTurnSlot must be P4 - 2,
@@ -323,7 +323,7 @@ int main(int argc, char **argv) {
                 R"([{"role":"system","content":"sys"},{"role":"user","content":"fast"}])", false);
             be.set_script(syn_tok.encode("quick</s>"));
             (void)run_req(eng, 4, p4, true);
-            STRIX_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p4.size() - 2,
+            FAF_CHECK(be.snapshot_pos(LmBackend::kTurnSlot) == (int64_t)p4.size() - 2,
                         "Turn 4 non-thinking kTurnSlot expected ", p4.size() - 2, ", got ",
                         be.snapshot_pos(LmBackend::kTurnSlot));
 
@@ -333,7 +333,7 @@ int main(int argc, char **argv) {
                 false);
             be.set_script(syn_tok.encode("ok</s>"));
             const GenerationResult r5 = run_req(eng, 5, p5, true);
-            STRIX_CHECK(r5.cached_tokens == (int64_t)p4.size() - 2,
+            FAF_CHECK(r5.cached_tokens == (int64_t)p4.size() - 2,
                         "Turn 5 expected resume at P4-2=", p4.size() - 2, ", got ", r5.cached_tokens);
 
             std::printf("[PASS] Tekken v15 turn/user/system snapshot checkpoints (including non-thinking P-2)\n");
@@ -347,7 +347,7 @@ int main(int argc, char **argv) {
                 bool cont0 = false;
                 int64_t pref0 = 0;
                 std::vector<int32_t> p0 = build_responses_prompt(req0, store, syn_tok, cont0, pref0);
-                STRIX_CHECK(!cont0 && pref0 == 0, "first responses turn should not be continuation");
+                FAF_CHECK(!cont0 && pref0 == 0, "first responses turn should not be continuation");
 
                 // Store simulated generated tokens (without trailing </s> to verify continuation closes it)
                 StoredResponse sr;
@@ -367,11 +367,11 @@ int main(int argc, char **argv) {
                 bool cont1 = false;
                 int64_t pref1 = 0;
                 std::vector<int32_t> pt1 = build_responses_prompt(req1, store, syn_tok, cont1, pref1);
-                STRIX_CHECK(cont1 && pref1 == (int64_t)(p0.size() + gen_call.size()), "expected continuation splice");
+                FAF_CHECK(cont1 && pref1 == (int64_t)(p0.size() + gen_call.size()), "expected continuation splice");
                 std::vector<int32_t> delta1(pt1.begin() + pref1, pt1.end());
                 std::vector<int32_t> want1 = syn_tok.encode("</s>[TOOL_RESULTS]ok[INST][/TOOL_RESULTS]",
                                                             {{strlen("</s>[TOOL_RESULTS]"), strlen("</s>[TOOL_RESULTS]ok[INST]")}});
-                STRIX_CHECK(delta1 == want1, "Mistral5 responses tool continuation mismatch");
+                FAF_CHECK(delta1 == want1, "Mistral5 responses tool continuation mismatch");
 
                 // User follow-up continuation with reasoning_effort = "off"
                 StoredResponse sr2;
@@ -390,10 +390,10 @@ int main(int argc, char **argv) {
                 bool cont2 = false;
                 int64_t pref2 = 0;
                 std::vector<int32_t> pt2 = build_responses_prompt(req2, store, syn_tok, cont2, pref2);
-                STRIX_CHECK(cont2 && pref2 == (int64_t)(p0.size() + gen_done.size()), "expected continuation2 splice");
+                FAF_CHECK(cont2 && pref2 == (int64_t)(p0.size() + gen_done.size()), "expected continuation2 splice");
                 std::vector<int32_t> delta2(pt2.begin() + pref2, pt2.end());
                 std::vector<int32_t> want2 = syn_tok.encode("[INST]next[/INST][THINK][/THINK]");
-                STRIX_CHECK(delta2 == want2, "Mistral5 responses user continuation (off) mismatch");
+                FAF_CHECK(delta2 == want2, "Mistral5 responses user continuation (off) mismatch");
                 std::printf("[PASS] Mistral5 /v1/responses previous_response_id continuation\n");
             }
         }
@@ -405,7 +405,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         Tokenizer tok(tekken_path);
-        STRIX_CHECK(tok.is_tekken(), "expected Tekken tokenizer");
+        FAF_CHECK(tok.is_tekken(), "expected Tekken tokenizer");
 
         // 1. ChatTemplate::Mistral5 rendering
         {
@@ -439,14 +439,14 @@ int main(int argc, char **argv) {
                 "[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\"}}][/AVAILABLE_TOOLS]"
                 "[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS]"
                 "[INST]Weather in [INST]Paris?[/INST]";
-            STRIX_CHECK(rendered == expected, "unexpected V15 rendered string:\n", rendered);
+            FAF_CHECK(rendered == expected, "unexpected V15 rendered string:\n", rendered);
 
             opt.enable_thinking = false;
             std::vector<std::pair<size_t, size_t>> spans_nt;
             std::string rendered_nothink = render_chat(msgs, &tools, opt, &spans_nt);
-            STRIX_CHECK(rendered_nothink.find("[MODEL_SETTINGS]") == std::string::npos,
+            FAF_CHECK(rendered_nothink.find("[MODEL_SETTINGS]") == std::string::npos,
                         "thinking=false must omit [MODEL_SETTINGS]");
-            STRIX_CHECK(rendered_nothink.ends_with("[/INST][THINK][/THINK]"),
+            FAF_CHECK(rendered_nothink.ends_with("[/INST][THINK][/THINK]"),
                         "thinking=false must end with [THINK][/THINK]");
 
             // Check plain_spans protects "[INST]" inside user message from being encoded as special token 3
@@ -454,7 +454,7 @@ int main(int argc, char **argv) {
             int inst_count = 0;
             for (int32_t id : ids)
                 if (id == tok.id_of("[INST]")) ++inst_count;
-            STRIX_CHECK(inst_count == 1, "expected 1 [INST] token, got ", inst_count);
+            FAF_CHECK(inst_count == 1, "expected 1 [INST] token, got ", inst_count);
             std::printf("[PASS] ChatTemplate::Mistral5 V15 + plain_spans\n");
         }
 
@@ -480,11 +480,11 @@ int main(int argc, char **argv) {
                 else if (e.kind == OutputEvent::Kind::Content) content += e.text;
                 else if (e.kind == OutputEvent::Kind::ToolCall) calls.push_back(e.call);
             }
-            STRIX_CHECK(reasoning == "Let me check.", "bad reasoning: '", reasoning, "'");
-            STRIX_CHECK(content == "Sure!", "bad content: '", content, "'");
-            STRIX_CHECK(calls.size() == 2, "expected 2 tool calls, got ", calls.size());
-            STRIX_CHECK(calls[0].name == "get_weather" && !calls[0].id.empty(), "bad call[0]");
-            STRIX_CHECK(calls[1].name == "get_time" && !calls[1].id.empty(), "bad call[1]");
+            FAF_CHECK(reasoning == "Let me check.", "bad reasoning: '", reasoning, "'");
+            FAF_CHECK(content == "Sure!", "bad content: '", content, "'");
+            FAF_CHECK(calls.size() == 2, "expected 2 tool calls, got ", calls.size());
+            FAF_CHECK(calls[0].name == "get_weather" && !calls[0].id.empty(), "bad call[0]");
+            FAF_CHECK(calls[1].name == "get_time" && !calls[1].id.empty(), "bad call[1]");
 
             // Direct content skipping [THINK] when cfg.thinking=true
             OutputParser p_direct(tok, cfg);
@@ -496,7 +496,7 @@ int main(int argc, char **argv) {
                 if (e.kind == OutputEvent::Kind::Reasoning) r_dir += e.text;
                 else if (e.kind == OutputEvent::Kind::Content) c_dir += e.text;
             }
-            STRIX_CHECK(r_dir.empty() && c_dir == "Direct answer.", "direct content misrouted: r='", r_dir, "' c='", c_dir, "'");
+            FAF_CHECK(r_dir.empty() && c_dir == "Direct answer.", "direct content misrouted: r='", r_dir, "' c='", c_dir, "'");
             std::printf("[PASS] OutputParser Tekken v15 (reasoning + content + 2 tool calls + direct)\n");
         }
 
@@ -504,15 +504,15 @@ int main(int argc, char **argv) {
         {
             for (const char *sample : {"Hello世界", "hello世界", "A世B", ".世A", "مرحبا world", "שלום עולם"}) {
                 auto ids = tok.encode(sample);
-                STRIX_CHECK(tok.decode(ids) == sample, "Tekken roundtrip mismatch on '", sample, "'");
+                FAF_CHECK(tok.decode(ids) == sample, "Tekken roundtrip mismatch on '", sample, "'");
             }
             std::string big_b64(8192, 'A');
             for (size_t i = 0; i < big_b64.size(); ++i) big_b64[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"[i % 38];
             const auto t0 = std::chrono::steady_clock::now();
             auto big_ids = tok.encode(big_b64);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            STRIX_CHECK(!big_ids.empty() && tok.decode(big_ids) == big_b64, "big BPE roundtrip failed");
-            STRIX_CHECK(ms < 50.0, "bpe_tekken too slow on 8192B: ", ms, " ms");
+            FAF_CHECK(!big_ids.empty() && tok.decode(big_ids) == big_b64, "big BPE roundtrip failed");
+            FAF_CHECK(ms < 50.0, "bpe_tekken too slow on 8192B: ", ms, " ms");
             std::printf("[PASS] Tekken v15 CJK/Arabic/Hebrew roundtrip + 8KB BPE in %.2f ms\n", ms);
         }
 
@@ -550,17 +550,17 @@ int main(int argc, char **argv) {
             opt.variant = ChatTemplate::Mistral5;
             std::vector<std::pair<size_t, size_t>> spans;
             std::string rendered = render_chat(msgs, nullptr, opt, &spans);
-            STRIX_CHECK(rendered.find("[SYSTEM_PROMPT]Rule from system[/SYSTEM_PROMPT][SYSTEM_PROMPT]Rule from developer[/SYSTEM_PROMPT]") != std::string::npos,
+            FAF_CHECK(rendered.find("[SYSTEM_PROMPT]Rule from system[/SYSTEM_PROMPT][SYSTEM_PROMPT]Rule from developer[/SYSTEM_PROMPT]") != std::string::npos,
                         "consecutive system/developer should emit separate [SYSTEM_PROMPT] blocks");
-            STRIX_CHECK(rendered.find("[CALL_ID]") == std::string::npos, "V15 must not emit [CALL_ID]");
-            STRIX_CHECK(rendered.find("[TOOL_CONTENT]") == std::string::npos, "V15 must not emit [TOOL_CONTENT]");
-            STRIX_CHECK(rendered.find("[TOOL_RESULTS]ok[/TOOL_RESULTS]") != std::string::npos,
+            FAF_CHECK(rendered.find("[CALL_ID]") == std::string::npos, "V15 must not emit [CALL_ID]");
+            FAF_CHECK(rendered.find("[TOOL_CONTENT]") == std::string::npos, "V15 must not emit [TOOL_CONTENT]");
+            FAF_CHECK(rendered.find("[TOOL_RESULTS]ok[/TOOL_RESULTS]") != std::string::npos,
                         "V15 tool result format mismatch");
             auto ids = tok.encode(rendered, spans);
             int inst_cnt = 0;
             for (int32_t id : ids)
                 if (id == tok.id_of("[INST]")) ++inst_cnt;
-            STRIX_CHECK(inst_cnt == 0, "injection leaked [INST] token: count=", inst_cnt);
+            FAF_CHECK(inst_cnt == 0, "injection leaked [INST] token: count=", inst_cnt);
             std::printf("[PASS] ChatTemplate::Mistral5 V15 multi-system + injection protection\n");
         }
 
@@ -573,9 +573,9 @@ int main(int argc, char **argv) {
             std::vector<OutputEvent> evs;
             for (int32_t id : tok.encode("[TOOL_CALLS]my_fn[ARGS]{\"a\":")) parser.feed(id, evs);
             parser.finish(evs);
-            STRIX_CHECK(parser.dropped_partial_call(), "truncated tool call should set dropped_partial_call()");
+            FAF_CHECK(parser.dropped_partial_call(), "truncated tool call should set dropped_partial_call()");
             for (const auto &e : evs) {
-                STRIX_CHECK(e.kind != OutputEvent::Kind::Content || e.text.find("[TOOL_CALLS]") == std::string::npos,
+                FAF_CHECK(e.kind != OutputEvent::Kind::Content || e.text.find("[TOOL_CALLS]") == std::string::npos,
                             "truncated tool call leaked into content");
             }
 
@@ -592,7 +592,7 @@ int main(int argc, char **argv) {
                     break;
                 }
             }
-            STRIX_CHECK(stopped, "cfg_.stop did not trigger inside Phase::Call");
+            FAF_CHECK(stopped, "cfg_.stop did not trigger inside Phase::Call");
             std::printf("[PASS] OutputParser Tekken truncated finish + Phase::Call stop\n");
         }
 
@@ -601,7 +601,7 @@ int main(int argc, char **argv) {
             const int32_t img_id = tok.id_of("[IMG]");
             const int32_t brk_id = tok.id_of("[IMG_BREAK]");
             const int32_t end_id = tok.id_of("[IMG_END]");
-            STRIX_CHECK(img_id == 10 && brk_id == 12 && end_id == 13,
+            FAF_CHECK(img_id == 10 && brk_id == 12 && end_id == 13,
                         "unexpected Tekken image IDs: ", img_id, "/", brk_id, "/", end_id);
 
             json::Value msgs = json::Value::parse(
@@ -611,24 +611,24 @@ int main(int argc, char **argv) {
             opt.enable_thinking = true;
             std::vector<std::pair<size_t, size_t>> spans;
             const std::string rendered = render_chat(msgs, nullptr, opt, &spans, /*vision=*/true);
-            STRIX_CHECK(rendered.find("[IMG]") != std::string::npos, "render_chat_mistral5 must emit [IMG]");
-            STRIX_CHECK(rendered.find("<|image_pad|>") == std::string::npos,
+            FAF_CHECK(rendered.find("[IMG]") != std::string::npos, "render_chat_mistral5 must emit [IMG]");
+            FAF_CHECK(rendered.find("<|image_pad|>") == std::string::npos,
                         "render_chat_mistral5 must not emit Qwen <|image_pad|>");
 
             const std::vector<int32_t> raw_ids = tok.encode(rendered, spans);
             // 60x40 image under Pixtral: h_tok = (40-1)/28 + 1 = 2, w_tok = (60-1)/28 + 1 = 3 -> grid 4x6
             const auto cfg = vision::PreprocConfig::pixtral_default();
             const auto rt = vision::smart_resize(40, 60, cfg);
-            STRIX_CHECK(rt.grid_h == 4 && rt.grid_w == 6, "pixtral smart_resize 40x60 mismatch");
+            FAF_CHECK(rt.grid_h == 4 && rt.grid_w == 6, "pixtral smart_resize 40x60 mismatch");
 
             const auto exp_ids = vision::expand_image_pads_pixtral(raw_ids, img_id, brk_id, end_id, {{2, 3}});
             // Verify exact sequence: [..., IMG, IMG, IMG, IMG_BREAK, IMG, IMG, IMG, IMG_END, ...]
             size_t img_start = 0;
             while (img_start < exp_ids.size() && exp_ids[img_start] != img_id) ++img_start;
-            STRIX_CHECK(img_start + 8 <= exp_ids.size(), "expanded [IMG] block missing");
+            FAF_CHECK(img_start + 8 <= exp_ids.size(), "expanded [IMG] block missing");
             const std::vector<int32_t> expected_block = {10, 10, 10, 12, 10, 10, 10, 13};
             for (size_t i = 0; i < expected_block.size(); ++i) {
-                STRIX_CHECK(exp_ids[img_start + i] == expected_block[i], "Pixtral block token mismatch at ", i);
+                FAF_CHECK(exp_ids[img_start + i] == expected_block[i], "Pixtral block token mismatch at ", i);
             }
 
             std::vector<vision::ServedImage> imgs(1);
@@ -639,10 +639,10 @@ int main(int argc, char **argv) {
             imgs[0].merge = 2;
             imgs[0].digest = 0x123456789abcdef0ull;
             const auto plan = vision::plan_vision_prompt(exp_ids, imgs, cfg, img_id, 1048576, brk_id, end_id);
-            STRIX_CHECK(imgs[0].row_start == static_cast<int64_t>(img_start) && imgs[0].rows == 8,
+            FAF_CHECK(imgs[0].row_start == static_cast<int64_t>(img_start) && imgs[0].rows == 8,
                         "plan_vision_prompt Pixtral span mismatch");
-            STRIX_CHECK(plan.pos3.size() == exp_ids.size() * 3, "plan.pos3 size mismatch");
-            STRIX_CHECK(plan.cache_prompt.size() == exp_ids.size(), "plan.cache_prompt size mismatch");
+            FAF_CHECK(plan.pos3.size() == exp_ids.size() * 3, "plan.pos3 size mismatch");
+            FAF_CHECK(plan.cache_prompt.size() == exp_ids.size(), "plan.cache_prompt size mismatch");
             std::printf("[PASS] Pixtral Tekken template + expand_image_pads_pixtral + plan_vision_prompt\n");
         }
 
@@ -664,11 +664,11 @@ int main(int argc, char **argv) {
                     "\"}");
                 const ChatRequest cr = parse_chat_request(body, SamplingParams{}, false, ChatTemplate::Mistral5);
                 if (c.want_think_off) {
-                    STRIX_CHECK(cr.template_options.enable_thinking.has_value() &&
+                    FAF_CHECK(cr.template_options.enable_thinking.has_value() &&
                                     !*cr.template_options.enable_thinking,
                                 "expected enable_thinking=false for ", c.in);
                 } else {
-                    STRIX_CHECK(cr.template_options.reasoning_effort.has_value() &&
+                    FAF_CHECK(cr.template_options.reasoning_effort.has_value() &&
                                     *cr.template_options.reasoning_effort == c.want_effort,
                                 "reasoning_effort(", c.in, ") mismatch");
                 }
@@ -689,7 +689,7 @@ int main(int argc, char **argv) {
                 for (int32_t id : tok.encode("[THINK]ok[/THINK][/THINK]")) p_stray.feed(id, ev_stray);
                 p_stray.finish(ev_stray);
                 for (const auto &e : ev_stray) {
-                    STRIX_CHECK(e.kind != OutputEvent::Kind::Content || e.text.empty(),
+                    FAF_CHECK(e.kind != OutputEvent::Kind::Content || e.text.empty(),
                                 "stray [/THINK] leaked into content: ", e.text);
                 }
             }
@@ -700,14 +700,14 @@ int main(int argc, char **argv) {
                 if (e.kind == OutputEvent::Kind::Content) content += e.text;
                 if (e.kind == OutputEvent::Kind::ToolCall) {
                     ++calls;
-                    STRIX_CHECK(e.call.name == "read" && e.call.arguments.dump() == "{\"p\":2}",
+                    FAF_CHECK(e.call.name == "read" && e.call.arguments.dump() == "{\"p\":2}",
                                 "unexpected tool call: ", e.call.name, " ", e.call.arguments.dump());
                 }
             }
-            STRIX_CHECK(content.empty(), "leaked content from [THINK]/stray [/THINK]: ", content);
-            STRIX_CHECK(reason.find("[TOOL_CALLS]") != std::string::npos,
+            FAF_CHECK(content.empty(), "leaked content from [THINK]/stray [/THINK]: ", content);
+            FAF_CHECK(reason.find("[TOOL_CALLS]") != std::string::npos,
                         "rehearsed [TOOL_CALLS] should stay in reasoning");
-            STRIX_CHECK(calls == 1, "expected 1 tool call, got ", calls);
+            FAF_CHECK(calls == 1, "expected 1 tool call, got ", calls);
             std::printf("[PASS] Mistral5 reasoning_effort mapping + [TOOL_CALLS]/[/THINK] leak guard\n");
         }
 

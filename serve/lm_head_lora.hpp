@@ -13,11 +13,11 @@
 
 #include <string>
 
-namespace strix {
+namespace faf {
 
 // path: the adapter directory, or adapter_config.json / adapter_model.safetensors in it. strength: multiplies the
 // adapter's own factor (lora_alpha / r; with use_rslora, / sqrt(r)) - llama.cpp's --lora-scaled value; > 0, finite.
-// Throws strix::Error naming the file, the field and what was expected.
+// Throws faf::Error naming the file, the field and what was expected.
 LmHeadLora load_lm_head_lora(const std::string &path, double strength = 1.0);
 
-}  // namespace strix
+}  // namespace faf

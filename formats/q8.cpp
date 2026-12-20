@@ -2,7 +2,7 @@
 
 #include "formats/q_common.hpp"
 
-namespace strix {
+namespace faf {
 
 void check_q8(const Q8Weight &q, const char *what) {
     qfmt::check_weight(q, "Q8", what, q.K);
@@ -24,4 +24,4 @@ std::vector<float> dequantize_q8(const Q8Weight &q) {
                                    [](const uint8_t *row, int64_t, int64_t k) { return (int)row[(size_t)k]; });
 }
 
-}  // namespace strix
+}  // namespace faf

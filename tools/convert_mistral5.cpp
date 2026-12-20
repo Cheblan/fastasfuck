@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
                      argv[0]);
         return 2;
     }
-    strix::Mistral5ConvertOptions opt;
+    faf::Mistral5ConvertOptions opt;
     opt.checkpoint_dir = argv[1];
     opt.out_path = argv[2];
     for (int i = 3; i < argc; ++i) {
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
         }
     }
     try {
-        auto res = strix::convert_mistral5(opt);
+        auto res = faf::convert_mistral5(opt);
         std::printf("Done: %zu tensors, %.2f GiB (%llu bytes)\n", res.tensors,
                     static_cast<double>(res.file_bytes) / (1024.0 * 1024.0 * 1024.0),
                     static_cast<unsigned long long>(res.file_bytes));

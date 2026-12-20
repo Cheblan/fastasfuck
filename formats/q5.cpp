@@ -2,7 +2,7 @@
 
 #include "formats/q_common.hpp"
 
-namespace strix {
+namespace faf {
 
 void check_q5(const Q5Weight &q, const char *what) {
     qfmt::check_weight(q, "Q5", what, q5_row_bytes(q.K), 128,
@@ -22,4 +22,4 @@ std::vector<float> dequantize_q5(const Q5Weight &q) {
     return qfmt::dequantize_weight(q, "dequantize_q5", q5_row_bytes(q.K), check_q5, q5_code);
 }
 
-}  // namespace strix
+}  // namespace faf

@@ -15,14 +15,14 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-using namespace strix;
+using namespace faf;
 
 namespace {
 
 uint64_t comp_bytes(const FafTensor &t, FafRole role) {
     for (const FafComponent &c : t.components)
         if (c.role == role) return c.bytes;
-    STRIX_FAIL("extract: '", t.name, "' has no ", faf_role_name(role), " component");
+    FAF_FAIL("extract: '", t.name, "' has no ", faf_role_name(role), " component");
     return 0;
 }
 
@@ -49,13 +49,13 @@ void write_safetensors(const std::string &path, const FafTensor &t, const std::v
     header += "}";
     header += std::string((8 - (8 + header.size()) % 8) % 8, ' ');
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    STRIX_CHECK(f.good(), "extract: cannot write '", path, "'");
+    FAF_CHECK(f.good(), "extract: cannot write '", path, "'");
     const uint64_t l = header.size();
     f.write(reinterpret_cast<const char *>(&l), 8);
     f.write(header.data(), (std::streamsize)header.size());
     for (size_t i = 0; i < roles.size(); ++i)
         f.write(static_cast<const char *>(ptrs[i]), (std::streamsize)comp_bytes(t, roles[i]));
-    STRIX_CHECK(f.good(), "extract: write failed for '", path, "'");
+    FAF_CHECK(f.good(), "extract: write failed for '", path, "'");
 }
 
 }  // namespace
@@ -65,13 +65,13 @@ int main(int argc, char **argv) {
     std::vector<std::string> suffixes;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        auto next = [&]() { STRIX_CHECK(i + 1 < argc, "'", a, "' needs a value"); return argv[++i]; };
+        auto next = [&]() { FAF_CHECK(i + 1 < argc, "'", a, "' needs a value"); return argv[++i]; };
         if (a == "--faf") faf_path = next();
         else if (a == "--out") out_dir = next();
         else if (a == "--suffix") suffixes.push_back(next());
-        else STRIX_FAIL("usage: extract_faf_experts --faf FILE --out DIR [--suffix NAME]...");
+        else FAF_FAIL("usage: extract_faf_experts --faf FILE --out DIR [--suffix NAME]...");
     }
-    STRIX_CHECK(!faf_path.empty() && !out_dir.empty(), "usage: extract_faf_experts --faf FILE --out DIR [--suffix NAME]...");
+    FAF_CHECK(!faf_path.empty() && !out_dir.empty(), "usage: extract_faf_experts --faf FILE --out DIR [--suffix NAME]...");
     if (suffixes.empty()) suffixes = {"mlp.experts_gate_up", "mlp.experts_down"};
     fs::create_directories(out_dir);
     FafFile f(faf_path);
@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
         for (const std::string &s : suffixes)
             if (t.name.size() >= s.size() && t.name.compare(t.name.size() - s.size(), s.size(), s) == 0) match = true;
         if (!match) continue;
-        STRIX_CHECK(t.encoding == FafEncoding::Q4RowMajor || t.encoding == FafEncoding::Q5RowMajor,
+        FAF_CHECK(t.encoding == FafEncoding::Q4RowMajor || t.encoding == FafEncoding::Q5RowMajor,
                     "extract: '", t.name, "' is ", faf_encoding_name(t.encoding), ", expected q4 or q5 row-major");
         write_safetensors(out_dir + "/" + t.name + ".safetensors", t, {FafRole::Q, FafRole::Scale, FafRole::Min},
                           {f.data(t, FafRole::Q), f.data(t, FafRole::Scale), f.data(t, FafRole::Min)},

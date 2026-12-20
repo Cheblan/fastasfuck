@@ -6,12 +6,12 @@
 #include <cstdint>
 #include <cstring>
 
-namespace strix {
+namespace faf {
 
 std::vector<MergeGroup> merge_plan(Arch arch, const std::string &p, LayerKind kind) {
-    STRIX_CHECK(!p.empty() && p.back() == '.', "merge_plan: layer prefix '", p, "' must end with '.'");
-    STRIX_CHECK(arch == Arch::Qwen4Exp || arch == Arch::Qwen4Moe, "merge_plan: unknown arch ", (int)arch);
-    STRIX_CHECK(kind == LayerKind::LinearAttention || kind == LayerKind::FullAttention, "merge_plan: unknown layer kind ",
+    FAF_CHECK(!p.empty() && p.back() == '.', "merge_plan: layer prefix '", p, "' must end with '.'");
+    FAF_CHECK(arch == Arch::Qwen4Exp || arch == Arch::Qwen4Moe, "merge_plan: unknown arch ", (int)arch);
+    FAF_CHECK(kind == LayerKind::LinearAttention || kind == LayerKind::FullAttention, "merge_plan: unknown layer kind ",
                 (int)kind);
     std::vector<MergeGroup> g;
     const std::string w = ".weight";
@@ -43,28 +43,28 @@ namespace {
 
 const TensorInfo &need(const TensorLookup &lookup, const MergeGroup &g, const std::string &name) {
     const TensorInfo *t = lookup(name);
-    STRIX_CHECK(t != nullptr, "merge group '", g.name, "': tensor '", name, "' not found in the checkpoint");
+    FAF_CHECK(t != nullptr, "merge group '", g.name, "': tensor '", name, "' not found in the checkpoint");
     return *t;
 }
 
 }  // namespace
 
 MergedLayout resolve_merge(const MergeGroup &g, const TensorLookup &lookup) {
-    STRIX_CHECK(lookup != nullptr, "resolve_merge('", g.name, "'): null lookup");
-    STRIX_CHECK(g.parts.size() >= 2, "merge group '", g.name, "' has ", g.parts.size(), " parts, expected >= 2");
+    FAF_CHECK(lookup != nullptr, "resolve_merge('", g.name, "'): null lookup");
+    FAF_CHECK(g.parts.size() >= 2, "merge group '", g.name, "' has ", g.parts.size(), " parts, expected >= 2");
     MergedLayout m;
     m.group = g;
     for (const std::string &name : g.parts) {
         const TensorInfo &t = need(lookup, g, name);
-        STRIX_CHECK(t.dtype == Dtype::BF16, "merge group '", g.name, "': '", name, "' is ", dtype_name(t.dtype),
+        FAF_CHECK(t.dtype == Dtype::BF16, "merge group '", g.name, "': '", name, "' is ", dtype_name(t.dtype),
                     ", expected BF16");
-        STRIX_CHECK(t.shape.size() == 2 || t.shape.size() == 3, "merge group '", g.name, "': '", name, "' has shape ",
+        FAF_CHECK(t.shape.size() == 2 || t.shape.size() == 3, "merge group '", g.name, "': '", name, "' has shape ",
                     list_str(t.shape), ", expected [N, K] or [E, N, K]");
         for (int64_t d : t.shape)
-            STRIX_CHECK(d >= 1, "merge group '", g.name, "': '", name, "' has shape ", list_str(t.shape));
+            FAF_CHECK(d >= 1, "merge group '", g.name, "': '", name, "' has shape ", list_str(t.shape));
         const int64_t K = t.shape.back();
         const int64_t rows = t.shape.size() == 3 ? t.shape[0] * t.shape[1] : t.shape[0];
-        STRIX_CHECK(m.K == 0 || K == m.K, "merge group '", g.name, "': '", name, "' has K = ", K, " (shape ",
+        FAF_CHECK(m.K == 0 || K == m.K, "merge group '", g.name, "': '", name, "' has K = ", K, " (shape ",
                     list_str(t.shape), "), but '", g.parts[0], "' has K = ", m.K, "; all parts must share K");
         m.K = K;
         m.offset.push_back(m.rows);
@@ -75,9 +75,9 @@ MergedLayout resolve_merge(const MergeGroup &g, const TensorLookup &lookup) {
     for (const std::string &name : g.parts) {
         const TensorInfo &t = need(lookup, g, name);
         if (t.shape.size() == 3) {
-            STRIX_CHECK(m.experts == 0, "merge group '", g.name, "': more than one 3D (expert) part");
+            FAF_CHECK(m.experts == 0, "merge group '", g.name, "': more than one 3D (expert) part");
             m.group.expert_rows = t.shape[1];
-            STRIX_CHECK(m.rows % t.shape[1] == 0, "merge group '", g.name, "': ", m.rows,
+            FAF_CHECK(m.rows % t.shape[1] == 0, "merge group '", g.name, "': ", m.rows,
                         " merged rows don't split into whole experts of ", t.shape[1], " rows ('", name, "' is ",
                         list_str(t.shape), ")");
             m.experts = m.rows / t.shape[1];
@@ -86,4 +86,4 @@ MergedLayout resolve_merge(const MergeGroup &g, const TensorLookup &lookup) {
     return m;
 }
 
-}  // namespace strix
+}  // namespace faf

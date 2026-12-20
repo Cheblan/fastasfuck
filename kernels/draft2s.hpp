@@ -28,7 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int32_t kDraft2SMaxCap = 2048;
 
@@ -68,4 +68,4 @@ struct Draft2SShortlist {
 };
 Draft2SShortlist draft2s_shortlist(const void *ws, int64_t T, int64_t V, int64_t R, int32_t cap);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

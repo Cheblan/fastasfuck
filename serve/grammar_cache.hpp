@@ -20,7 +20,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace strix {
+namespace faf {
 
 class GrammarCache {
 public:
@@ -30,7 +30,7 @@ public:
 
     // response_format json_object.
     std::shared_ptr<grammar::GrammarAutomaton> any_object();
-    // response_format json_schema: `schema` named `path` in errors; throws strix::Error naming the keyword / path
+    // response_format json_schema: `schema` named `path` in errors; throws faf::Error naming the keyword / path
     // the compiler refuses (serve/json_schema).
     std::shared_ptr<grammar::GrammarAutomaton> schema(const json::Value &schema, const std::string &path);
 
@@ -47,4 +47,4 @@ private:
     int64_t hits_ = 0, misses_ = 0;
 };
 
-}  // namespace strix
+}  // namespace faf

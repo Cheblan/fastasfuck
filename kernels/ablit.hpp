@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct AblitSpec {
     int64_t hidden = 0;
@@ -29,4 +29,4 @@ void ablit_project(void *y, const float *r, float w, int64_t T, int64_t D, Act a
                    bool positive_only = false);
 
 }  // namespace kernels
-}  // namespace strix
+}  // namespace faf

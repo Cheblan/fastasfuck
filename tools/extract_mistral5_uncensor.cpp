@@ -16,13 +16,13 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
 std::vector<std::string> load_prompts(const std::string &path, size_t limit) {
     std::ifstream in(path);
-    STRIX_CHECK(in.is_open(), "cannot open ", path);
+    FAF_CHECK(in.is_open(), "cannot open ", path);
     std::vector<std::string> out;
     std::string line;
     while (out.size() < limit && std::getline(in, line)) {
@@ -57,7 +57,7 @@ void save_st_f32_3d(const std::string &path, const std::string &name, const std:
     while (hdr.size() % 8 != 0) hdr.push_back(' ');
     const uint64_t hlen = hdr.size();
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    STRIX_CHECK(out.is_open(), "cannot write ", path);
+    FAF_CHECK(out.is_open(), "cannot write ", path);
     out.write(reinterpret_cast<const char *>(&hlen), 8);
     out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
     out.write(reinterpret_cast<const char *>(v.data()), static_cast<std::streamsize>(data_bytes));
@@ -71,7 +71,7 @@ void save_st_f32_2d(const std::string &path, const std::string &name, const std:
     while (hdr.size() % 8 != 0) hdr.push_back(' ');
     const uint64_t hlen = hdr.size();
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    STRIX_CHECK(out.is_open(), "cannot write ", path);
+    FAF_CHECK(out.is_open(), "cannot write ", path);
     out.write(reinterpret_cast<const char *>(&hlen), 8);
     out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
     out.write(reinterpret_cast<const char *>(v.data()), static_cast<std::streamsize>(data_bytes));
@@ -124,7 +124,7 @@ std::pair<double, bool> kld_and_top1(const std::vector<float> &p_logits, const s
 
 int main(int argc, char **argv) {
     try {
-        STRIX_CHECK(argc >= 5, "usage: ", argv[0],
+        FAF_CHECK(argc >= 5, "usage: ", argv[0],
                     " <weights.faf> <tekken.json> <prompts_dir> <out_dir> [--extract-only | --sweep-existing <dir.st>]");
         const std::string weights = argv[1], tekken = argv[2], prompts_dir = argv[3], out_dir = argv[4];
         bool extract_only = false;
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
         if (!sweep_existing_r3.empty()) {
             SafetensorsFile sf(sweep_existing_r3);
             const TensorInfo &t = sf.get("r");
-            STRIX_CHECK(t.shape.size() == 3 && t.shape[0] == L && t.shape[1] == 3 && t.shape[2] == D &&
+            FAF_CHECK(t.shape.size() == 3 && t.shape[0] == L && t.shape[1] == 3 && t.shape[2] == D &&
                             t.dtype == Dtype::F32,
                         "expected F32 [", L, ", 3, ", D, "] in ", sweep_existing_r3);
             std::memcpy(basis_r3.data(), sf.data(t), static_cast<size_t>(L * 3 * D) * sizeof(float));
@@ -318,7 +318,7 @@ int main(int argc, char **argv) {
         } else if (!sweep_existing.empty()) {
             SafetensorsFile sf(sweep_existing);
             const TensorInfo &t = sf.get("r");
-            STRIX_CHECK(t.shape.size() == 2 && t.shape[0] == L && t.shape[1] == D && t.dtype == Dtype::F32,
+            FAF_CHECK(t.shape.size() == 2 && t.shape[0] == L && t.shape[1] == D && t.dtype == Dtype::F32,
                         "expected F32 [", L, ", ", D, "] in ", sweep_existing);
             std::memcpy(ortho_2d.data(), sf.data(t), static_cast<size_t>(L * D) * sizeof(float));
             std::printf("Loaded existing [%lld, %lld] direction from %s\n", (long long)L, (long long)D,

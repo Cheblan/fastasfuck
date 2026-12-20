@@ -25,7 +25,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int64_t kLogitsLoraMaxRank = 256;
 
@@ -42,4 +42,4 @@ struct LogitsLora {
 // least n ids. l.z holds `rows` rows in the logits rows' order.
 void logits_lora(float *logits, int64_t rows, int64_t ld, int64_t n, const LogitsLora &l, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

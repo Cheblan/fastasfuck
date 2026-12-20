@@ -24,8 +24,8 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 namespace {
 
@@ -33,7 +33,7 @@ uint16_t f2bf(float x) { return f32_to_bf16_bits(x); }
 float bf2f(uint16_t b) { return bf16_bits_to_f32(b); }
 
 double cosine_sim(const std::vector<float> &a, const std::vector<float> &b) {
-    STRIX_CHECK(a.size() == b.size(), "cosine_sim size mismatch");
+    FAF_CHECK(a.size() == b.size(), "cosine_sim size mismatch");
     double dot = 0.0, na = 0.0, nb = 0.0;
     for (size_t i = 0; i < a.size(); ++i) {
         dot += static_cast<double>(a[i]) * static_cast<double>(b[i]);
@@ -44,7 +44,7 @@ double cosine_sim(const std::vector<float> &a, const std::vector<float> &b) {
 }
 
 float max_abs_diff(const std::vector<float> &a, const std::vector<float> &b) {
-    STRIX_CHECK(a.size() == b.size(), "max_abs_diff size mismatch");
+    FAF_CHECK(a.size() == b.size(), "max_abs_diff size mismatch");
     float m = 0.0f;
     for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
     return m;
@@ -73,7 +73,7 @@ void test_shuffled_paged_kernels() {
     std::iota(bt.begin(), bt.end(), 0);
     std::shuffle(bt.begin(), bt.end(), rng);
     DeviceBuffer<int32_t> d_bt(static_cast<size_t>(n_pages), "test_bt");
-    STRIX_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * 4, hipMemcpyHostToDevice), "bt h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * 4, hipMemcpyHostToDevice), "bt h2d");
     const int64_t page_stride = static_cast<int64_t>(pool.page_bytes());
 
     // Populate KV + k_idx in chunks via split_dsa_qkv_and_cache & copy_k_idx
@@ -92,8 +92,8 @@ void test_shuffled_paged_kernels() {
     DeviceBuffer<uint16_t> d_ki(h_ki.size(), "d_ki");
     DeviceBuffer<uint16_t> d_q_lin(static_cast<size_t>(P * q_dim), "d_q_lin");
     DeviceBuffer<uint16_t> d_q_pag(static_cast<size_t>(P * q_dim), "d_q_pag");
-    STRIX_HIP_CHECK(hipMemcpy(d_qkv.get(), h_qkv.data(), h_qkv.size() * 2, hipMemcpyHostToDevice), "qkv h2d");
-    STRIX_HIP_CHECK(hipMemcpy(d_ki.get(), h_ki.data(), h_ki.size() * 2, hipMemcpyHostToDevice), "ki h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_qkv.get(), h_qkv.data(), h_qkv.size() * 2, hipMemcpyHostToDevice), "qkv h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_ki.get(), h_ki.data(), h_ki.size() * 2, hipMemcpyHostToDevice), "ki h2d");
 
     split_dsa_qkv_and_cache(d_qkv.get(), d_q_lin.get(), lin_k.get(), lin_v.get(), P, 0, q_dim, D, Act::BF16, nullptr);
     split_dsa_qkv_and_cache(d_qkv.get(), d_q_pag.get(), pool.attn_k_base(0), pool.attn_v_base(0), P, 0, q_dim, D,
@@ -112,9 +112,9 @@ void test_shuffled_paged_kernels() {
         DeviceBuffer<uint16_t> d_qi(h_qi.size(), "qi");
         DeviceBuffer<float> d_w(h_w.size(), "wi");
         DeviceBuffer<uint16_t> d_q(h_q.size(), "q");
-        STRIX_HIP_CHECK(hipMemcpy(d_qi.get(), h_qi.data(), h_qi.size() * 2, hipMemcpyHostToDevice), "qi");
-        STRIX_HIP_CHECK(hipMemcpy(d_w.get(), h_w.data(), h_w.size() * 4, hipMemcpyHostToDevice), "wi");
-        STRIX_HIP_CHECK(hipMemcpy(d_q.get(), h_q.data(), h_q.size() * 2, hipMemcpyHostToDevice), "q");
+        FAF_HIP_CHECK(hipMemcpy(d_qi.get(), h_qi.data(), h_qi.size() * 2, hipMemcpyHostToDevice), "qi");
+        FAF_HIP_CHECK(hipMemcpy(d_w.get(), h_w.data(), h_w.size() * 4, hipMemcpyHostToDevice), "wi");
+        FAF_HIP_CHECK(hipMemcpy(d_q.get(), h_q.data(), h_q.size() * 2, hipMemcpyHostToDevice), "q");
 
         const int64_t scores_ld = pos0 + T;
         DeviceBuffer<uint16_t> sc_lin(static_cast<size_t>(T * scores_ld), "sc_lin");
@@ -138,19 +138,19 @@ void test_shuffled_paged_kernels() {
         dsa_mqa_attention(d_q.get(), pool.attn_k_base(0), pool.attn_v_base(0), tk_pag.get(), out_pag.get(), T, pos0,
                           Hq, D, topk, scale, Act::BF16, nullptr, use_split ? sws.get() : nullptr, d_bt.get(),
                           page_stride);
-        STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync");
+        FAF_HIP_CHECK(hipDeviceSynchronize(), "sync");
 
         std::vector<int32_t> h_tkl(static_cast<size_t>(T * topk)), h_tkp(static_cast<size_t>(T * topk));
         std::vector<uint16_t> h_ol(static_cast<size_t>(T * Hq * D)), h_op(static_cast<size_t>(T * Hq * D));
-        STRIX_HIP_CHECK(hipMemcpy(h_tkl.data(), tk_lin.get(), h_tkl.size() * 4, hipMemcpyDeviceToHost), "tkl");
-        STRIX_HIP_CHECK(hipMemcpy(h_tkp.data(), tk_pag.get(), h_tkp.size() * 4, hipMemcpyDeviceToHost), "tkp");
-        STRIX_HIP_CHECK(hipMemcpy(h_ol.data(), out_lin.get(), h_ol.size() * 2, hipMemcpyDeviceToHost), "ol");
-        STRIX_HIP_CHECK(hipMemcpy(h_op.data(), out_pag.get(), h_op.size() * 2, hipMemcpyDeviceToHost), "op");
+        FAF_HIP_CHECK(hipMemcpy(h_tkl.data(), tk_lin.get(), h_tkl.size() * 4, hipMemcpyDeviceToHost), "tkl");
+        FAF_HIP_CHECK(hipMemcpy(h_tkp.data(), tk_pag.get(), h_tkp.size() * 4, hipMemcpyDeviceToHost), "tkp");
+        FAF_HIP_CHECK(hipMemcpy(h_ol.data(), out_lin.get(), h_ol.size() * 2, hipMemcpyDeviceToHost), "ol");
+        FAF_HIP_CHECK(hipMemcpy(h_op.data(), out_pag.get(), h_op.size() * 2, hipMemcpyDeviceToHost), "op");
 
-        STRIX_CHECK(h_tkl == h_tkp, "shuffled paged topk mismatch on ", label);
+        FAF_CHECK(h_tkl == h_tkp, "shuffled paged topk mismatch on ", label);
         float max_d = 0.0f;
         for (size_t i = 0; i < h_ol.size(); ++i) max_d = std::max(max_d, std::abs(bf2f(h_ol[i]) - bf2f(h_op[i])));
-        STRIX_CHECK(max_d == 0.0f, "shuffled paged attention mismatch on ", label, ": max_diff=", max_d);
+        FAF_CHECK(max_d == 0.0f, "shuffled paged attention mismatch on ", label, ": max_diff=", max_d);
         std::printf("[PASS] shuffled_paged_%s (T=%lld, pos0=%lld): 0-ULP exact match!\n", label, (long long)T,
                     (long long)pos0);
     };
@@ -184,12 +184,12 @@ void test_shuffled_paged_kernels() {
         const size_t t_bytes = kv8_tail_bytes(D, Act::BF16);
         DeviceBuffer<uint8_t> tc_a(t_bytes, "tca"), tc_b(t_bytes, "tcb"), ts_a(t_bytes, "tsa"), ts_b(t_bytes, "tsb");
         DeviceBuffer<uint32_t> err_c(3, "ec"), err_s(3, "es");
-        STRIX_HIP_CHECK(hipMemset(tc_a.get(), 0, t_bytes), "z");
-        STRIX_HIP_CHECK(hipMemset(tc_b.get(), 0, t_bytes), "z");
-        STRIX_HIP_CHECK(hipMemset(ts_a.get(), 0, t_bytes), "z");
-        STRIX_HIP_CHECK(hipMemset(ts_b.get(), 0, t_bytes), "z");
-        STRIX_HIP_CHECK(hipMemset(err_c.get(), 0, 12), "z");
-        STRIX_HIP_CHECK(hipMemset(err_s.get(), 0, 12), "z");
+        FAF_HIP_CHECK(hipMemset(tc_a.get(), 0, t_bytes), "z");
+        FAF_HIP_CHECK(hipMemset(tc_b.get(), 0, t_bytes), "z");
+        FAF_HIP_CHECK(hipMemset(ts_a.get(), 0, t_bytes), "z");
+        FAF_HIP_CHECK(hipMemset(ts_b.get(), 0, t_bytes), "z");
+        FAF_HIP_CHECK(hipMemset(err_c.get(), 0, 12), "z");
+        FAF_HIP_CHECK(hipMemset(err_s.get(), 0, 12), "z");
 
         const int64_t pos0 = 2400;
         kv8_commit(d_k.get(), d_v.get(), D, pos0, 0, tc_a.get(), tc_b.get(), qpool_contig.attn_kv_base(0),
@@ -243,8 +243,8 @@ void test_shuffled_paged_kernels() {
             const float scale = 1.0f / std::sqrt(static_cast<float>(D));
             dsa_mqa_attention_kv8(d_q.get(), kvc, tk.get(), out_c.get(), T, pos0, Hq, D, topk, scale, Act::BF16, nullptr);
             dsa_mqa_attention_kv8(d_q.get(), kvs, tk.get(), out_s.get(), T, pos0, Hq, D, topk, scale, Act::BF16, nullptr);
-            STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync kv8 shuf");
-            STRIX_CHECK(out_c.to_host() == out_s.to_host(), "shuffled kv8 mismatch on ", label);
+            FAF_HIP_CHECK(hipDeviceSynchronize(), "sync kv8 shuf");
+            FAF_CHECK(out_c.to_host() == out_s.to_host(), "shuffled kv8 mismatch on ", label);
             std::printf("[PASS] shuffled_paged_kv8_%s (T=%lld, pos0=%lld): 0-ULP exact match!\n", label, (long long)T,
                         (long long)pos0);
         };
@@ -274,49 +274,49 @@ void test_pool_cow_and_delta() {
 
     runtime::KvPagePool pool(spec, 2048);
     const int64_t total_pages = pool.total_pages();
-    STRIX_CHECK(pool.free_pages() == total_pages, "initial free_pages mismatch");
+    FAF_CHECK(pool.free_pages() == total_pages, "initial free_pages mismatch");
 
     // 1. Page 256 COW test
     std::vector<int32_t> bt1;
-    STRIX_CHECK(pool.ensure_pages(bt1, 256), "ensure 256");
+    FAF_CHECK(pool.ensure_pages(bt1, 256), "ensure 256");
     std::vector<int32_t> toks(256);
     std::iota(toks.begin(), toks.end(), 10);
     const uint64_t h = pool.publish_pages(bt1, toks.data(), 1);
-    STRIX_CHECK(h != 0, "publish_pages failed");
+    FAF_CHECK(h != 0, "publish_pages failed");
 
     std::vector<int32_t> bt2;
-    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 1, bt2), "acquire_shared_prefix failed");
-    STRIX_CHECK(pool.refcount(bt2[0]) == 2, "shared page refcount != 2");
+    FAF_CHECK(pool.acquire_shared_prefix(toks.data(), 1, bt2), "acquire_shared_prefix failed");
+    FAF_CHECK(pool.refcount(bt2[0]) == 2, "shared page refcount != 2");
 
     // Simulate mtp_pos = 255 write on page 0 -> ensure_private_page must CoW-allocate!
     bool replaced = false;
-    STRIX_CHECK(pool.ensure_private_page(bt2, 0, nullptr, &replaced), "ensure_private_page failed");
-    STRIX_CHECK(replaced && bt2[0] != bt1[0], "CoW did not replace shared page 0");
-    STRIX_CHECK(pool.refcount(bt1[0]) == 1 && pool.refcount(bt2[0]) == 1, "post-CoW refcount != 1");
+    FAF_CHECK(pool.ensure_private_page(bt2, 0, nullptr, &replaced), "ensure_private_page failed");
+    FAF_CHECK(replaced && bt2[0] != bt1[0], "CoW did not replace shared page 0");
+    FAF_CHECK(pool.refcount(bt1[0]) == 1 && pool.refcount(bt2[0]) == 1, "post-CoW refcount != 1");
 
     // Truncate rollback
-    STRIX_CHECK(pool.ensure_pages(bt2, 513), "ensure 513");
+    FAF_CHECK(pool.ensure_pages(bt2, 513), "ensure 513");
     pool.truncate_pages(bt2, 256);
-    STRIX_CHECK(bt2.size() == 1, "truncate_pages failed");
+    FAF_CHECK(bt2.size() == 1, "truncate_pages failed");
     pool.release_all(bt1);
     pool.release_all(bt2);
-    STRIX_CHECK(pool.free_pages() == total_pages, "page leak after release_all");
+    FAF_CHECK(pool.free_pages() == total_pages, "page leak after release_all");
 
     // 2. Delta assembly check for [0, 255) + [255, 511)
     std::vector<int32_t> bt;
-    STRIX_CHECK(pool.ensure_pages(bt, 512), "ensure 512");
+    FAF_CHECK(pool.ensure_pages(bt, 512), "ensure 512");
     std::vector<uint16_t> h_src(511 * 128);
     for (size_t i = 0; i < h_src.size(); ++i) h_src[i] = static_cast<uint16_t>((i * 17 + 3) & 0xFFFFu);
     DeviceBuffer<uint16_t> d_src(h_src.size(), "src");
-    STRIX_HIP_CHECK(hipMemcpy(d_src.get(), h_src.data(), h_src.size() * 2, hipMemcpyHostToDevice), "src h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_src.get(), h_src.data(), h_src.size() * 2, hipMemcpyHostToDevice), "src h2d");
     copy_k_idx(d_src.get(), pool.mtp_bk_base(), 511, 0, 128, Act::BF16, nullptr,
                nullptr, 0);
     // Write using block_table
     DeviceBuffer<int32_t> d_bt(bt.size(), "bt");
-    STRIX_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * 4, hipMemcpyHostToDevice), "bt");
+    FAF_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * 4, hipMemcpyHostToDevice), "bt");
     copy_k_idx(d_src.get(), pool.mtp_bk_base(), 511, 0, 128, Act::BF16, nullptr, d_bt.get(),
                static_cast<int64_t>(pool.page_bytes()));
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync");
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "sync");
 
     const size_t row_b = 128 * 2;
     std::vector<uint8_t> base_buf(255 * row_b), delta_buf((511 - 255) * row_b);
@@ -324,16 +324,16 @@ void test_pool_cow_and_delta() {
     pool.copy_plain_kv(bt, pool.mtp_bk_base(), p0, 255, 0, row_b, true, nullptr, "base");
     uint8_t *p1 = delta_buf.data();
     pool.copy_plain_kv(bt, pool.mtp_bk_base(), p1, 511, 255, row_b, true, nullptr, "delta");
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync");
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "sync");
 
     std::vector<uint8_t> assembled(511 * row_b);
     std::memcpy(assembled.data(), base_buf.data(), base_buf.size());
     std::memcpy(assembled.data() + base_buf.size(), delta_buf.data(), delta_buf.size());
-    STRIX_CHECK(std::memcmp(assembled.data(), h_src.data(), assembled.size()) == 0,
+    FAF_CHECK(std::memcmp(assembled.data(), h_src.data(), assembled.size()) == 0,
                 "mtp_dsa delta [0..255)+[255..511) mismatch");
 
     pool.release_all(bt);
-    STRIX_CHECK(pool.free_pages() == total_pages, "page leak in delta test");
+    FAF_CHECK(pool.free_pages() == total_pages, "page leak in delta test");
 
     // 3. kv_q8 layout check: 1984 KiB/page -> 4096 pages (1M pool) = 7.75 GiB
     {
@@ -341,9 +341,9 @@ void test_pool_cow_and_delta() {
         qspec.n_attn_layers = 8;
         qspec.kv_q8 = true;
         runtime::KvPagePool qpool(qspec, 4096LL * runtime::kKvPageSize);
-        STRIX_CHECK(qpool.page_bytes() == 1984ULL * 1024ULL, "kv_q8 page_bytes expected 1984 KiB, got ",
+        FAF_CHECK(qpool.page_bytes() == 1984ULL * 1024ULL, "kv_q8 page_bytes expected 1984 KiB, got ",
                     qpool.page_bytes());
-        STRIX_CHECK(qpool.total_bytes() == 4096ULL * 1984ULL * 1024ULL, "kv_q8 1M pool expected 7.75 GiB");
+        FAF_CHECK(qpool.total_bytes() == 4096ULL * 1984ULL * 1024ULL, "kv_q8 1M pool expected 7.75 GiB");
     }
     std::printf("[PASS] pool_cow_and_delta (page-256 CoW + truncate + [from-1, n-1) delta + kv_q8 7.75 GiB/1M layout)\n");
 }
@@ -377,7 +377,7 @@ void test_decode_batch(const Mistral5Model &model, bool kv_q8) {
             for (int i = 0; i < count; ++i) {
                 auto &r = drafts[i];
                 const auto ref = solo.forward_mtp_top2(r.seq, r.token_id, 0, r.inv_T);
-                STRIX_CHECK(!ref.nan && !first[i].nan && ref.best == first[i].best &&
+                FAF_CHECK(!ref.nan && !first[i].nan && ref.best == first[i].best &&
                             std::abs(ref.best_v - first[i].best_v) <= 1e-4f &&
                             std::abs(ref.p_top1 - first[i].p_top1) <= 1e-5f, "MTP draft mismatch, seq ", r.seq);
                 r.step = 1;
@@ -389,7 +389,7 @@ void test_decode_batch(const Mistral5Model &model, bool kv_q8) {
             for (int i = 0; i < count; ++i) {
                 const auto &r = drafts[i];
                 const auto ref = solo.forward_mtp_cands(r.seq, r.token_id, 1, r.inv_T, vocab);
-                STRIX_CHECK(!ref.nan && !second[i].nan && ref.best == second[i].best &&
+                FAF_CHECK(!ref.nan && !second[i].nan && ref.best == second[i].best &&
                             std::abs(ref.best_v - second[i].best_v) <= 1e-4f, "MTP chain mismatch, seq ", r.seq);
                 std::vector<int32_t> ids{3000 + pass * slots + i, r.token_id, ref.best};
                 if (pass == 1) ids.front() += 13;  // force catch-up including pair zero
@@ -403,9 +403,9 @@ void test_decode_batch(const Mistral5Model &model, bool kv_q8) {
                 const auto &r = runs[i];
                 const auto ref = solo.verify_batch({r}, cands, vocab).front();
                 const auto &got = all[i];
-                STRIX_CHECK(ref.rows == got.rows && ref.row == got.row && ref.cands == got.cands, "batch shape");
+                FAF_CHECK(ref.rows == got.rows && ref.row == got.row && ref.cands == got.cands, "batch shape");
                 if (cands) {
-                    STRIX_CHECK(ref.nan == got.nan && ref.cand_id == got.cand_id, "candidate IDs, seq ", r.seq);
+                    FAF_CHECK(ref.nan == got.nan && ref.cand_id == got.cand_id, "candidate IDs, seq ", r.seq);
                     max_diff = std::max(max_diff, max_abs_diff(ref.cand_v, got.cand_v));
                 } else {
                     for (int64_t j = 0; j < ref.rows; ++j) {
@@ -413,18 +413,18 @@ void test_decode_batch(const Mistral5Model &model, bool kv_q8) {
                             const auto start = l.full.begin() + j * l.row;
                             return std::max_element(start, start + l.row) - start;
                         };
-                        STRIX_CHECK(greedy(ref) == greedy(got), "greedy token, seq ", r.seq, " row ", j);
+                        FAF_CHECK(greedy(ref) == greedy(got), "greedy token, seq ", r.seq, " row ", j);
                     }
                     max_diff = std::max(max_diff, max_abs_diff(ref.full, got.full));
                 }
-                STRIX_CHECK(max_diff <= 1e-4f, "batch logit delta ", max_diff, " seq ", r.seq, " pass ", pass);
+                FAF_CHECK(max_diff <= 1e-4f, "batch logit delta ", max_diff, " seq ", r.seq, " pass ", pass);
                 if (keep[i].drop) solo.drop_verify(r.seq);
                 else solo.keep_verify(r.seq, keep[i].rows, -1);
             }
             std::reverse(keep.begin(), keep.end());
             batch.keep_verify_batch(keep);
             for (int seq = 0; seq < count; ++seq)
-                STRIX_CHECK(batch.pos(seq) == solo.pos(seq), "verify resolution position, seq ", seq);
+                FAF_CHECK(batch.pos(seq) == solo.pos(seq), "verify resolution position, seq ", seq);
         }
         std::printf("[PASS] decode batch slots=%d kv_q8=%d max logit delta=%g\n", count, kv_q8, max_diff);
     }
@@ -448,7 +448,7 @@ void test_with_weights(const std::string &weights_path) {
         for (int i = 0; i < 128; ++i) lg_1b1 = s_1b1.forward({prompt[i]}, (i == 127) ? 1 : 0, 0);
         const double cos = cosine_sim(lg_pf, lg_1b1);
         std::printf("[PASS] prefill_vs_1by1 (T=128): cosine=%.6f\n", cos);
-        STRIX_CHECK(cos > 0.999, "prefill vs 1-by-1 cosine too low: ", cos);
+        FAF_CHECK(cos > 0.999, "prefill vs 1-by-1 cosine too low: ", cos);
     }
 
     // 2. drop_verify / keep_verify across pos=256 boundary + 0 page leaks
@@ -458,26 +458,26 @@ void test_with_weights(const std::string &weights_path) {
         std::vector<int32_t> p254(254);
         for (int i = 0; i < 254; ++i) p254[i] = 200 + i;
         sess.forward(p254, 1, 0);
-        STRIX_CHECK(sess.kv_pool_free_pages() == init_free - 1, "expected 1 page at pos=254");
+        FAF_CHECK(sess.kv_pool_free_pages() == init_free - 1, "expected 1 page at pos=254");
 
         // Verify 5 tokens across 256 -> allocates page 1, then drop_verify must return page 1!
         sess.forward_verify({10, 11, 12, 13, 14}, 5, 0);
-        STRIX_CHECK(sess.kv_pool_free_pages() == init_free - 2, "expected 2 pages during verify across 256");
+        FAF_CHECK(sess.kv_pool_free_pages() == init_free - 2, "expected 2 pages during verify across 256");
         sess.drop_verify(0);
-        STRIX_CHECK(sess.kv_pool_free_pages() == init_free - 1, "drop_verify leaked page 1!");
+        FAF_CHECK(sess.kv_pool_free_pages() == init_free - 1, "drop_verify leaked page 1!");
 
         // Verify 5 tokens again, keep_verify(rows=1) -> pos=255 -> still 1 page!
         sess.forward_verify({10, 11, 12, 13, 14}, 5, 0);
         sess.keep_verify(0, 1);
-        STRIX_CHECK(sess.pos(0) == 255 && sess.kv_pool_free_pages() == init_free - 1, "keep_verify(1) leaked page!");
+        FAF_CHECK(sess.pos(0) == 255 && sess.kv_pool_free_pages() == init_free - 1, "keep_verify(1) leaked page!");
 
         // Verify 5 tokens again from 255, keep_verify(rows=3) -> pos=258 -> 2 pages!
         sess.forward_verify({11, 12, 13, 14, 15}, 5, 0);
         sess.keep_verify(0, 3);
-        STRIX_CHECK(sess.pos(0) == 258 && sess.kv_pool_free_pages() == init_free - 2, "keep_verify(3) page count wrong!");
+        FAF_CHECK(sess.pos(0) == 258 && sess.kv_pool_free_pages() == init_free - 2, "keep_verify(3) page count wrong!");
 
         sess.reset(0);
-        STRIX_CHECK(sess.kv_pool_free_pages() == init_free, "reset leaked pages!");
+        FAF_CHECK(sess.kv_pool_free_pages() == init_free, "reset leaked pages!");
         std::printf("[PASS] verify_rollback_across_256 (0 page leaks)\n");
     }
 
@@ -488,19 +488,19 @@ void test_with_weights(const std::string &weights_path) {
         for (int i = 0; i < 256; ++i) prefix[i] = 500 + (i * 13) % 5000;
 
         be.forward_rows(0, prefix, 1, false, 0);
-        STRIX_CHECK(be.publish_shared_prefix(0, prefix, 256), "publish_shared_prefix(256) failed");
-        STRIX_CHECK(be.restore_shared_prefix(1, prefix, 1), "restore_shared_prefix(1) failed");
-        STRIX_CHECK(be.kv_tail_page_shared(1), "expected kv_tail_page_shared=true at pos=256 with MTP");
+        FAF_CHECK(be.publish_shared_prefix(0, prefix, 256), "publish_shared_prefix(256) failed");
+        FAF_CHECK(be.restore_shared_prefix(1, prefix, 1), "restore_shared_prefix(1) failed");
+        FAF_CHECK(be.kv_tail_page_shared(1), "expected kv_tail_page_shared=true at pos=256 with MTP");
 
         // Trigger CoW in run_mtp_body(step=0) on seq 1, then forward next token on both seqs
         const auto m0 = be.session().forward_mtp(777, 0, 0);
         const auto m1 = be.session().forward_mtp(777, 0, 1);
-        STRIX_CHECK(!be.kv_tail_page_shared(1), "expected CoW to make page 0 private on seq 1");
-        STRIX_CHECK(max_abs_diff(m0, m1) == 0.0f, "shared prefix MTP logits mismatch after CoW");
+        FAF_CHECK(!be.kv_tail_page_shared(1), "expected CoW to make page 0 private on seq 1");
+        FAF_CHECK(max_abs_diff(m0, m1) == 0.0f, "shared prefix MTP logits mismatch after CoW");
 
         const auto f0 = be.forward_rows(0, {777, 778}, 1, false, 0).full;
         const auto f1 = be.forward_rows(1, {777, 778}, 1, false, 0).full;
-        STRIX_CHECK(max_abs_diff(f0, f1) == 0.0f, "shared prefix forward logits mismatch");
+        FAF_CHECK(max_abs_diff(f0, f1) == 0.0f, "shared prefix forward logits mismatch");
         std::printf("[PASS] shared_prefix_pos256_cow_and_mtp (0-ULP exact)\n");
     }
 
@@ -531,14 +531,14 @@ void test_with_weights(const std::string &weights_path) {
         const auto m_ref = be_ref.forward_mtp(888, 0);
         const auto m_full = be_full.forward_mtp(888, 0);
         const auto m_delta = be_delta.forward_mtp(888, 0);
-        STRIX_CHECK(max_abs_diff(m_ref, m_full) == 0.0f, "full snapshot MTP logits mismatch");
-        STRIX_CHECK(max_abs_diff(m_ref, m_delta) == 0.0f, "delta snapshot MTP logits mismatch");
+        FAF_CHECK(max_abs_diff(m_ref, m_full) == 0.0f, "full snapshot MTP logits mismatch");
+        FAF_CHECK(max_abs_diff(m_ref, m_delta) == 0.0f, "delta snapshot MTP logits mismatch");
 
         const auto f_ref = be_ref.forward_rows({888}, 1, false, 0).full;
         const auto f_full = be_full.forward_rows({888}, 1, false, 0).full;
         const auto f_delta = be_delta.forward_rows({888}, 1, false, 0).full;
-        STRIX_CHECK(max_abs_diff(f_ref, f_full) == 0.0f, "full snapshot forward logits mismatch");
-        STRIX_CHECK(max_abs_diff(f_ref, f_delta) == 0.0f, "delta snapshot forward logits mismatch");
+        FAF_CHECK(max_abs_diff(f_ref, f_full) == 0.0f, "full snapshot forward logits mismatch");
+        FAF_CHECK(max_abs_diff(f_ref, f_delta) == 0.0f, "delta snapshot forward logits mismatch");
         std::printf("[PASS] export_import_full_and_delta_from256 (0-ULP exact forward + MTP)\n");
     }
 
@@ -553,7 +553,7 @@ void test_with_weights(const std::string &weights_path) {
         std::vector<float> lg_1b1;
         for (int i = 0; i < 128; ++i) lg_1b1 = s_1b1.forward({prompt[i]}, (i == 127) ? 1 : 0, 0);
         const double cos = cosine_sim(lg_pf, lg_1b1);
-        STRIX_CHECK(cos > 0.999, "kv_q8 prefill vs 1by1 cosine too low: ", cos);
+        FAF_CHECK(cos > 0.999, "kv_q8 prefill vs 1by1 cosine too low: ", cos);
         std::printf("[PASS] kv_q8 prefill_vs_1by1 (T=128): cosine=%.6f\n", cos);
 
         // 5b. Partial keep_verify across pos=30..36 (kKv8Group=32) and pos=254..260 (page=256) vs raw reference
@@ -569,7 +569,7 @@ void test_with_weights(const std::string &weights_path) {
         s_raw.forward({10, 11, 12, 13}, 1, 0);
         const auto lg_v1 = s_ver.forward({14}, 1, 0);
         const auto lg_r1 = s_raw.forward({14}, 1, 0);
-        STRIX_CHECK(max_abs_diff(lg_v1, lg_r1) == 0.0f, "kv_q8 partial keep_verify across 32 mismatch");
+        FAF_CHECK(max_abs_diff(lg_v1, lg_r1) == 0.0f, "kv_q8 partial keep_verify across 32 mismatch");
 
         std::vector<int32_t> fill(254 - 35);
         for (size_t i = 0; i < fill.size(); ++i) fill[i] = 400 + static_cast<int32_t>(i);
@@ -578,12 +578,12 @@ void test_with_weights(const std::string &weights_path) {
         s_ver.forward_verify({20, 21, 22, 23, 24, 25}, 6, 0);
         s_ver.keep_verify(0, 3);  // pos = 257 (crosses 256!)
         s_raw.forward({20, 21, 22}, 1, 0);
-        STRIX_CHECK(s_ver.kv_pool_free_pages() == init_free - 2, "kv_q8 keep_verify(257) page count wrong");
+        FAF_CHECK(s_ver.kv_pool_free_pages() == init_free - 2, "kv_q8 keep_verify(257) page count wrong");
         const auto lg_v2 = s_ver.forward({23}, 1, 0);
         const auto lg_r2 = s_raw.forward({23}, 1, 0);
-        STRIX_CHECK(max_abs_diff(lg_v2, lg_r2) == 0.0f, "kv_q8 partial keep_verify across 256 mismatch");
+        FAF_CHECK(max_abs_diff(lg_v2, lg_r2) == 0.0f, "kv_q8 partial keep_verify across 256 mismatch");
         s_ver.reset(0);
-        STRIX_CHECK(s_ver.kv_pool_free_pages() == init_free, "kv_q8 reset leaked pages");
+        FAF_CHECK(s_ver.kv_pool_free_pages() == init_free, "kv_q8 reset leaked pages");
         std::printf("[PASS] kv_q8 verify_rollback across pos=32 and pos=256 (0-ULP exact vs raw, 0 leaks)\n");
 
         // 5c. Full & delta export_snapshot / import_state at from=256 and from=100 (from % 32 != 0)
@@ -622,17 +622,17 @@ void test_with_weights(const std::string &weights_path) {
         const auto m_full = be_full.forward_mtp(888, 0);
         const auto m_d256 = be_d256.forward_mtp(888, 0);
         const auto m_d100 = be_d100.forward_mtp(888, 0);
-        STRIX_CHECK(max_abs_diff(m_ref, m_full) == 0.0f, "kv_q8 full snapshot MTP mismatch");
-        STRIX_CHECK(max_abs_diff(m_ref, m_d256) == 0.0f, "kv_q8 delta(256) snapshot MTP mismatch");
-        STRIX_CHECK(max_abs_diff(m_ref, m_d100) == 0.0f, "kv_q8 delta(100) snapshot MTP mismatch");
+        FAF_CHECK(max_abs_diff(m_ref, m_full) == 0.0f, "kv_q8 full snapshot MTP mismatch");
+        FAF_CHECK(max_abs_diff(m_ref, m_d256) == 0.0f, "kv_q8 delta(256) snapshot MTP mismatch");
+        FAF_CHECK(max_abs_diff(m_ref, m_d100) == 0.0f, "kv_q8 delta(100) snapshot MTP mismatch");
 
         const auto f_ref = be_ref.forward_rows({888}, 1, false, 0).full;
         const auto f_full = be_full.forward_rows({888}, 1, false, 0).full;
         const auto f_d256 = be_d256.forward_rows({888}, 1, false, 0).full;
         const auto f_d100 = be_d100.forward_rows({888}, 1, false, 0).full;
-        STRIX_CHECK(max_abs_diff(f_ref, f_full) == 0.0f, "kv_q8 full snapshot forward mismatch");
-        STRIX_CHECK(max_abs_diff(f_ref, f_d256) == 0.0f, "kv_q8 delta(256) snapshot forward mismatch");
-        STRIX_CHECK(max_abs_diff(f_ref, f_d100) == 0.0f, "kv_q8 delta(100) snapshot forward mismatch");
+        FAF_CHECK(max_abs_diff(f_ref, f_full) == 0.0f, "kv_q8 full snapshot forward mismatch");
+        FAF_CHECK(max_abs_diff(f_ref, f_d256) == 0.0f, "kv_q8 delta(256) snapshot forward mismatch");
+        FAF_CHECK(max_abs_diff(f_ref, f_d100) == 0.0f, "kv_q8 delta(100) snapshot forward mismatch");
         std::printf("[PASS] kv_q8 export_import_full_and_delta (from=256 and from=100, 0-ULP exact)\n");
     }
 }
@@ -640,7 +640,7 @@ void test_with_weights(const std::string &weights_path) {
 void eval_kv8_kld(const std::string &weights_path, const std::string &tok_path, const std::string &text_path,
                   int64_t max_tokens) {
     std::ifstream ifs(text_path);
-    STRIX_CHECK(ifs.good(), "failed to open text_path: ", text_path);
+    FAF_CHECK(ifs.good(), "failed to open text_path: ", text_path);
     std::ostringstream oss;
     oss << ifs.rdbuf();
     const std::string text = oss.str();
@@ -649,7 +649,7 @@ void eval_kv8_kld(const std::string &weights_path, const std::string &tok_path, 
     std::vector<int32_t> ids = tok.encode(text);
     if (static_cast<int64_t>(ids.size()) > max_tokens) ids.resize(static_cast<size_t>(max_tokens));
     const int64_t N = static_cast<int64_t>(ids.size());
-    STRIX_CHECK(N >= 64, "corpus too short: ", N);
+    FAF_CHECK(N >= 64, "corpus too short: ", N);
 
     Mistral5Model model(weights_path, Act::BF16);
     const int64_t V = model.dims().vocab;
@@ -756,7 +756,7 @@ int main(int argc, char **argv) {
         else if (a == "--tokens" && i + 1 < argc) max_tokens = std::stoll(argv[++i]);
     }
     if (!kld_text_path.empty()) {
-        STRIX_CHECK(!weights_path.empty() && !tok_path.empty(),
+        FAF_CHECK(!weights_path.empty() && !tok_path.empty(),
                     "--eval-kv8-kld requires --weights and --tokenizer");
         eval_kv8_kld(weights_path, tok_path, kld_text_path, max_tokens);
         return 0;

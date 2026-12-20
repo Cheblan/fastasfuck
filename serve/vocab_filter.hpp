@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class Tokenizer;
 
@@ -32,7 +32,7 @@ struct FilterSpec {
 //   - "all" (or "full"): full unfiltered vocabulary
 //   - "en" or '+'-separated tags combined with 'en':
 //       en, eu, ru (alias cyrillic), zh (alias cn), ja (alias jp), ko (alias kr), ar (alias fa), other
-// Throws via STRIX_FAIL on unknown tags, non-'+' delimiters (e.g. ','), missing mandatory 'en'/'core', or mixing with 'all'.
+// Throws via FAF_FAIL on unknown tags, non-'+' delimiters (e.g. ','), missing mandatory 'en'/'core', or mixing with 'all'.
 FilterSpec parse_filter(const std::string &spec_raw);
 
 inline bool is_all(const FilterSpec &spec) {
@@ -49,4 +49,4 @@ std::vector<int32_t> filter_vocabulary(const Tokenizer &tok, const FilterSpec &s
 std::string cache_key(const FilterSpec &spec, const std::vector<int32_t> &ids);
 
 }  // namespace vocab_filter
-}  // namespace strix
+}  // namespace faf

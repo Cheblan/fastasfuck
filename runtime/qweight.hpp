@@ -27,7 +27,7 @@
 #include <cstdio>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct QWeightView {
     int bits = 0;  // 4, 5, 6, 8, 10 (HT4), or 11 (MXFP4); 0 = not loaded
@@ -54,53 +54,53 @@ inline QWeightView qweight(const Mxfp4DeviceView &v) { return {11, {}, {}, {}, {
 
 // Returns a non-owning zero-copy slice of w's rows [row0, row0 + num_rows).
 inline QWeightView slice_rows(const QWeightView &w, int64_t row0, int64_t num_rows) {
-    STRIX_CHECK(row0 >= 0 && num_rows >= 0 && row0 + num_rows <= w.N(),
+    FAF_CHECK(row0 >= 0 && num_rows >= 0 && row0 + num_rows <= w.N(),
                 "slice_rows: invalid range [", row0, ", +", num_rows, ") for N=", w.N());
     switch (w.bits) {
         case 4: {
             if (w.q4.layout == WeightLayout::Panel16) {
-                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q4 Panel16 requires 16-row alignment");
+                FAF_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q4 Panel16 requires 16-row alignment");
             }
             const int64_t K = w.q4.K, G = w.q4.G;
             const int64_t q_byte_offset = row0 * (K / 2);
             const int64_t sm_offset = row0 * (K / G);
-            STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q4.q + q_byte_offset) % 16 == 0,
+            FAF_CHECK(reinterpret_cast<uintptr_t>(w.q4.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q4 q slice not 16-byte aligned");
             return qweight(Q4DeviceView{w.q4.q + q_byte_offset, w.q4.scale + sm_offset, w.q4.minv + sm_offset, num_rows,
                                         K, G, w.q4.layout});
         }
         case 8: {
             if (w.q8.layout == WeightLayout::Panel16) {
-                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q8 Panel16 requires 16-row alignment");
+                FAF_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q8 Panel16 requires 16-row alignment");
             }
             const int64_t K = w.q8.K, G = w.q8.G;
             const int64_t q_byte_offset = row0 * K;
             const int64_t sm_offset = row0 * (K / G);
-            STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q8.q + q_byte_offset) % 16 == 0,
+            FAF_CHECK(reinterpret_cast<uintptr_t>(w.q8.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q8 q slice not 16-byte aligned");
             return qweight(Q8DeviceView{w.q8.q + q_byte_offset, w.q8.scale + sm_offset, w.q8.minv + sm_offset, num_rows,
                                         K, G, w.q8.layout});
         }
         case 5: {
             if (w.q5.layout == WeightLayout::Panel16) {
-                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q5 Panel16 requires 16-row alignment");
+                FAF_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q5 Panel16 requires 16-row alignment");
             }
             const int64_t K = w.q5.K, G = w.q5.G;
             const int64_t q_byte_offset = row0 * (5 * K / 8);
             const int64_t sm_offset = row0 * (K / G);
-            STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q5.q + q_byte_offset) % 16 == 0,
+            FAF_CHECK(reinterpret_cast<uintptr_t>(w.q5.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q5 q slice not 16-byte aligned");
             return qweight(Q5DeviceView{w.q5.q + q_byte_offset, w.q5.scale + sm_offset, w.q5.minv + sm_offset, num_rows,
                                         K, G, w.q5.layout});
         }
         case 6: {
             if (w.q6.layout == WeightLayout::Panel16) {
-                STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q6 Panel16 requires 16-row alignment");
+                FAF_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: Q6 Panel16 requires 16-row alignment");
             }
             const int64_t K = w.q6.K, G = w.q6.G;
             const int64_t q_byte_offset = row0 * (3 * K / 4);
             const int64_t sm_offset = row0 * (K / G);
-            STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q6.q + q_byte_offset) % 16 == 0,
+            FAF_CHECK(reinterpret_cast<uintptr_t>(w.q6.q + q_byte_offset) % 16 == 0,
                         "slice_rows: Q6 q slice not 16-byte aligned");
             return qweight(Q6DeviceView{w.q6.q + q_byte_offset, w.q6.scale + sm_offset, w.q6.minv + sm_offset, num_rows,
                                         K, G, w.q6.layout});
@@ -109,15 +109,15 @@ inline QWeightView slice_rows(const QWeightView &w, int64_t row0, int64_t num_ro
             // HT4 tiles are 16 rows tall: the slice must start on a tile row. su is shared over the whole
             // matrix (unchanged); q is [N/16, K/16, 128] so rows cost K/2 bytes; sv follows the rows.
             const int64_t K = w.ht4.K;
-            STRIX_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: HT4 slice [", row0, ", +", num_rows,
+            FAF_CHECK(row0 % 16 == 0 && num_rows % 16 == 0, "slice_rows: HT4 slice [", row0, ", +", num_rows,
                         ") is not on 16-row tile boundaries");
             const int64_t q_byte_offset = row0 * (K / 2);
-            STRIX_CHECK(reinterpret_cast<uintptr_t>(w.ht4.q + q_byte_offset) % 16 == 0,
+            FAF_CHECK(reinterpret_cast<uintptr_t>(w.ht4.q + q_byte_offset) % 16 == 0,
                         "slice_rows: HT4 q slice not 16-byte aligned");
             return qweight(kernels::Ht4DeviceView{w.ht4.q + q_byte_offset, w.ht4.su, w.ht4.sv + row0, num_rows, K});
         }
         default:
-            STRIX_FAIL("slice_rows: unsupported weight bits ", w.bits);
+            FAF_FAIL("slice_rows: unsupported weight bits ", w.bits);
     }
 }
 
@@ -169,15 +169,15 @@ inline void repack_to_panel16(const std::vector<QWeightView *> &tensors, const c
             qw->q8.layout = WeightLayout::Panel16;
         }
         const size_t smb = (size_t)N * (K / G) * sizeof(uint16_t);
-        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint8_t *>(q), tmp_q.get(), qb, hipMemcpyDeviceToDevice, nullptr),
+        FAF_HIP_CHECK(hipMemcpyAsync(const_cast<uint8_t *>(q), tmp_q.get(), qb, hipMemcpyDeviceToDevice, nullptr),
                         "panel16 repack q copy");
-        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint16_t *>(s), tmp_s.get(), smb, hipMemcpyDeviceToDevice, nullptr),
+        FAF_HIP_CHECK(hipMemcpyAsync(const_cast<uint16_t *>(s), tmp_s.get(), smb, hipMemcpyDeviceToDevice, nullptr),
                         "panel16 repack scale copy");
-        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<uint16_t *>(m), tmp_m.get(), smb, hipMemcpyDeviceToDevice, nullptr),
+        FAF_HIP_CHECK(hipMemcpyAsync(const_cast<uint16_t *>(m), tmp_m.get(), smb, hipMemcpyDeviceToDevice, nullptr),
                         "panel16 repack minv copy");
         total_bytes += qb + 2 * smb;
     }
-    STRIX_HIP_CHECK(hipStreamSynchronize(nullptr), "panel16 repack sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(nullptr), "panel16 repack sync");
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     slog(LogLevel::Debug, "startup: [%s] repacked %zu tensors (%.2f GiB) to Panel16 in %.1f ms", tag, eligible.size(),
          (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
@@ -201,7 +201,7 @@ inline void linear_qw(const void *x, const QWeightView &w, void *y, int64_t M, A
         case 5: linear_q5(x, w.q5, y, M, act, out_act, stream); return;
         case 6: linear_q6(x, w.q6, y, M, act, out_act, stream); return;
         case 8: linear_q8(x, w.q8, y, M, act, out_act, stream); return;
-        default: STRIX_FAIL("linear_qw: weight has ", w.bits, " bits (not loaded?), expected 4, 5, 6 or 8");
+        default: FAF_FAIL("linear_qw: weight has ", w.bits, " bits (not loaded?), expected 4, 5, 6 or 8");
     }
 }
 inline void linear_qw(const void *x, const QWeightView &w, void *y, int64_t M, Act act, hipStream_t stream) {
@@ -224,7 +224,7 @@ inline void linear_qw_wmma(const void *x, const QWeightView &w, void *y, int64_t
         case 5: linear_q5_wmma(x, w.q5, y, M, act, out_act, stream); return;
         case 6: linear_q6_wmma(x, w.q6, y, M, act, out_act, stream); return;
         case 8: linear_q8_wmma(x, w.q8, y, M, act, out_act, stream); return;
-        default: STRIX_FAIL("linear_qw_wmma: weight has ", w.bits, " bits (not loaded?), expected 4, 5, 6 or 8");
+        default: FAF_FAIL("linear_qw_wmma: weight has ", w.bits, " bits (not loaded?), expected 4, 5, 6 or 8");
     }
 }
 inline void linear_qw_wmma_packed(const void *x, uint16_t *x_packed, const QWeightView &w, void *y, int64_t M, Act act,
@@ -249,7 +249,7 @@ inline void linear_qw_wmma_packed(const void *x, uint16_t *x_packed, const QWeig
         case 5: linear_q5_wmma_packed(x_packed, w.q5, y, M, out_act, stream); return;
         case 6: linear_q6_wmma_packed(x_packed, w.q6, y, M, out_act, stream); return;
         case 8: linear_q8_wmma_packed(x_packed, w.q8, y, M, out_act, stream); return;
-        default: STRIX_FAIL("linear_qw_wmma_packed: weight has ", w.bits, " bits, expected 4, 5, 6 or 8");
+        default: FAF_FAIL("linear_qw_wmma_packed: weight has ", w.bits, " bits, expected 4, 5, 6 or 8");
     }
 }
 
@@ -264,7 +264,7 @@ inline void linear_qw_experts_gather_swiglu(const void *x, const QWeightView &w,
         case 4: linear_q4_experts_gather_swiglu(x, w.q4, E, ids, M, A, h, act, err, stream); return;
         case 5: linear_q5_experts_gather_swiglu(x, w.q5, E, ids, M, A, h, act, err, stream); return;
         case 8: linear_q8_experts_gather_swiglu(x, w.q8, E, ids, M, A, h, act, err, stream); return;
-        default: STRIX_FAIL("linear_qw_experts_gather_swiglu: experts have ", w.bits, " bits, expected 4, 5 or 8");
+        default: FAF_FAIL("linear_qw_experts_gather_swiglu: experts have ", w.bits, " bits, expected 4, 5 or 8");
     }
 }
 inline void linear_qw_experts_gather_swiglu_dedup(const void *x, const QWeightView &w, int64_t E, const void *ws,
@@ -273,7 +273,7 @@ inline void linear_qw_experts_gather_swiglu_dedup(const void *x, const QWeightVi
     switch (w.bits) {
         case 4: linear_q4_experts_gather_swiglu_dedup(x, w.q4, E, ws, ws_bytes, M, A, h, act, err, stream); return;
         case 5: linear_q5_experts_gather_swiglu_dedup(x, w.q5, E, ws, ws_bytes, M, A, h, act, err, stream); return;
-        default: STRIX_FAIL("linear_qw_experts_gather_swiglu_dedup: experts have ", w.bits, " bits, expected 4 or 5");
+        default: FAF_FAIL("linear_qw_experts_gather_swiglu_dedup: experts have ", w.bits, " bits, expected 4 or 5");
     }
 }
 inline void linear_qw_experts_combine(const void *h, const QWeightView &w, int64_t E, const int32_t *ids,
@@ -283,7 +283,7 @@ inline void linear_qw_experts_combine(const void *h, const QWeightView &w, int64
         case 4: linear_q4_experts_combine(h, w.q4, E, ids, coef, M, A, y, act, err, stream); return;
         case 5: linear_q5_experts_combine(h, w.q5, E, ids, coef, M, A, y, act, err, stream); return;
         case 8: linear_q8_experts_combine(h, w.q8, E, ids, coef, M, A, y, act, err, stream); return;
-        default: STRIX_FAIL("linear_qw_experts_combine: experts have ", w.bits, " bits, expected 4, 5 or 8");
+        default: FAF_FAIL("linear_qw_experts_combine: experts have ", w.bits, " bits, expected 4, 5 or 8");
     }
 }
 inline void linear_qw_experts_gather_grouped(const void *x, const QWeightView &w, int64_t E, const void *ws,
@@ -293,7 +293,7 @@ inline void linear_qw_experts_gather_grouped(const void *x, const QWeightView &w
         case 4: linear_q4_experts_gather_grouped(x, w.q4, E, ws, ws_bytes, M, A, y, act, math, stream); return;
         case 5: linear_q5_experts_gather_grouped(x, w.q5, E, ws, ws_bytes, M, A, y, act, math, stream); return;
         case 8: linear_q8_experts_gather_grouped(x, w.q8, E, ws, ws_bytes, M, A, y, act, math, stream); return;
-        default: STRIX_FAIL("linear_qw_experts_gather_grouped: experts have ", w.bits, " bits, expected 4, 5 or 8");
+        default: FAF_FAIL("linear_qw_experts_gather_grouped: experts have ", w.bits, " bits, expected 4, 5 or 8");
     }
 }
 inline void linear_qw_experts_gather_grouped_swiglu(const void *x, const QWeightView &w, int64_t E, const void *ws,
@@ -314,7 +314,7 @@ inline void linear_qw_experts_gather_grouped_swiglu(const void *x, const QWeight
                                                     linear_h);
             return;
         default:
-            STRIX_FAIL("linear_qw_experts_gather_grouped_swiglu: experts have ", w.bits, " bits, expected 4, 5 or 8");
+            FAF_FAIL("linear_qw_experts_gather_grouped_swiglu: experts have ", w.bits, " bits, expected 4, 5 or 8");
     }
 }
 inline void linear_qw_experts_combine_grouped(const void *h, const QWeightView &w, int64_t E, const int32_t *ids,
@@ -335,10 +335,10 @@ inline void linear_qw_experts_combine_grouped(const void *h, const QWeightView &
             linear_q8_experts_combine_grouped(h, w.q8, E, ids, coef, ws, ws_bytes, partial, M, A, y, act, math, stream,
                                               shared, h_f16, linear_h);
             return;
-        default: STRIX_FAIL("linear_qw_experts_combine_grouped: experts have ", w.bits, " bits, expected 4, 5 or 8");
+        default: FAF_FAIL("linear_qw_experts_combine_grouped: experts have ", w.bits, " bits, expected 4, 5 or 8");
     }
 }
 
 }  // namespace kernels
 
-}  // namespace strix
+}  // namespace faf

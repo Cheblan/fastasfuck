@@ -114,7 +114,7 @@ def main():
     new = old.replace(
         "    if (ks_override <= 0 && T >= 2 && T <= 8",
         "    // T == 1 must not use hc_down_mt_kernel: hc_down_mt_ks returns 1 there, the single-token path splits K.\n"
-        "    STRIX_CHECK(ks_override <= 0 || T > 8 || ks_override <= 2, fn, \": ks_override \", ks_override, "
+        "    FAF_CHECK(ks_override <= 0 || T > 8 || ks_override <= 2, fn, \": ks_override \", ks_override, "
         "\" with T = \", T);\n"
         "    if (ks_override <= 0 && T >= 2 && T <= 8")
     add("E1-edit", "edit", call("edit", ("filePath", "kernels/hc.hip"), ("oldString", old), ("newString", new)))
@@ -148,7 +148,7 @@ def main():
     old = grab(sfx, "const uint32_t h = hash(&tok_[(size_t)(p + 1 - kMinMatch)]);", "head_[h] = (int32_t)p;")
     new = old.replace("prev_[(size_t)p] = head_[h];", "prev_[static_cast<size_t>(p)] = head_[h];").replace(
         "head_[h] = (int32_t)p;",
-        "STRIX_CHECK(p <= INT32_MAX, \"SuffixIndex: position \", p, \" does not fit the 32-bit chains\");\n"
+        "FAF_CHECK(p <= INT32_MAX, \"SuffixIndex: position \", p, \" does not fit the 32-bit chains\");\n"
         "        head_[h] = static_cast<int32_t>(p);")
     add("E3-edit", "edit", call("edit", read_sfx, ("oldString", old), ("newString", new)))
     diff = ["--- a/serve/server_config.cpp", "+++ b/serve/server_config.cpp", "@@ -341,13 +341,14 @@"]

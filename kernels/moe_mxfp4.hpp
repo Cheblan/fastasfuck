@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Decode / small-batch gathered first projection + clamped squared-ReLU:
 //   x [M, K], w1 [E * I, K] MXFP4 (group_size=32), ids [M, A] -> h [M, A, I]
@@ -52,4 +52,4 @@ void linear_mxfp4_experts_combine_grouped(const void *h, const Mxfp4DeviceView &
                                           int64_t M, int64_t A, void *y, Act act, hipStream_t stream,
                                           const float *norm_w = nullptr, float norm_eps = 1e-6f);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

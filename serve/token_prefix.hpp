@@ -5,7 +5,7 @@
 #include <cstring>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Skip equal 64-byte blocks, then locate the first differing token in the failing block or tail.
 inline int64_t common_token_prefix(const std::vector<int32_t> &a, const std::vector<int32_t> &b) {
@@ -17,4 +17,4 @@ inline int64_t common_token_prefix(const std::vector<int32_t> &a, const std::vec
     return (int64_t)i;
 }
 
-}  // namespace strix
+}  // namespace faf

@@ -23,7 +23,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 struct PleShape {
     int64_t T = 0, H = 4, d = 0;
@@ -39,4 +39,4 @@ void ple_gate(const void *kv, const void *x, const float *norm_key, const float 
 void ple_conv(const void *hist, const float *sigma, const void *kv, const float *conv_w, const PleShape &sh, void *x,
               void *state_out, Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

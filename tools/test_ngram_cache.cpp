@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 int main(int argc, char **argv) {
     namespace fs = std::filesystem;
@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
     NgramTableRows ref(path, 0);
     const int64_t D = ref.row_dim();
     const int64_t total_rows = ref.file().info().rows;
-    STRIX_CHECK(total_rows > 100000, "Table has too few rows: ", total_rows);
+    FAF_CHECK(total_rows > 100000, "Table has too few rows: ", total_rows);
 
     std::cout << "Table rows: " << total_rows << ", row_dim: " << D << ", dtype: " << (int)ref.file().info().dtype << std::endl;
     std::cout << "cache_bytes_per_row: " << ref.cache_bytes_per_row() << " bytes" << std::endl;
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     // Test subject: small cache of 1024 rows to aggressively force CLOCK evictions and backward-shift deletions
     const int64_t kTestCap = 1024;
     NgramTableRows test(path, kTestCap);
-    STRIX_CHECK(test.cache_rows() == kTestCap, "Cache cap mismatch");
+    FAF_CHECK(test.cache_rows() == kTestCap, "Cache cap mismatch");
 
     std::mt19937_64 rng(1337);
     std::uniform_int_distribution<int64_t> row_dist(0, std::min<int64_t>(total_rows - 1, 50000));
@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
                 std::cerr << "BIT MISMATCH at iteration " << it << " for rows:";
                 for (int i = 0; i < n; ++i) std::cerr << " " << rows[i];
                 std::cerr << std::endl;
-                STRIX_FAIL("test_ngram_cache: bit mismatch detected!");
+                FAF_FAIL("test_ngram_cache: bit mismatch detected!");
             }
         }
 
@@ -83,9 +83,9 @@ int main(int argc, char **argv) {
 
     NgramTableRows::Stats s = test.stats();
     std::cout << "50,000 ops completed with 100% exact bit match!" << std::endl;
-    STRIX_CHECK(s.hits > 0, "Expected hits > 0, got ", s.hits);
-    STRIX_CHECK(s.reads > 0, "Expected reads > 0, got ", s.reads);
-    STRIX_CHECK(s.reads > (uint64_t)kTestCap, "Expected evictions: reads ", s.reads, " > cap ", kTestCap);
+    FAF_CHECK(s.hits > 0, "Expected hits > 0, got ", s.hits);
+    FAF_CHECK(s.reads > 0, "Expected reads > 0, got ", s.reads);
+    FAF_CHECK(s.reads > (uint64_t)kTestCap, "Expected evictions: reads ", s.reads, " > cap ", kTestCap);
 
     // Test edge cases:
     std::cout << "Testing edge case: clear_cache()..." << std::endl;
@@ -95,17 +95,17 @@ int main(int argc, char **argv) {
     out_test.resize(4 * D);
     ref.gather(test_rows.data(), 4, out_ref.data());
     test.gather(test_rows.data(), 4, out_test.data());
-    STRIX_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(4 * D * 2)) == 0, "clear_cache check failed");
+    FAF_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(4 * D * 2)) == 0, "clear_cache check failed");
 
     std::cout << "Testing edge case: resize_cache(0)..." << std::endl;
     test.resize_cache(0);
-    STRIX_CHECK(test.cache_rows() == 0, "cache_rows should be 0");
+    FAF_CHECK(test.cache_rows() == 0, "cache_rows should be 0");
     test.gather(test_rows.data(), 4, out_test.data());
-    STRIX_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(4 * D * 2)) == 0, "resize_cache(0) check failed");
+    FAF_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(4 * D * 2)) == 0, "resize_cache(0) check failed");
 
     std::cout << "Testing edge case: resize_cache(2048)..." << std::endl;
     test.resize_cache(2048);
-    STRIX_CHECK(test.cache_rows() == 2048, "cache_rows should be 2048");
+    FAF_CHECK(test.cache_rows() == 2048, "cache_rows should be 2048");
     for (int it = 0; it < 5000; ++it) {
         int n = batch_dist(rng);
         std::vector<int64_t> rows(n);
@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         out_test.resize(n * D);
         ref.gather(rows.data(), n, out_ref.data());
         test.gather(rows.data(), n, out_test.data());
-        STRIX_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(n * D * 2)) == 0, "resize_cache(2048) check failed");
+        FAF_CHECK(std::memcmp(out_ref.data(), out_test.data(), (size_t)(n * D * 2)) == 0, "resize_cache(2048) check failed");
     }
 
     std::cout << "Testing concurrent in-flight pread deduplication..." << std::endl;
@@ -134,16 +134,16 @@ int main(int argc, char **argv) {
             t_pre.join();
             t_g1.join();
             t_g2.join();
-            STRIX_CHECK(std::memcmp(expected.data(), out1.data(), (size_t)512 * D * 2) == 0,
+            FAF_CHECK(std::memcmp(expected.data(), out1.data(), (size_t)512 * D * 2) == 0,
                         "concurrent gather 1 bit mismatch");
-            STRIX_CHECK(std::memcmp(expected.data(), out2.data(), (size_t)512 * D * 2) == 0,
+            FAF_CHECK(std::memcmp(expected.data(), out2.data(), (size_t)512 * D * 2) == 0,
                         "concurrent gather 2 bit mismatch");
         }
         NgramTableRows::Stats cs = conc.stats();
         std::cout << "Concurrent dedup stats: requested=" << cs.requested << ", reads=" << cs.reads
                   << ", hits=" << cs.hits << ", prefetched=" << cs.prefetched
                   << ", inflight_deduped=" << cs.inflight_deduped << std::endl;
-        STRIX_CHECK(cs.inflight_deduped > 0, "Expected inflight_deduped > 0 under concurrent access");
+        FAF_CHECK(cs.inflight_deduped > 0, "Expected inflight_deduped > 0 under concurrent access");
     }
 
     std::cout << "==========================================================" << std::endl;

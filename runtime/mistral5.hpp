@@ -34,7 +34,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct Mistral5BlockInfo {
     char mixer = 'M';  // 'M' = GDP, '*' = DSA
@@ -81,7 +81,7 @@ public:
     bool has_mtp() const { return has_mtp_; }
     bool has_vision() const { return vision_ != nullptr; }
     const PixtralVisionTower &vision() const {
-        STRIX_CHECK(vision_ != nullptr, "Mistral5Model::vision: no vision.faf loaded");
+        FAF_CHECK(vision_ != nullptr, "Mistral5Model::vision: no vision.faf loaded");
         return *vision_;
     }
     int32_t image_token_id() const { return image_token_id_; }
@@ -464,4 +464,4 @@ private:
     PrefillProfiler prof_;
 };
 
-}  // namespace strix
+}  // namespace faf

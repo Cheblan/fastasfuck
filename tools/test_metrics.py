@@ -112,7 +112,7 @@ def main():
     a1 = chat([{"role": "user", "content": "ping"}], max_tokens=5)
     s0, t0 = parse(metrics_text())
     check_format(s0, t0)
-    check("format: no legacy names", not any(k.startswith(("strix_kv_", "strix_mtp_tuner", "strix_cluster_tau",
+    check("format: no legacy names", not any(k.startswith(("strix_kv_", "strix_mtp_tuner", "faf_cluster_tau",
                                                            "strix_verify_", "strix_draft_")) for k in s0))
 
     # --- case A: one active slot (extends the warmup conversation) ---

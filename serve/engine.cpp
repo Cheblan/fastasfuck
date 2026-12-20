@@ -19,7 +19,7 @@
 #include <cstdio>
 #include <limits>
 
-namespace strix {
+namespace faf {
 
 namespace {
 double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -198,33 +198,33 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
                 tok.encode(std::string("\n\n") + kThinkNudge2)},
       think_close_(tok.is_tekken() ? tok.encode("[/THINK]\n") : tok.encode(kThinkCloseBeforeCall)),
       call_begin_(tok.is_tekken() ? tok.id_of("[TOOL_CALLS]") : tok.id_of("<tool_call>")) {
-    STRIX_CHECK(backend.logits_row() >= tok.size(), "Engine: logits rows of ", backend.logits_row(),
+    FAF_CHECK(backend.logits_row() >= tok.size(), "Engine: logits rows of ", backend.logits_row(),
                 " are shorter than the tokenizer's ", tok.size(), " tokens");
-    STRIX_CHECK(options.shared_chunk >= 0, "Engine: shared_chunk ", options.shared_chunk, ", expected >= 0 (0 = off)");
-    STRIX_CHECK(options.prefill_yield_batches >= 1 && options.prefill_yield_batches <= 16,
+    FAF_CHECK(options.shared_chunk >= 0, "Engine: shared_chunk ", options.shared_chunk, ", expected >= 0 (0 = off)");
+    FAF_CHECK(options.prefill_yield_batches >= 1 && options.prefill_yield_batches <= 16,
                 "Engine: prefill_yield_batches ", options.prefill_yield_batches, ", expected 1..16");
-    STRIX_CHECK(backend.max_chunk() >= (int64_t)thinking_stop_.size() && backend.capacity() >= 2, "Engine: backend chunk ",
+    FAF_CHECK(backend.max_chunk() >= (int64_t)thinking_stop_.size() && backend.capacity() >= 2, "Engine: backend chunk ",
                 backend.max_chunk(), " (the thinking stop is ", thinking_stop_.size(), " tokens), capacity ", backend.capacity());
-    STRIX_CHECK(std::count(thinking_stop_.begin(), thinking_stop_.end(), think_end_) == 1,
+    FAF_CHECK(std::count(thinking_stop_.begin(), thinking_stop_.end(), think_end_) == 1,
                 "Engine: the thinking stop text doesn't tokenize to exactly one </think>");
     for (const auto *arr : {nudge_, nudge_nl_})
         for (int i = 0; i < 2; ++i) {
             const auto &n = arr[i];
-            STRIX_CHECK(!n.empty() && (int64_t)n.size() <= backend.max_chunk() &&
+            FAF_CHECK(!n.empty() && (int64_t)n.size() <= backend.max_chunk() &&
                             std::count(n.begin(), n.end(), think_end_) == 0,
                         "Engine: a thinking nudge tokenizes to ", n.size(), " tokens (backend chunk ", backend.max_chunk(),
                         ") or contains </think> - it must leave the think block open");
         }
-    STRIX_CHECK(!think_close_.empty() && think_close_.front() == think_end_ &&
+    FAF_CHECK(!think_close_.empty() && think_close_.front() == think_end_ &&
                     std::count(think_close_.begin(), think_close_.end(), think_end_) == 1 &&
                     (int64_t)think_close_.size() + 1 <= backend.max_chunk(),
                 "Engine: kThinkCloseBeforeCall tokenizes to ", think_close_.size(),
                 " tokens, expected </think> first and only once, and room for it + <tool_call> in a backend chunk of ",
                 backend.max_chunk());
-    STRIX_CHECK(options_.mtp_margin >= 0.0f, "Engine: mtp_margin ", options_.mtp_margin, ", expected >= 0");
-    STRIX_CHECK(options_.mtp_draft >= 1 && options_.mtp_draft <= 15, "Engine: mtp_draft ", options_.mtp_draft,
+    FAF_CHECK(options_.mtp_margin >= 0.0f, "Engine: mtp_margin ", options_.mtp_margin, ", expected >= 0");
+    FAF_CHECK(options_.mtp_draft >= 1 && options_.mtp_draft <= 15, "Engine: mtp_draft ", options_.mtp_draft,
                 ", expected 1..15");
-    STRIX_CHECK(options_.mtp_margin_slope >= 0.0f, "Engine: mtp_margin_slope must be >= 0");
+    FAF_CHECK(options_.mtp_margin_slope >= 0.0f, "Engine: mtp_margin_slope must be >= 0");
     if (options_.suffix_draft) {
         ends_line_.resize((size_t)tok_.size());
         for (int32_t t = 0; t < tok_.size(); ++t) {
@@ -232,17 +232,17 @@ Engine::Engine(LmBackend &backend, const Tokenizer &tok, const Options &options)
             ends_line_[(size_t)t] = !b.empty() && b.back() == '\n';
         }
     }
-    STRIX_CHECK(options_.suffix_draft_max >= 1 && options_.suffix_draft_max <= 23, "Engine: suffix_draft_max ",
+    FAF_CHECK(options_.suffix_draft_max >= 1 && options_.suffix_draft_max <= 23, "Engine: suffix_draft_max ",
                 options_.suffix_draft_max, ", expected 1..23");
-    STRIX_CHECK(options_.suffix_min_match >= SuffixIndex::kMinMatch && options_.suffix_min_match <= 16,
+    FAF_CHECK(options_.suffix_min_match >= SuffixIndex::kMinMatch && options_.suffix_min_match <= 16,
                 "Engine: suffix_min_match ", options_.suffix_min_match, ", expected 3..16");
-    STRIX_CHECK(options_.capture_dir.empty() || std::filesystem::is_directory(options_.capture_dir),
+    FAF_CHECK(options_.capture_dir.empty() || std::filesystem::is_directory(options_.capture_dir),
                 "Engine: capture_dir '", options_.capture_dir, "' is not a directory");
     (void)ThinkWatch{options_.think_nudge_policy};  // a bad nudge policy fails here, at startup, not on a request
     be_.reset();
     idle_since_ = now_s();
     const int n = be_.n_seqs();
-    STRIX_CHECK(n >= 1 && n <= 8, "Engine: the backend holds ", n, " conversations, expected 1..8");
+    FAF_CHECK(n >= 1 && n <= 8, "Engine: the backend holds ", n, " conversations, expected 1..8");
     arbiter_ = std::make_unique<GpuArbiter>(be_);
     arbiter_->set_hw_profile(&options_.mtp_hw_profile);
     arbiter_->set_prefill_yield_batches(options_.prefill_yield_batches);
@@ -280,23 +280,23 @@ Engine::~Engine() {
 }
 
 void Engine::submit(GenerationRequest req, std::shared_ptr<GenerationSink> sink) {
-    STRIX_CHECK(sink != nullptr, "Engine::submit: null sink");
-    STRIX_CHECK(!req.prompt.empty(), "Engine::submit: empty prompt");
-    STRIX_CHECK(req.thinking_budget >= -1, "Engine::submit: thinking budget ", req.thinking_budget, " (-1 = none)");
-    STRIX_CHECK(req.thinking_budget_grace >= 0 && (req.thinking_budget_grace == 0 || req.thinking_budget >= 0),
+    FAF_CHECK(sink != nullptr, "Engine::submit: null sink");
+    FAF_CHECK(!req.prompt.empty(), "Engine::submit: empty prompt");
+    FAF_CHECK(req.thinking_budget >= -1, "Engine::submit: thinking budget ", req.thinking_budget, " (-1 = none)");
+    FAF_CHECK(req.thinking_budget_grace >= 0 && (req.thinking_budget_grace == 0 || req.thinking_budget >= 0),
                 "Engine::submit: thinking budget grace ", req.thinking_budget_grace, " (expected >= 0, and 0 without a budget: ",
                 req.thinking_budget, ")");
-    STRIX_CHECK((req.prefill_only ? req.max_tokens == 0 : req.max_tokens >= 1) &&
+    FAF_CHECK((req.prefill_only ? req.max_tokens == 0 : req.max_tokens >= 1) &&
                     (int64_t)req.prompt.size() + req.max_tokens <= capacity_,
                 "Engine::submit: prompt ", req.prompt.size(), " + max_tokens ", req.max_tokens, " exceed the capacity ",
                 capacity_, " (the API layer clamps)");
     for (int32_t id : req.prompt)
-        STRIX_CHECK(id >= 0 && id < tok_.size(), "Engine::submit: prompt token ", id, " outside [0, ", tok_.size(), ")");
+        FAF_CHECK(id >= 0 && id < tok_.size(), "Engine::submit: prompt token ", id, " outside [0, ", tok_.size(), ")");
     if (req.logit_bias) req.logit_bias->check(tok_.size(), "Engine::submit");
     {
         std::lock_guard<std::mutex> lock(mu_);
-        STRIX_CHECK(!stop_, "Engine::submit: shutting down");
-        STRIX_CHECK(fatal_.empty(), "Engine::submit: the GPU failed on an earlier request (", fatal_,
+        FAF_CHECK(!stop_, "Engine::submit: shutting down");
+        FAF_CHECK(fatal_.empty(), "Engine::submit: the GPU failed on an earlier request (", fatal_,
                     "); nothing runs until the server restarts");
         // One line from the HTTP thread for a request that waits (no slot yet); its start line prints when it runs.
         if ((stats_.busy >= stats_.slots || !queue_.empty()) && log_enabled(LogLevel::Info)) {
@@ -795,7 +795,7 @@ void Engine::capture(Slot &sl, const GenerationRequest &req, const std::vector<C
     // A side channel: a failure here is logged as an error and never touches the session or the response.
     try {
         const int64_t P = (int64_t)req.prompt.size();
-        STRIX_CHECK((int64_t)sl.seq.size() >= P && std::equal(req.prompt.begin(), req.prompt.end(), sl.seq.begin()),
+        FAF_CHECK((int64_t)sl.seq.size() >= P && std::equal(req.prompt.begin(), req.prompt.end(), sl.seq.begin()),
                     "Engine::capture: the session (", sl.seq.size(), " tokens) doesn't start with the ", P, "-token prompt");
         CaptureRecord rec;
         rec.id = req.id, rec.prompt_n = P, rec.tokens = sl.seq, rec.steps = steps;
@@ -837,8 +837,8 @@ void Engine::report_resume_loss(const std::vector<int32_t> &prompt, int64_t star
 
 bool Engine::save_state(Slot &sl, const int32_t *tokens, int slot, int64_t n, PromptCache::Kind kind, const char *what,
                         bool one_shot, int64_t req_id) {
-    STRIX_CHECK(cache_ != nullptr, "Engine::save_state: no prompt cache");
-    STRIX_CHECK(tokens != nullptr || n <= 0, "Engine::save_state: null tokens for a ", n, "-token ", what);
+    FAF_CHECK(cache_ != nullptr, "Engine::save_state: no prompt cache");
+    FAF_CHECK(tokens != nullptr || n <= 0, "Engine::save_state: null tokens for a ", n, "-token ", what);
     // Already cached first: a request resumed exactly at its turn entry has no snapshot there, and needs none.
     const char *skip = n <= 0                                 ? "no such point in the prompt"
                        : cache_->contains(tokens, n)          ? nullptr
@@ -1277,19 +1277,19 @@ void Engine::run(Job &job, Slot &sl) {
         // runs replaced by content-derived pseudo ids, serve/vision_request.cpp), the forwards on the real
         // ids. Text prompts: both are req.prompt - the path is bit-identical and allocation-free.
         const bool has_images = !req.image_pos3.empty();
-        STRIX_CHECK(has_images == !req.prefill_images.empty(),
+        FAF_CHECK(has_images == !req.prefill_images.empty(),
                     "Engine::run: ", req.prefill_images.size(), " prefill images with ",
                     req.image_pos3.size() / 3, " triple rows - an image prompt carries both");
         if (has_images) {
-            STRIX_CHECK(sl.be->has_vision(), "Engine::run: an image prompt on a backend without a vision tower");
-            STRIX_CHECK(req.image_pos3.size() == 3 * req.prompt.size(),
+            FAF_CHECK(sl.be->has_vision(), "Engine::run: an image prompt on a backend without a vision tower");
+            FAF_CHECK(req.image_pos3.size() == 3 * req.prompt.size(),
                         "Engine::run: ", req.image_pos3.size() / 3, " walk rows for a prompt of ",
                         req.prompt.size());
-            STRIX_CHECK(!req.cache_key.empty() && req.cache_key.size() == req.prompt.size(),
+            FAF_CHECK(!req.cache_key.empty() && req.cache_key.size() == req.prompt.size(),
                         "Engine::run: an image prompt must carry its cache-key stream (",
                         req.cache_key.size(), " ids for a prompt of ", req.prompt.size(), ")");
             for (const PrefillImage &im : req.prefill_images)
-                STRIX_CHECK(im.row_start >= 0 && im.rows >= 1 && im.row_start + im.rows <= (int64_t)req.prompt.size() &&
+                FAF_CHECK(im.row_start >= 0 && im.rows >= 1 && im.row_start + im.rows <= (int64_t)req.prompt.size() &&
                                 im.prefill.grid_t == 1 && im.prefill.grid_h >= 2 && im.prefill.grid_w >= 2,
                             "Engine::run: image block rows [", im.row_start, ", ", im.row_start + im.rows,
                             ") outside the prompt of ", req.prompt.size(), " (grid ", im.prefill.grid_h, "x",
@@ -1414,7 +1414,7 @@ void Engine::run(Job &job, Slot &sl) {
             if (has_images) {
                 if (const PrefillImage *im = block_for(pos)) {
                     const int64_t blk_end = im->row_start + im->rows;
-                    STRIX_CHECK(blk_end <= end, "Engine::run: the image block at row ", im->row_start,
+                    FAF_CHECK(blk_end <= end, "Engine::run: the image block at row ", im->row_start,
                                 " ends at ", blk_end, ", past the forward end ", end, " (max chunk ",
                                 sl.be->max_chunk(), ") - the block must fit one forward");
                     end = blk_end;
@@ -1441,12 +1441,12 @@ void Engine::run(Job &job, Slot &sl) {
                                   req.prompt.begin() + chunk_end(end)));          // inputs (vision)
             if (!ensure_kv_pages_for(sl, end)) throw runtime::KvPoolExhaustedError("KV page pool exhausted");
             if (const PrefillImage *im = block_for(pos)) {  // the whole block (chunk_end checked), in one forward
-                STRIX_CHECK(pos == im->row_start && end == im->row_start + im->rows,
+                FAF_CHECK(pos == im->row_start && end == im->row_start + im->rows,
                             "Engine::run: the image forward covers rows [", pos, ", ", end, "), the block is [",
                             im->row_start, ", ", im->row_start + im->rows, ")");
                 PrefillImage decoded;  // an image the HTTP layer knew (no pixels) that the resume didn't cover
                 if (im->prefill.pixel_values.empty()) {
-                    STRIX_CHECK(static_cast<bool>(im->prefill.decode), "Engine::run: the image block at row ",
+                    FAF_CHECK(static_cast<bool>(im->prefill.decode), "Engine::run: the image block at row ",
                                 im->row_start, " (grid ", im->prefill.grid_h, "x", im->prefill.grid_w,
                                 ") carries neither pixel_values nor a decode - the request layer must give one");
                     const double t_dec = now_s();
@@ -1674,7 +1674,7 @@ void Engine::run(Job &job, Slot &sl) {
         // Feeds kThinkCloseBeforeCall, then the sampled <tool_call> (counted already, not yet fed or forwarded), in one
         // forward: the call then parses as one. False: no room left for it under max_tokens (the caller ends, length).
         const auto close_think_before_call = [&](int32_t call_tok) {
-            STRIX_CHECK(call_tok == call_begin_ && parser.in_reasoning(), "Engine: closing the think block before token ",
+            FAF_CHECK(call_tok == call_begin_ && parser.in_reasoning(), "Engine: closing the think block before token ",
                         call_tok, " (expected <tool_call> ", call_begin_, ") with the think block ",
                         parser.in_reasoning() ? "open" : "closed");
             const int64_t n = (int64_t)think_close_.size();
@@ -1682,7 +1682,7 @@ void Engine::run(Job &job, Slot &sl) {
             std::vector<int32_t> fed = think_close_;
             fed.push_back(call_tok);
             for (int32_t t : fed) parser.feed(t, events);  // no stop string can complete: none of it is content
-            STRIX_CHECK(parser.in_call(), "Engine: the think block closed before a tool call, but the parser isn't in the call");
+            FAF_CHECK(parser.in_call(), "Engine: the think block closed before a tool call, but the parser isn't in the call");
             if (!events.empty()) sink.on_events(events), events.clear();
             res.completion_tokens += n, res.fed_tokens += n;
             ++res.think_closed_for_call;
@@ -2100,7 +2100,7 @@ void Engine::run(Job &job, Slot &sl) {
                     g_hw_stats.draft_count.fetch_add(1, std::memory_order_relaxed);
                     res.mtp_draft_ms += std::chrono::duration<double, std::milli>(t_draft_end - t_draft_start).count();
                     ++res.mtp_draft_calls;
-                    STRIX_CHECK(!t.nan, "Engine: NaN in the MTP draft logits (step ", step, ")");
+                    FAF_CHECK(!t.nan, "Engine: NaN in the MTP draft logits (step ", step, ")");
 
                     const float delta_logits = t.best_v - t.second_v;
                     const float draft_conf = leviathan
@@ -2281,7 +2281,7 @@ void Engine::run(Job &job, Slot &sl) {
                         g_hw_stats.verify_time_ns[k + 1].fetch_add(ns_v, std::memory_order_relaxed);
                         g_hw_stats.verify_count[k + 1].fetch_add(1, std::memory_order_relaxed);
                     }
-                    STRIX_CHECK(ml.rows == k + 1, "Engine: verify of ", k + 1, " tokens returned ", ml.rows,
+                    FAF_CHECK(ml.rows == k + 1, "Engine: verify of ", k + 1, " tokens returned ", ml.rows,
                                 " logits rows");
                     // Accept drafts while the sampled token is the draft.
                     int64_t j = 0;
@@ -2438,7 +2438,7 @@ void Engine::run(Job &job, Slot &sl) {
             const uint64_t ns_v = std::chrono::duration_cast<std::chrono::nanoseconds>(t_v1 - t_v0).count();
             g_hw_stats.verify_time_ns[1].fetch_add(ns_v, std::memory_order_relaxed);
             g_hw_stats.verify_count[1].fetch_add(1, std::memory_order_relaxed);
-            STRIX_CHECK(ml.rows == 1, "Engine: verify of 1 token (no draft) returned ", ml.rows, " logits rows");
+            FAF_CHECK(ml.rows == 1, "Engine: verify of 1 token (no draft) returned ", ml.rows, " logits rows");
             sl.be->keep_verify();
             logits = ml.row_of(0);
             sl.seq.push_back(id);
@@ -2563,4 +2563,4 @@ void Engine::run(Job &job, Slot &sl) {
     }
 }
 
-}  // namespace strix
+}  // namespace faf

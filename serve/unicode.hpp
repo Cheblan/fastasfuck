@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-namespace strix::unicode {
+namespace faf::unicode {
 
 const char *classes_version();  // Unicode version of char_class()
 const char *nfc_version();      // Unicode version of nfc() / combining_class()
@@ -42,4 +42,4 @@ std::vector<uint32_t> nfc(const std::vector<uint32_t> &cps);
 // Python's str.strip() on UTF-8 text (input must be valid UTF-8).
 std::string python_strip(std::string_view s);
 
-}  // namespace strix::unicode
+}  // namespace faf::unicode

@@ -11,7 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-namespace strix {
+namespace faf {
 
 float compute_median(std::vector<float> values) {
     if (values.empty()) return 0.0f;
@@ -68,10 +68,10 @@ std::string compute_weights_fingerprint(
        << "grp" << grouped_min_tokens;
 
     std::string desc = ss.str();
-    uint64_t h1 = strix_hash64(desc.data(), desc.size());
+    uint64_t h1 = faf_hash64(desc.data(), desc.size());
     std::string desc_rev = desc;
     std::reverse(desc_rev.begin(), desc_rev.end());
-    uint64_t h2 = strix_hash64(desc_rev.data(), desc_rev.size());
+    uint64_t h2 = faf_hash64(desc_rev.data(), desc_rev.size());
 
     std::ostringstream out;
     out << std::hex << std::setfill('0')
@@ -513,4 +513,4 @@ float OnlineDraftTempTuner::ema_overlap(int regime, int step_group, int scale_id
     return buckets_[r][sg].ema[s];
 }
 
-} // namespace strix
+} // namespace faf

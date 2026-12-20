@@ -7,16 +7,16 @@
 // Ranges are host-side: they mark when the host *enqueued* the work, which runs ahead of the GPU. A kernel's range is
 // the one around the HIP launch that queued it (rocpd links each dispatch to its launch call).
 //
-//   STRIX_TRACE_RANGE("forward");        // pushed here, popped at the end of the scope
-//   STRIX_TRACE_STAGE(stage);            // a range that moves along a scope: set() pops the last one, pushes
-//   STRIX_TRACE_SET(stage, "L3 mixer");  // the next; the last pops at the end of the scope
+//   FAF_TRACE_RANGE("forward");        // pushed here, popped at the end of the scope
+//   FAF_TRACE_STAGE(stage);            // a range that moves along a scope: set() pops the last one, pushes
+//   FAF_TRACE_SET(stage, "L3 mixer");  // the next; the last pops at the end of the scope
 
 #if defined(STRIX_ROCTX) && STRIX_ROCTX
 #include <rocprofiler-sdk-roctx/roctx.h>
 
 #include <string>
 
-namespace strix::trace {
+namespace faf::trace {
 
 class Range {
 public:
@@ -44,15 +44,15 @@ private:
     bool open_ = false;
 };
 
-}  // namespace strix::trace
+}  // namespace faf::trace
 
-#define STRIX_TRACE_CAT2(a, b) a##b
-#define STRIX_TRACE_CAT(a, b) STRIX_TRACE_CAT2(a, b)
-#define STRIX_TRACE_RANGE(name) ::strix::trace::Range STRIX_TRACE_CAT(strix_trace_range_, __LINE__)(name)
-#define STRIX_TRACE_STAGE(var) ::strix::trace::Stage var
-#define STRIX_TRACE_SET(var, name) (var).set(name)
+#define FAF_TRACE_CAT2(a, b) a##b
+#define FAF_TRACE_CAT(a, b) FAF_TRACE_CAT2(a, b)
+#define FAF_TRACE_RANGE(name) ::faf::trace::Range FAF_TRACE_CAT(faf_trace_range_, __LINE__)(name)
+#define FAF_TRACE_STAGE(var) ::faf::trace::Stage var
+#define FAF_TRACE_SET(var, name) (var).set(name)
 #else
-#define STRIX_TRACE_RANGE(name) static_cast<void>(0)
-#define STRIX_TRACE_STAGE(var) static_cast<void>(0)
-#define STRIX_TRACE_SET(var, name) static_cast<void>(0)
+#define FAF_TRACE_RANGE(name) static_cast<void>(0)
+#define FAF_TRACE_STAGE(var) static_cast<void>(0)
+#define FAF_TRACE_SET(var, name) static_cast<void>(0)
 #endif

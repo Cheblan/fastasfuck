@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -147,7 +147,7 @@ int split_k(int64_t K) {
 template <typename TX, typename TY>
 void launch_rows(const TX *x, const uint16_t *w, TY *y, int64_t M, int64_t N, int64_t K, hipStream_t stream) {
     const int waves = kThreads / device_warp_size(), KS = split_k(K);
-    STRIX_CHECK(KS >= 1 && waves % KS == 0, "linear_bf16w: split-K factor ", KS, " must divide the ", waves,
+    FAF_CHECK(KS >= 1 && waves % KS == 0, "linear_bf16w: split-K factor ", KS, " must divide the ", waves,
                 " waves of a block");
     const int64_t rows_per_block = waves / KS;
     if (M <= 8) {
@@ -184,15 +184,15 @@ void launch_bf16w(const TX *x, const uint16_t *w, TY *y, int64_t M, int64_t N, i
 
 void linear_bf16w(const void *x, const uint16_t *w, void *y, int64_t M, int64_t N, int64_t K, Act act, Act out_act,
                   hipStream_t stream) {
-    STRIX_CHECK(x != nullptr && w != nullptr && y != nullptr, "linear_bf16w: null pointer (x=", x, ", w=", w, ", y=", y,
+    FAF_CHECK(x != nullptr && w != nullptr && y != nullptr, "linear_bf16w: null pointer (x=", x, ", w=", w, ", y=", y,
                 ")");
-    STRIX_CHECK(M >= 1 && M <= kMaxM, "linear_bf16w: M (rows of x) = ", M, ", expected 1..", kMaxM);
-    STRIX_CHECK(N >= 1 && N <= kMaxN, "linear_bf16w: N (rows of W / outputs) = ", N, ", expected 1..", kMaxN);
-    STRIX_CHECK(K >= 1 && K <= kMaxK, "linear_bf16w: K (inner dim) = ", K, ", expected 1..", kMaxK);
-    STRIX_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), "linear_bf16w: output dtype ",
+    FAF_CHECK(M >= 1 && M <= kMaxM, "linear_bf16w: M (rows of x) = ", M, ", expected 1..", kMaxM);
+    FAF_CHECK(N >= 1 && N <= kMaxN, "linear_bf16w: N (rows of W / outputs) = ", N, ", expected 1..", kMaxN);
+    FAF_CHECK(K >= 1 && K <= kMaxK, "linear_bf16w: K (inner dim) = ", K, ", expected 1..", kMaxK);
+    FAF_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), "linear_bf16w: output dtype ",
                 act_name(out_act), " with input ", act_name(act), " unsupported (same dtype, or BF16 -> F32)");
     const size_t es = act_elem_size("linear_bf16w", act), oes = act_elem_size("linear_bf16w", out_act);
-    STRIX_CHECK(!buffers_overlap(x, (size_t)(M * K) * es, y, (size_t)(M * N) * oes), "linear_bf16w: output y [", y,
+    FAF_CHECK(!buffers_overlap(x, (size_t)(M * K) * es, y, (size_t)(M * N) * oes), "linear_bf16w: output y [", y,
                 ", +", M * N * (int64_t)oes, " B) overlaps input x [", x, ", +", M * K * (int64_t)es,
                 " B); in-place isn't supported");
 
@@ -202,7 +202,7 @@ void linear_bf16w(const void *x, const uint16_t *w, void *y, int64_t M, int64_t 
         launch_bf16w(static_cast<const uint16_t *>(x), w, static_cast<float *>(y), M, N, K, stream);
     else
         launch_bf16w(static_cast<const uint16_t *>(x), w, static_cast<uint16_t *>(y), M, N, K, stream);
-    STRIX_HIP_CHECK_LAUNCH("linear_bf16w ", act_name(act), "->", act_name(out_act), " M=", M, " N=", N, " K=", K);
+    FAF_HIP_CHECK_LAUNCH("linear_bf16w ", act_name(act), "->", act_name(out_act), " M=", M, " N=", N, " K=", K);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

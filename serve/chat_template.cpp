@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -74,7 +74,7 @@ Content content_of(const json::Value &msg, const std::string &path, bool is_syst
     const json::Value *c = msg.find("content");
     if (!c || c->is_null()) return {};
     if (c->is_string()) return {unicode::python_strip(c->as_string(path)), {}};
-    STRIX_CHECK(c->is_array(), "chat template: '", path, "' must be a string, null or an array of parts, got ",
+    FAF_CHECK(c->is_array(), "chat template: '", path, "' must be a string, null or an array of parts, got ",
                 json::type_name(c->type()), " (Unexpected content type.)");
     std::string out;
     std::vector<size_t> images;
@@ -82,20 +82,20 @@ Content content_of(const json::Value &msg, const std::string &path, bool is_syst
     for (size_t k = 0; k < parts.size(); ++k) {
         const std::string pp = path + "[" + std::to_string(k) + "]";
         const json::Value &part = parts[k];
-        STRIX_CHECK(part.is_object(), "chat template: '", pp, "' must be an object, got ", json::type_name(part.type()));
+        FAF_CHECK(part.is_object(), "chat template: '", pp, "' must be an object, got ", json::type_name(part.type()));
         const json::Value *type = part.find("type");
         const bool image = part.find("image") || part.find("image_url") || (type && type->is_string() && type->as_string(pp) == "image");
         const bool video = part.find("video") || (type && type->is_string() && type->as_string(pp) == "video");
-        STRIX_CHECK(!(is_system && (image || video)), "chat template: '", pp, "': System message cannot contain images or videos.");
-        STRIX_CHECK(!video, "chat template: '", pp, "' is a video part; videos are not served");
+        FAF_CHECK(!(is_system && (image || video)), "chat template: '", pp, "': System message cannot contain images or videos.");
+        FAF_CHECK(!video, "chat template: '", pp, "' is a video part; videos are not served");
         if (image) {
-            STRIX_CHECK(vision, "chat template: '", pp, "' is an image / video part; vision is not served (v1)");
+            FAF_CHECK(vision, "chat template: '", pp, "' is an image / video part; vision is not served (v1)");
             images.push_back(out.size());
             out += kVisionPlaceholder;
             continue;
         }
         const json::Value *text = part.find("text");
-        STRIX_CHECK(text != nullptr, "chat template: '", pp, "' has no 'text' (Unexpected item type in content.)");
+        FAF_CHECK(text != nullptr, "chat template: '", pp, "' has no 'text' (Unexpected item type in content.)");
         out += text->as_string(pp + ".text");
     }
     std::string text = unicode::python_strip(out);
@@ -103,22 +103,22 @@ Content content_of(const json::Value &msg, const std::string &path, bool is_syst
     // The placeholders are not whitespace, so the strip removed only a leading and a trailing run around them:
     // the result starts at the first non-whitespace byte, where it is first found.
     const size_t lead = out.find(text);
-    STRIX_CHECK(lead != std::string::npos && lead <= images.front() && images.back() < lead + text.size(),
+    FAF_CHECK(lead != std::string::npos && lead <= images.front() && images.back() < lead + text.size(),
                 "chat template: '", path, "': the trimmed content (", text.size(), " of ", out.size(),
                 " bytes, at ", lead, ") does not keep the image placeholders at ", images.front(), "..",
                 images.back());
     for (size_t &at : images) {
         at -= lead;
-        STRIX_CHECK(text[at] == kVisionPlaceholder, "chat template: '", path, "': image placeholder expected at byte ",
+        FAF_CHECK(text[at] == kVisionPlaceholder, "chat template: '", path, "': image placeholder expected at byte ",
                     at, " of the trimmed content, found byte ", (int)(unsigned char)text[at]);
     }
     return {std::move(text), std::move(images)};
 }
 
 const std::string &role_of(const json::Value &msg, const std::string &path) {
-    STRIX_CHECK(msg.is_object(), "chat template: '", path, "' must be an object, got ", json::type_name(msg.type()));
+    FAF_CHECK(msg.is_object(), "chat template: '", path, "' must be an object, got ", json::type_name(msg.type()));
     const json::Value *r = msg.find("role");
-    STRIX_CHECK(r != nullptr, "chat template: '", path, "' has no 'role'");
+    FAF_CHECK(r != nullptr, "chat template: '", path, "' has no 'role'");
     return r->as_string(path + ".role");
 }
 
@@ -141,13 +141,13 @@ std::optional<json::Value> arguments_of(const json::Value &call, const std::stri
                 } catch (const Error &) {
                 }
             }
-            STRIX_FAIL("chat template: '", path, ".arguments' is a string but not JSON: ", e.what());
+            FAF_FAIL("chat template: '", path, ".arguments' is a string but not JSON: ", e.what());
         }
-        STRIX_CHECK(v.is_object(), "chat template: '", path, ".arguments' must hold a JSON object, got ",
+        FAF_CHECK(v.is_object(), "chat template: '", path, ".arguments' must hold a JSON object, got ",
                     json::type_name(v.type()));
         return v;
     }
-    STRIX_CHECK(a->is_object(), "chat template: '", path, ".arguments' must be an object or a JSON string, got ",
+    FAF_CHECK(a->is_object(), "chat template: '", path, ".arguments' must be an object or a JSON string, got ",
                 json::type_name(a->type()));
     return *a;
 }
@@ -159,7 +159,7 @@ void append_plain(std::string &out, std::vector<std::pair<size_t, size_t>> *span
     size_t at = 0;
     for (size_t k = 0; k <= images.size(); ++k) {
         const size_t nxt = k < images.size() ? images[k] : raw.size();
-        STRIX_CHECK(nxt >= at && nxt <= raw.size() && (k == images.size() || raw[nxt] == kVisionPlaceholder),
+        FAF_CHECK(nxt >= at && nxt <= raw.size() && (k == images.size() || raw[nxt] == kVisionPlaceholder),
                     "chat template: image offset ", k, " of ", images.size(), " is ", nxt,
                     " - expected ascending placeholder bytes inside the ", raw.size(), "-byte text (from ", at, ")");
         if (nxt > at) {
@@ -192,7 +192,7 @@ Content q4_content_of(const json::Value &msg, const std::string &path, bool visi
     const json::Value *c = msg.find("content");
     if (!c || c->is_null()) return {};
     if (c->is_string()) return {c->as_string(path), {}};
-    STRIX_CHECK(c->is_array(), "chat template: '", path, "' must be a string, null or an array of parts, got ",
+    FAF_CHECK(c->is_array(), "chat template: '", path, "' must be a string, null or an array of parts, got ",
                 json::type_name(c->type()), " (Unexpected content type.)");
     std::string text;
     std::vector<size_t> images;
@@ -204,7 +204,7 @@ Content q4_content_of(const json::Value &msg, const std::string &path, bool visi
             text += part.as_string(pp);
             continue;
         }
-        STRIX_CHECK(part.is_object(), "chat template: '", pp, "' must be a string or an object, got ",
+        FAF_CHECK(part.is_object(), "chat template: '", pp, "' must be a string or an object, got ",
                     json::type_name(part.type()));
         const json::Value *type = part.find("type");
         const std::string t = type && type->is_string() ? type->as_string(pp) : "";
@@ -212,13 +212,13 @@ Content q4_content_of(const json::Value &msg, const std::string &path, bool visi
             const json::Value *text_v = part.find("text");
             if (text_v && !text_v->is_null()) text += text_v->as_string(pp + ".text");
         } else if (t == "image" || t == "image_url") {
-            STRIX_CHECK(vision, "chat template: '", pp, "' is an image / video part; vision is not served (v1)");
+            FAF_CHECK(vision, "chat template: '", pp, "' is an image / video part; vision is not served (v1)");
             images.push_back(text.size());
             text += kVisionPlaceholder;
         } else if (t == "video" || t == "video_url" || t == "audio" || t == "audio_url") {
-            STRIX_FAIL("chat template: '", pp, "' is a ", t, " part; videos and audio are not served");
+            FAF_FAIL("chat template: '", pp, "' is a ", t, " part; videos and audio are not served");
         } else {
-            STRIX_FAIL("chat template: Unexpected content part type ", t, ". Supported types are text, image, "
+            FAF_FAIL("chat template: Unexpected content part type ", t, ". Supported types are text, image, "
                       "image_url, video, video_url, audio and audio_url.");
         }
     }
@@ -259,13 +259,13 @@ void q4_append_tool_calls(const json::Value &m, const std::string &path, std::st
                           std::vector<std::pair<size_t, size_t>> *spans) {
     const json::Value *calls = m.find("tool_calls");
     if (!calls || calls->is_null()) return;
-    STRIX_CHECK(calls->is_array(), "chat template: '", path, ".tool_calls' must be an array, got ",
+    FAF_CHECK(calls->is_array(), "chat template: '", path, ".tool_calls' must be an array, got ",
                 json::type_name(calls->type()));
     const auto &cs = calls->as_array(path + ".tool_calls");
     for (size_t j = 0; j < cs.size(); ++j) {
         const std::string cp = path + ".tool_calls[" + std::to_string(j) + "]";
         const json::Value &c = cs[j];
-        STRIX_CHECK(c.is_object(), "chat template: '", cp, "' must be an object");
+        FAF_CHECK(c.is_object(), "chat template: '", cp, "' must be an object");
         const json::Value *fn = c.find("function");
         const bool nested = fn && fn->is_object();
         const json::Value &call = nested ? *fn : c;
@@ -315,7 +315,7 @@ std::string render_chat_qwen4(const json::Value &messages, const json::Value *to
                               std::vector<std::pair<size_t, size_t>> *plain_spans, bool vision) {
     if (plain_spans) plain_spans->clear();
     const auto &msgs = messages.as_array("messages");
-    STRIX_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
+    FAF_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
     const size_t n = msgs.size();
     std::vector<std::string> roles(n);
     for (size_t k = 0; k < n; ++k) roles[k] = role_of(msgs[k], "messages[" + std::to_string(k) + "]");
@@ -327,13 +327,13 @@ std::string render_chat_qwen4(const json::Value &messages, const json::Value *to
     const bool off_level = level == "off" || level == "none";
     std::string effort = "off";
     if ((opt.enable_thinking.has_value() && !*opt.enable_thinking) || off_level) {
-        STRIX_CHECK(!opt.enable_thinking.has_value() || !*opt.enable_thinking,
+        FAF_CHECK(!opt.enable_thinking.has_value() || !*opt.enable_thinking,
                     "chat template: Conflicting thinking settings: enable_thinking=true with reasoning_effort=", level, ".");
-        STRIX_CHECK(off_level || level.empty(),
+        FAF_CHECK(off_level || level.empty(),
                     "chat template: Conflicting thinking settings: enable_thinking=false with reasoning_effort=", level, ".");
     } else {
         effort = level.empty() ? "high" : level;
-        STRIX_CHECK(effort == "xhigh" || effort == "high" || effort == "low",
+        FAF_CHECK(effort == "xhigh" || effort == "high" || effort == "low",
                     "chat template: Unexpected reasoning effort ", effort, ". Supported efforts are xhigh, high, low and off.");
     }
 
@@ -348,7 +348,7 @@ std::string render_chat_qwen4(const json::Value &messages, const json::Value *to
         out += "\n\n";
         out += kQ4ToolsIntro;
         for (const json::Value &tool : tools->as_array("tools")) {
-            STRIX_CHECK(tool.is_object(), "chat template: Unexpected tool spec ", tool.dump_python(),
+            FAF_CHECK(tool.is_object(), "chat template: Unexpected tool spec ", tool.dump_python(),
                         ". Expected a function schema dict.");
             plain(q4_tool_json(tool));
             out += "\n";
@@ -425,7 +425,7 @@ std::string render_chat_qwen4(const json::Value &messages, const json::Value *to
             const std::string reasoning =
                 (!preserve && (long)i < last_user) ? std::string() : unicode::python_strip(q4_reasoning_of(msgs[k], path));
             const Content c = q4_content_of(msgs[k], path + ".content", vision);
-            STRIX_CHECK(c.images.empty(), "chat template: '", path, ".content': assistant messages cannot contain image parts");
+            FAF_CHECK(c.images.empty(), "chat template: '", path, ".content': assistant messages cannot contain image parts");
             out += "<|im_start|>assistant\n<think>" + reasoning + "</think>" + unicode::python_strip(c.text);
             q4_append_tool_calls(msgs[k], path, out, plain_spans);
             out += "<|im_end|>\n";
@@ -435,7 +435,7 @@ std::string render_chat_qwen4(const json::Value &messages, const json::Value *to
             plain(c.text, c.images);
             out += "\n<|im_end|>\n";
         } else {
-            STRIX_FAIL("chat template: Unexpected message role ", role, ". Supported roles are system, developer, "
+            FAF_FAIL("chat template: Unexpected message role ", role, ". Supported roles are system, developer, "
                       "user, assistant and tool.");
         }
     }
@@ -476,7 +476,7 @@ std::string render_chat_mistral5(const json::Value &messages, const json::Value 
                                   std::vector<std::pair<size_t, size_t>> *plain_spans, bool vision) {
     if (plain_spans) plain_spans->clear();
     const auto &msgs = messages.as_array("messages");
-    STRIX_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
+    FAF_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
 
     const std::string raw_level = opt.reasoning_effort.value_or("");
     const bool off_level = (raw_level == "off" || raw_level == "none");
@@ -486,7 +486,7 @@ std::string render_chat_mistral5(const json::Value &messages, const json::Value 
         if (raw_level == "xhigh" || raw_level == "max") effort = "max";
         else if (raw_level == "high" || raw_level == "medium") effort = "high";
         else if (raw_level == "low") effort = "low";
-        else STRIX_FAIL("chat template: Unexpected reasoning effort ", raw_level, " for mistral5");
+        else FAF_FAIL("chat template: Unexpected reasoning effort ", raw_level, " for mistral5");
     }
 
     std::string out = "<s>";
@@ -526,7 +526,7 @@ std::string render_chat_mistral5(const json::Value &messages, const json::Value 
         const std::string mp = "messages[" + std::to_string(k) + "]";
         std::string role = role_of(msgs[k], mp);
         if (role == "developer") role = "system";
-        STRIX_CHECK(role != "system", "chat template: ", mp, ": System message must be first.");
+        FAF_CHECK(role != "system", "chat template: ", mp, ": System message must be first.");
 
         if (role == "user") {
             emit_tools_and_settings();
@@ -551,7 +551,7 @@ std::string render_chat_mistral5(const json::Value &messages, const json::Value 
                     const json::Value &tc = tcs->as_array(mp + ".tool_calls")[ti];
                     const std::string tp = mp + ".tool_calls[" + std::to_string(ti) + "]";
                     const json::Value *fn = tc.find("function");
-                    STRIX_CHECK(fn && fn->is_object(), "chat template: ", tp, " missing function");
+                    FAF_CHECK(fn && fn->is_object(), "chat template: ", tp, " missing function");
                     const std::string &name = fn->find("name")->as_string(tp + ".function.name");
                     const json::Value *argv = fn->find("arguments");
                     std::string args_str = "{}";
@@ -578,7 +578,7 @@ std::string render_chat_mistral5(const json::Value &messages, const json::Value 
             plain(c.text, c.images);
             out += "[/TOOL_RESULTS]";
         } else {
-            STRIX_FAIL("chat template: ", mp, ": unexpected role '", role, "'");
+            FAF_FAIL("chat template: ", mp, ": unexpected role '", role, "'");
         }
     }
     emit_tools_and_settings();
@@ -595,7 +595,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
     if (opt.variant == ChatTemplate::Qwen4) return render_chat_qwen4(messages, tools, opt, plain_spans, vision);
     if (opt.variant == ChatTemplate::Mistral5) return render_chat_mistral5(messages, tools, opt, plain_spans, vision);
     const auto &msgs = messages.as_array("messages");
-    STRIX_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
+    FAF_CHECK(opt.allow_no_user || !msgs.empty(), "chat template: No messages provided.");
     std::vector<std::string> roles;
     for (size_t k = 0; k < msgs.size(); ++k) {
         std::string r = role_of(msgs[k], "messages[" + std::to_string(k) + "]");
@@ -606,7 +606,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
     std::string reasoning;
     if (!opt.enable_thinking.has_value() || *opt.enable_thinking) {
         const std::string effort = opt.reasoning_effort.value_or("xhigh");
-        STRIX_CHECK(effort == "xhigh" || effort == "medium" || effort == "low", "chat template: Unexpected reasoning effort ",
+        FAF_CHECK(effort == "xhigh" || effort == "medium" || effort == "low", "chat template: Unexpected reasoning effort ",
                     effort, ". Supported types are xhigh (default), medium, and low.");
         if (effort == "xhigh") reasoning = kXhigh;
         else if (effort == "low") reasoning = kLow;
@@ -650,7 +650,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
             break;
         }
     }
-    STRIX_CHECK(opt.allow_no_user || last_query >= 0, "chat template: No user query found in messages.");
+    FAF_CHECK(opt.allow_no_user || last_query >= 0, "chat template: No user query found in messages.");
 
     for (size_t k = 0; k < msgs.size(); ++k) {
         const std::string path = "messages[" + std::to_string(k) + "]";
@@ -659,10 +659,10 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
         const Content parsed = content_of(m, path + ".content", role == "system", vision);
         const std::string &content = parsed.text;
         if (role == "assistant")
-            STRIX_CHECK(parsed.images.empty(), "chat template: '", path,
+            FAF_CHECK(parsed.images.empty(), "chat template: '", path,
                         ".content': assistant messages cannot contain image parts");
         if (role == "system") {
-            STRIX_CHECK(k == 0, "chat template: '", path, "': System message must be at the beginning.");
+            FAF_CHECK(k == 0, "chat template: '", path, "': System message must be at the beginning.");
         } else if (role == "user") {
             out += "<|im_start|>user\n";
             // Tool results a client wrapped in a user message (the template's own test above): the wrapper stays markup.
@@ -690,13 +690,13 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
                 const auto &cs = calls->as_array(path + ".tool_calls");
                 for (size_t j = 0; j < cs.size(); ++j) {
                     const std::string cp = path + ".tool_calls[" + std::to_string(j) + "]";
-                    STRIX_CHECK(cs[j].is_object(), "chat template: '", cp, "' must be an object");
+                    FAF_CHECK(cs[j].is_object(), "chat template: '", cp, "' must be an object");
                     const json::Value *fn = cs[j].find("function");
                     const json::Value &call = fn ? *fn : cs[j];
                     const std::string fp = fn ? cp + ".function" : cp;
-                    STRIX_CHECK(call.is_object(), "chat template: '", fp, "' must be an object");
+                    FAF_CHECK(call.is_object(), "chat template: '", fp, "' must be an object");
                     const json::Value *name = call.find("name");
-                    STRIX_CHECK(name != nullptr, "chat template: '", fp, "' has no 'name'");
+                    FAF_CHECK(name != nullptr, "chat template: '", fp, "' has no 'name'");
                     const std::string &nm = name->as_string(fp + ".name");
                     if (j == 0) out += (content.empty() ? "" : "\n\n");
                     else out += "\n";
@@ -710,7 +710,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
                     out += "</function>\n</tool_call>";
                 }
             } else {
-                STRIX_CHECK(!calls || calls->is_null(), "chat template: '", path, ".tool_calls' must be an array, got ",
+                FAF_CHECK(!calls || calls->is_null(), "chat template: '", path, ".tool_calls' must be an array, got ",
                             json::type_name(calls->type()));
             }
             out += "<|im_end|>\n";
@@ -721,7 +721,7 @@ std::string render_chat(const json::Value &messages, const json::Value *tools, c
             out += "\n</tool_response>";
             if (k + 1 == msgs.size() || roles[k + 1] != "tool") out += "<|im_end|>\n";
         } else {
-            STRIX_FAIL("chat template: '", path, ".role' is '", role, "': Unexpected message role.");
+            FAF_FAIL("chat template: '", path, ".role' is '", role, "': Unexpected message role.");
         }
     }
     if (opt.add_generation_prompt) {
@@ -735,7 +735,7 @@ ChatTemplate parse_chat_template(const std::string &name) {
     if (name == "flash-next") return ChatTemplate::FlashNext;
     if (name == "qwen4") return ChatTemplate::Qwen4;
     if (name == "mistral5") return ChatTemplate::Mistral5;
-    STRIX_FAIL("parse_chat_template: chat-template '", name, "', expected flash-next, qwen4 or mistral5");
+    FAF_FAIL("parse_chat_template: chat-template '", name, "', expected flash-next, qwen4 or mistral5");
 }
 
-}  // namespace strix
+}  // namespace faf

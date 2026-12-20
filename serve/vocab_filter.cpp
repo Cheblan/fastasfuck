@@ -10,7 +10,7 @@
 #include <cstdlib>
 #include <sstream>
 
-namespace strix::vocab_filter {
+namespace faf::vocab_filter {
 
 namespace {
 
@@ -280,10 +280,10 @@ FilterSpec parse_filter(const std::string &spec_raw) {
         return FilterSpec{true, 0, "all"};
     }
 
-    STRIX_CHECK(trimmed.find(',') == std::string::npos,
+    FAF_CHECK(trimmed.find(',') == std::string::npos,
                 "vocab_filter::parse_filter: use '+' instead of ',' in --mtp-vocab-filter '", spec_raw,
                 "' (example: en+ru+ja+zh)");
-    STRIX_CHECK(trimmed.front() != '+' && trimmed.back() != '+',
+    FAF_CHECK(trimmed.front() != '+' && trimmed.back() != '+',
                 "vocab_filter::parse_filter: empty tag in '", spec_raw, "'");
 
     uint32_t langs = 0;
@@ -292,7 +292,7 @@ FilterSpec parse_filter(const std::string &spec_raw) {
     std::string item;
     while (std::getline(ss, item, '+')) {
         const std::string t = trim(item);
-        STRIX_CHECK(!t.empty(), "vocab_filter::parse_filter: empty tag in '", spec_raw, "'");
+        FAF_CHECK(!t.empty(), "vocab_filter::parse_filter: empty tag in '", spec_raw, "'");
         if (t == "all") {
             saw_all = true;
         } else if (t == "core") {
@@ -314,16 +314,16 @@ FilterSpec parse_filter(const std::string &spec_raw) {
         } else if (t == "other") {
             langs |= Lang::Other;
         } else {
-            STRIX_FAIL("vocab_filter::parse_filter: unknown filter tag '", t,
+            FAF_FAIL("vocab_filter::parse_filter: unknown filter tag '", t,
                        "'; expected 'all' or '+'-separated tags from {en, eu, ru (cyrillic), zh (cn), ja (jp), "
                        "ko (kr), ar (fa), other}");
         }
     }
 
-    STRIX_CHECK(!saw_all, "vocab_filter::parse_filter: 'all' cannot be combined with other tags in '", spec_raw, "'");
+    FAF_CHECK(!saw_all, "vocab_filter::parse_filter: 'all' cannot be combined with other tags in '", spec_raw, "'");
 
     if (!(langs & Lang::Core) || !(langs & Lang::En)) {
-        STRIX_FAIL("vocab_filter::parse_filter: --mtp-vocab-filter '", spec_raw,
+        FAF_FAIL("vocab_filter::parse_filter: --mtp-vocab-filter '", spec_raw,
                    "' must include 'en' (mandatory core + English/code base); use 'all', 'en', or 'en+<lang>'");
     }
 
@@ -457,4 +457,4 @@ std::string cache_key(const FilterSpec &spec, const std::vector<int32_t> &ids) {
     return spec.canonical + buf;
 }
 
-}  // namespace strix::vocab_filter
+}  // namespace faf::vocab_filter

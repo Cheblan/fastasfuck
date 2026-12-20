@@ -1,6 +1,6 @@
 #include "kernels/moe_grouped_impl.hiph"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 void linear_q5_experts_combine_grouped(const void *h, const Q5DeviceView &w, int64_t E, const int32_t *ids,
                                        const float *coef, const void *ws, size_t ws_bytes, float *partial, int64_t M,
@@ -12,4 +12,4 @@ void linear_q5_experts_combine_grouped(const void *h, const Q5DeviceView &w, int
 }
 
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -11,7 +11,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -689,13 +689,13 @@ int64_t keys_per_split(const AttentionShape &s, int64_t n) {
 }
 
 void check_shape(const AttentionShape &s) {
-    STRIX_CHECK(s.T >= 1 && s.T <= 65535, "attention: T = ", s.T, ", expected 1..65535");
-    STRIX_CHECK(s.pos0 >= 0 && s.pos0 + s.T <= kMaxPos, "attention: positions [", s.pos0, ", ", s.pos0 + s.T,
+    FAF_CHECK(s.T >= 1 && s.T <= 65535, "attention: T = ", s.T, ", expected 1..65535");
+    FAF_CHECK(s.pos0 >= 0 && s.pos0 + s.T <= kMaxPos, "attention: positions [", s.pos0, ", ", s.pos0 + s.T,
                 ") outside [0, ", kMaxPos, ")");
-    STRIX_CHECK(s.D == kD, "attention: head dim D = ", s.D, ", this kernel is built for ", kD);
-    STRIX_CHECK(s.Hk >= 1 && s.Hq >= s.Hk && s.Hq % s.Hk == 0 && s.Hq / s.Hk <= kMaxGroup, "attention: Hq = ", s.Hq,
+    FAF_CHECK(s.D == kD, "attention: head dim D = ", s.D, ", this kernel is built for ", kD);
+    FAF_CHECK(s.Hk >= 1 && s.Hq >= s.Hk && s.Hq % s.Hk == 0 && s.Hq / s.Hk <= kMaxGroup, "attention: Hq = ", s.Hq,
                 ", Hk = ", s.Hk, " - need Hq a multiple of Hk with Hq/Hk <= ", kMaxGroup);
-    STRIX_CHECK(s.q_hs >= s.D && s.q_ts >= (s.Hq - 1) * s.q_hs + s.D, "attention: q strides (token ", s.q_ts,
+    FAF_CHECK(s.q_hs >= s.D && s.q_ts >= (s.Hq - 1) * s.q_hs + s.D, "attention: q strides (token ", s.q_ts,
                 ", head ", s.q_hs, ") overlap for ", s.Hq, " heads of ", s.D);
 }
 
@@ -704,17 +704,17 @@ void check_shape(const AttentionShape &s) {
 void qk_norm_rope_jobs(const NormRopeJob *jobs, int n, int64_t T, float eps, int64_t rot_dim, int64_t pos0,
                        const float *inv_freq, Act act, hipStream_t stream, float cos_sin_scale, const MropePos &pos3) {
     const char *fn = "qk_norm_rope_jobs";
-    STRIX_CHECK(jobs != nullptr && n >= 1 && n <= kMaxNormRopeJobs, fn, ": ", n, " jobs (", (const void *)jobs,
+    FAF_CHECK(jobs != nullptr && n >= 1 && n <= kMaxNormRopeJobs, fn, ": ", n, " jobs (", (const void *)jobs,
                 "), expected 1..", kMaxNormRopeJobs);
-    STRIX_CHECK(inv_freq != nullptr, fn, ": null inv_freq");
-    STRIX_CHECK(T >= 1 && pos0 >= 0 && pos0 + T <= kMaxPos, fn, ": T = ", T, ", positions [", pos0, ", ", pos0 + T,
+    FAF_CHECK(inv_freq != nullptr, fn, ": null inv_freq");
+    FAF_CHECK(T >= 1 && pos0 >= 0 && pos0 + T <= kMaxPos, fn, ": T = ", T, ", positions [", pos0, ", ", pos0 + T,
                 ") outside [0, ", kMaxPos, ")");
-    STRIX_CHECK(std::isfinite(eps) && eps > 0, fn, ": eps = ", eps);
-    STRIX_CHECK(std::isfinite(cos_sin_scale) && cos_sin_scale >= 1.0f && cos_sin_scale <= 2.0f, fn,
+    FAF_CHECK(std::isfinite(eps) && eps > 0, fn, ": eps = ", eps);
+    FAF_CHECK(std::isfinite(cos_sin_scale) && cos_sin_scale >= 1.0f && cos_sin_scale <= 2.0f, fn,
                 ": cos_sin_scale = ", cos_sin_scale, ", expected finite, 1..2 (YaRN's attention factor)");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
     if (pos3.pos3 != nullptr)
-        STRIX_CHECK(pos3.rows >= T && pos3.base == pos0 && reinterpret_cast<uintptr_t>(pos3.pos3) % 8 == 0, fn,
+        FAF_CHECK(pos3.rows >= T && pos3.base == pos0 && reinterpret_cast<uintptr_t>(pos3.pos3) % 8 == 0, fn,
                     ": mRoPE positions cover rows [", pos3.base, ", ", pos3.base + pos3.rows, "), expected to start at ",
                     pos0, " and cover ", T, " (aligned to ", 8, " B)");
     const int64_t es = act == Act::F32 ? 4 : 2;
@@ -729,13 +729,13 @@ void qk_norm_rope_jobs(const NormRopeJob *jobs, int n, int64_t T, float eps, int
     std::vector<Side> ins, outs;
     for (int k = 0; k < n; ++k) {
         const NormRopeJob &j = jobs[k];
-        STRIX_CHECK(j.in != nullptr && j.out != nullptr, fn, ": job ", k, ": null pointer (in=", j.in, ", out=", j.out, ")");
-        STRIX_CHECK(j.heads >= 1 && j.D >= 2 && j.D <= 4096, fn, ": job ", k, ": heads = ", j.heads, ", D = ", j.D,
+        FAF_CHECK(j.in != nullptr && j.out != nullptr, fn, ": job ", k, ": null pointer (in=", j.in, ", out=", j.out, ")");
+        FAF_CHECK(j.heads >= 1 && j.D >= 2 && j.D <= 4096, fn, ": job ", k, ": heads = ", j.heads, ", D = ", j.D,
                     " (expected heads >= 1, D 2..4096)");
-        STRIX_CHECK(j.w == nullptr || (rot_dim >= 2 && rot_dim % 2 == 0 && rot_dim <= j.D), fn, ": job ", k,
+        FAF_CHECK(j.w == nullptr || (rot_dim >= 2 && rot_dim % 2 == 0 && rot_dim <= j.D), fn, ": job ", k,
                     ": rot_dim = ", rot_dim, ", expected even, 2..D = ", j.D);
         for (auto [ts, hs, what] : {std::tuple{j.in_ts, j.in_hs, "in"}, std::tuple{j.out_ts, j.out_hs, "out"}})
-            STRIX_CHECK((j.heads == 1 || hs >= j.D) && hs >= 0 && ts >= (j.heads - 1) * hs + j.D, fn, ": job ", k, " ",
+            FAF_CHECK((j.heads == 1 || hs >= j.D) && hs >= 0 && ts >= (j.heads - 1) * hs + j.D, fn, ": job ", k, " ",
                         what, " strides (token ", ts, ", head ", hs, ") overlap for ", j.heads, " heads of ", j.D);
         ins.push_back({reinterpret_cast<uintptr_t>(j.in), j.in_ts * es, ((j.heads - 1) * j.in_hs + j.D) * es});
         outs.push_back({reinterpret_cast<uintptr_t>(j.out), j.out_ts * es, ((j.heads - 1) * j.out_hs + j.D) * es});
@@ -755,16 +755,16 @@ void qk_norm_rope_jobs(const NormRopeJob *jobs, int n, int64_t T, float eps, int
     for (int k = 0; k < n; ++k)
         for (int m = 0; m < n; ++m) {
             if (jobs[k].out_block_table || jobs[m].out_block_table) {
-                STRIX_CHECK(k == m || jobs[k].out != jobs[m].out, fn, ": paged jobs ", k, " and ", m,
+                FAF_CHECK(k == m || jobs[k].out != jobs[m].out, fn, ": paged jobs ", k, " and ", m,
                             " share the same base pointer");
                 continue;
             }
             const bool self_in_place = k == m && jobs[k].in == jobs[k].out && jobs[k].in_ts == jobs[k].out_ts &&
                                        jobs[k].in_hs == jobs[k].out_hs;
-            STRIX_CHECK(self_in_place || disjoint(outs[k], ins[m]), fn, ": job ", k, "'s out overlaps job ", m, "'s in");
-            STRIX_CHECK(k == m || disjoint(outs[k], outs[m]), fn, ": jobs ", k, " and ", m, " write overlapping outputs");
+            FAF_CHECK(self_in_place || disjoint(outs[k], ins[m]), fn, ": job ", k, "'s out overlaps job ", m, "'s in");
+            FAF_CHECK(k == m || disjoint(outs[k], outs[m]), fn, ": jobs ", k, " and ", m, " write overlapping outputs");
         }
-    STRIX_CHECK(blocks <= 0x7fffffff, fn, ": ", blocks, " blocks");
+    FAF_CHECK(blocks <= 0x7fffffff, fn, ": ", blocks, " blocks");
     a.pos3 = pos3.pos3;  // validated above; the rows start at pos0, as the kernel indexes them
     const size_t lds = (size_t)(a.max_d + kNormThreads) * 4;
     if (act == Act::F32)
@@ -773,7 +773,7 @@ void qk_norm_rope_jobs(const NormRopeJob *jobs, int n, int64_t T, float eps, int
     else
         qk_norm_rope_jobs_kernel<uint16_t><<<(unsigned)blocks, kNormThreads, lds, stream>>>(a, T, eps, rot_dim / 2,
                                                                                              pos0, inv_freq, cos_sin_scale);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " jobs=", n);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " jobs=", n);
 }
 
 size_t attention_workspace_bytes(const AttentionShape &s) {
@@ -796,48 +796,48 @@ struct KvArg {
 // from g0 on (at most kKv8Group rows).
 void check_kv(const char *fn, const KvArg &kv, int64_t capacity, const AttentionShape &s) {
     if (kv.q8 == nullptr) {
-        STRIX_CHECK(kv.k != nullptr && kv.v != nullptr, fn, ": null K/V cache (k=", kv.k, ", v=", kv.v, ")");
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(kv.k) % 16 == 0 && reinterpret_cast<uintptr_t>(kv.v) % 16 == 0, fn,
+        FAF_CHECK(kv.k != nullptr && kv.v != nullptr, fn, ": null K/V cache (k=", kv.k, ", v=", kv.v, ")");
+        FAF_CHECK(reinterpret_cast<uintptr_t>(kv.k) % 16 == 0 && reinterpret_cast<uintptr_t>(kv.v) % 16 == 0, fn,
                     ": K/V caches (", kv.k, ", ", kv.v, ") must be 16-byte aligned for vector loads");
         if (kv.block_table) {
-            STRIX_CHECK(capacity == 256 && kv.page_stride > 0, fn, ": paged KV requires page size 256 and page_stride > 0");
+            FAF_CHECK(capacity == 256 && kv.page_stride > 0, fn, ": paged KV requires page size 256 and page_stride > 0");
         } else {
-            STRIX_CHECK(capacity >= s.pos0 + s.T, fn, ": KV cache capacity ", capacity, " < pos0 + T = ", s.pos0 + s.T);
+            FAF_CHECK(capacity >= s.pos0 + s.T, fn, ": KV cache capacity ", capacity, " < pos0 + T = ", s.pos0 + s.T);
         }
         return;
     }
     const Kv8View &x = *kv.q8;
     const bool need_tail = s.pos0 % kKv8Group != 0;
-    STRIX_CHECK(x.store != nullptr && x.k_new != nullptr && x.v_new != nullptr && (x.tail_in != nullptr || !need_tail),
+    FAF_CHECK(x.store != nullptr && x.k_new != nullptr && x.v_new != nullptr && (x.tail_in != nullptr || !need_tail),
                 fn, ": 8-bit K/V view with a null pointer (store=", (const void *)x.store, ", tail_in=", x.tail_in,
                 ", k_new=", x.k_new, ", v_new=", x.v_new, ")");
     const auto a16 = [](const void *p) { return reinterpret_cast<uintptr_t>(p) % 16 == 0; };
-    STRIX_CHECK(a16(x.store) && a16(x.tail_in) && a16(x.k_new) && a16(x.v_new), fn,
+    FAF_CHECK(a16(x.store) && a16(x.tail_in) && a16(x.k_new) && a16(x.v_new), fn,
                 ": 8-bit K/V store / tail / new rows must be 16-byte aligned (", (const void *)x.store, ", ", x.tail_in,
                 ", ", x.k_new, ", ", x.v_new, ")");
-    STRIX_CHECK(x.W == s.Hk * s.D, fn, ": 8-bit K/V view has rows of ", x.W, " values, the shape Hk * D = ", s.Hk * s.D);
+    FAF_CHECK(x.W == s.Hk * s.D, fn, ": 8-bit K/V view has rows of ", x.W, " values, the shape Hk * D = ", s.Hk * s.D);
     if (x.block_table) {
-        STRIX_CHECK(x.capacity == 256 && x.page_stride > 0, fn, ": paged 8-bit K/V requires capacity 256 and page_stride > 0");
+        FAF_CHECK(x.capacity == 256 && x.page_stride > 0, fn, ": paged 8-bit K/V requires capacity 256 and page_stride > 0");
     } else {
-        STRIX_CHECK(x.capacity % kKv8Group == 0 && x.capacity >= s.pos0 + s.T, fn, ": 8-bit K/V capacity ", x.capacity,
+        FAF_CHECK(x.capacity % kKv8Group == 0 && x.capacity >= s.pos0 + s.T, fn, ": 8-bit K/V capacity ", x.capacity,
                     ", expected a multiple of ", kKv8Group, " >= pos0 + T = ", s.pos0 + s.T);
     }
-    STRIX_CHECK(x.pos0 == s.pos0, fn, ": 8-bit K/V view is for a call at ", x.pos0, ", the shape's pos0 is ", s.pos0);
-    STRIX_CHECK(x.capacity * x.W <= (int64_t)UINT32_MAX, fn, ": 8-bit K/V capacity ", x.capacity, " rows of ", x.W,
+    FAF_CHECK(x.pos0 == s.pos0, fn, ": 8-bit K/V view is for a call at ", x.pos0, ", the shape's pos0 is ", s.pos0);
+    FAF_CHECK(x.capacity * x.W <= (int64_t)UINT32_MAX, fn, ": 8-bit K/V capacity ", x.capacity, " rows of ", x.W,
                 " values - over 2^32 codes, past the readers' 32-bit offsets (kv8_math::Kv8Reader)");
-    STRIX_CHECK(x.new_ts >= x.W && x.new_ts % 8 == 0, fn, ": 8-bit K/V new-row stride ", x.new_ts,
+    FAF_CHECK(x.new_ts >= x.W && x.new_ts % 8 == 0, fn, ": 8-bit K/V new-row stride ", x.new_ts,
                 ", expected >= W = ", x.W, " and a multiple of 8 (16-byte rows)");
     if (x.staged_k || x.staged_v || x.staged_rows) {
         const int64_t need = kv8_math::exact_from(s.pos0 + s.T - 1);
-        STRIX_CHECK(x.staged_k != nullptr && x.staged_v != nullptr, fn, ": 8-bit K/V view staged with a null pointer "
+        FAF_CHECK(x.staged_k != nullptr && x.staged_v != nullptr, fn, ": 8-bit K/V view staged with a null pointer "
                     "(staged_k=", x.staged_k, ", staged_v=", x.staged_v, ")");
-        STRIX_CHECK(a16(x.staged_k) && a16(x.staged_v), fn, ": staged K/V (", x.staged_k, ", ", x.staged_v,
+        FAF_CHECK(a16(x.staged_k) && a16(x.staged_v), fn, ": staged K/V (", x.staged_k, ", ", x.staged_v,
                     ") must be 16-byte aligned");
-        STRIX_CHECK(x.staged_rows >= need && (x.block_table || x.staged_rows <= x.capacity), fn,
+        FAF_CHECK(x.staged_rows >= need && (x.block_table || x.staged_rows <= x.capacity), fn,
                     ": 8-bit K/V view stages ", x.staged_rows, " rows, the call's last query needs ", need,
                     " (capacity ", x.capacity, ")");
         // The WMMA kernel's staged loads take 32-bit byte offsets (StagedReader::ks_at); FP32 is the widest dtype.
-        STRIX_CHECK(x.staged_rows * x.W * 4 <= (int64_t)UINT32_MAX, fn, ": 8-bit K/V view stages ", x.staged_rows,
+        FAF_CHECK(x.staged_rows * x.W * 4 <= (int64_t)UINT32_MAX, fn, ": 8-bit K/V view stages ", x.staged_rows,
                     " rows of ", x.W, " values - over 4 GiB a copy, past the kernels' 32-bit offsets");
     }
 }
@@ -856,14 +856,14 @@ void with_reader(const KvArg &kv, int64_t W, F &&f) {
 
 // The staged copy holds K in F16 for the WMMA kernel's F16 scores (kv8_dequant k_f16); the vector kernels read BF16.
 void refuse_staged(const char *fn, const KvArg &kv) {
-    STRIX_CHECK(!(kv.q8 && (kv.q8->staged_k || kv.q8->staged_v || kv.q8->staged_rows)), fn,
+    FAF_CHECK(!(kv.q8 && (kv.q8->staged_k || kv.q8->staged_v || kv.q8->staged_rows)), fn,
                 ": an 8-bit K/V view with a staged copy (staged_rows ", kv.q8 ? kv.q8->staged_rows : 0,
                 ") - staging is the WMMA attention's (F16 K); the vector kernel reads the 8-bit rows itself");
 }
 
 int wave_size(const char *fn) {
     const int warp = device_warp_size(32);
-    STRIX_CHECK(warp == 32, fn, ": built for wave32 (2 halves of D per key), device wave size ", warp);
+    FAF_CHECK(warp == 32, fn, ": built for wave32 (2 halves of D per key), device wave size ", warp);
     return warp;
 }
 
@@ -878,21 +878,21 @@ void attention_dispatch(const void *q, const void *gate, const KvArg &kv, int64_
                         float *workspace, size_t workspace_bytes, uint32_t *err, Act act, hipStream_t stream) {
     const char *fn = GATHER ? "attention_gathered" : "attention";
     if constexpr (GATHER) {
-        STRIX_CHECK(q != nullptr && gate != nullptr && out != nullptr && workspace != nullptr && sel != nullptr &&
+        FAF_CHECK(q != nullptr && gate != nullptr && out != nullptr && workspace != nullptr && sel != nullptr &&
                         nsel != nullptr && err != nullptr,
                     fn, ": null pointer (q=", q, ", gate=", gate, ", out=", out, ", ws=", (const void *)workspace,
                     ", sel=", (const void *)sel, ", nsel=", (const void *)nsel, ", err=", (const void *)err, ")");
     } else {
-        STRIX_CHECK(q != nullptr && gate != nullptr && out != nullptr && workspace != nullptr, fn, ": null pointer (q=",
+        FAF_CHECK(q != nullptr && gate != nullptr && out != nullptr && workspace != nullptr, fn, ": null pointer (q=",
                     q, ", gate=", gate, ", out=", out, ", ws=", (const void *)workspace, ")");
     }
     check_shape(s);
     check_kv(fn, kv, capacity, s);
     refuse_staged(fn, kv);
-    STRIX_CHECK(std::isfinite(scale) && scale > 0, fn, ": scale = ", scale);
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(std::isfinite(scale) && scale > 0, fn, ": scale = ", scale);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
     const size_t need = GATHER ? attention_gathered_workspace_bytes(s, sel_ld) : attention_workspace_bytes(s);
-    STRIX_CHECK(workspace_bytes >= need, fn, ": workspace ", workspace_bytes, " bytes, need ", need);
+    FAF_CHECK(workspace_bytes >= need, fn, ": workspace ", workspace_bytes, " bytes, need ", need);
     const int warp = wave_size(fn);
     const int64_t n = GATHER ? gathered_max_keys(s, sel_ld) : (s.pos0 + s.T);
     const int64_t kps = keys_per_split(s, n), splits = (n + kps - 1) / kps;
@@ -917,7 +917,7 @@ void attention_dispatch(const void *q, const void *gate, const KvArg &kv, int64_
                                                                          static_cast<const uint16_t *>(gate), s.q_ts,
                                                                          s.q_hs, s.Hq, static_cast<uint16_t *>(out));
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), kv.q8 ? " kv8" : "", " T=", s.T, " pos0=", s.pos0, " Hq=", s.Hq,
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), kv.q8 ? " kv8" : "", " T=", s.T, " pos0=", s.pos0, " Hq=", s.Hq,
                            " Hk=", s.Hk, " splits=", splits);
 }
 
@@ -938,7 +938,7 @@ void attention(const void *q, const void *gate, const Kv8View &kv, const Attenti
 
 size_t attention_gathered_workspace_bytes(const AttentionShape &s, int64_t sel_ld) {
     check_shape(s);
-    STRIX_CHECK(sel_ld >= 1 && sel_ld <= 65536, "attention_gathered_workspace_bytes: sel_ld = ", sel_ld,
+    FAF_CHECK(sel_ld >= 1 && sel_ld <= 65536, "attention_gathered_workspace_bytes: sel_ld = ", sel_ld,
                 ", expected 1..65536");
     const int64_t n = gathered_max_keys(s, sel_ld), kps = keys_per_split(s, n), splits = (n + kps - 1) / kps;
     return (size_t)(s.T * s.Hq * splits * (kD + 2)) * 4;
@@ -960,7 +960,7 @@ void attention_gathered(const void *q, const void *gate, const Kv8View &kv, cons
 }
 
 void report_attention_error(const uint32_t e[3], const char *what) {
-    STRIX_CHECK(e[0] == 0, what, ": QSA selection out of range for token ", e[1], " (value ", (int32_t)e[2],
+    FAF_CHECK(e[0] == 0, what, ": QSA selection out of range for token ", e[1], " (value ", (int32_t)e[2],
                 " - a block id outside the query's complete blocks, or a count above them); outputs are wrong");
 }
 
@@ -975,7 +975,7 @@ void wmma_attention_launch(bool gather, const void *q, const void *gate, const K
     const auto *qb = static_cast<const uint16_t *>(q);
     const auto *gb = static_cast<const uint16_t *>(gate);
     auto *ob = static_cast<uint16_t *>(out);
-    STRIX_CHECK(precision == AttnPrecision::Exact || precision == AttnPrecision::Fast,
+    FAF_CHECK(precision == AttnPrecision::Exact || precision == AttnPrecision::Fast,
                 "attention (WMMA): unknown precision ", (int)precision);
     const bool defer = s.T <= kDeferKMaxTokens;
     with_reader<uint16_t, true>(kv, s.Hk * kD, [&](auto rd) {
@@ -1017,16 +1017,16 @@ void wmma_attention_launch(bool gather, const void *q, const void *gate, const K
 }
 void wmma_attention_checks(const char *fn, const void *q, const void *gate, const KvArg &kv, const void *out,
                            const float *workspace, int64_t capacity, const AttentionShape &s, float scale, Act act) {
-    STRIX_CHECK(q != nullptr && gate != nullptr && out != nullptr && workspace != nullptr, fn, ": null pointer (q=", q,
+    FAF_CHECK(q != nullptr && gate != nullptr && out != nullptr && workspace != nullptr, fn, ": null pointer (q=", q,
                 ", gate=", gate, ", out=", out, ", ws=", (const void *)workspace, ")");
     check_shape(s);
-    STRIX_CHECK(act == Act::BF16, fn, ": BF16 activations only (got ", act_name(act), ")");
+    FAF_CHECK(act == Act::BF16, fn, ": BF16 activations only (got ", act_name(act), ")");
     check_kv(fn, kv, capacity, s);
-    STRIX_CHECK(std::isfinite(scale) && scale > 0, fn, ": scale = ", scale);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(q) % 16 == 0 && s.q_ts % 8 == 0 && s.q_hs % 8 == 0, fn, ": q ", q,
+    FAF_CHECK(std::isfinite(scale) && scale > 0, fn, ": scale = ", scale);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(q) % 16 == 0 && s.q_ts % 8 == 0 && s.q_hs % 8 == 0, fn, ": q ", q,
                 " and its strides (token ", s.q_ts, ", head ", s.q_hs, ") must be 16-byte aligned");
     const int warp = device_warp_size(256);
-    STRIX_CHECK(warp == 32, fn, ": needs wave32 (gfx11 WMMA), device wave size ", warp);
+    FAF_CHECK(warp == 32, fn, ": needs wave32 (gfx11 WMMA), device wave size ", warp);
 }
 size_t wmma_workspace(const AttentionShape &s, int64_t n) {
     const int64_t kps = keys_per_split(s, n), splits = (n + kps - 1) / kps;
@@ -1040,14 +1040,14 @@ void attention_wmma_dispatch(const char *fn, const void *q, const void *gate, co
                              hipStream_t stream, AttnPrecision precision) {
     wmma_attention_checks(fn, q, gate, kv, out, workspace, capacity, s, scale, act);
     if constexpr (GATHER)
-        STRIX_CHECK(sel != nullptr && nsel != nullptr && err != nullptr, fn, ": null pointer (sel=", (const void *)sel,
+        FAF_CHECK(sel != nullptr && nsel != nullptr && err != nullptr, fn, ": null pointer (sel=", (const void *)sel,
                     ", nsel=", (const void *)nsel, ", err=", (const void *)err, ")");
     const size_t need = GATHER ? attention_gathered_wmma_workspace_bytes(s, sel_ld) : attention_wmma_workspace_bytes(s);
-    STRIX_CHECK(workspace_bytes >= need, fn, ": workspace ", workspace_bytes, " bytes, need ", need);
+    FAF_CHECK(workspace_bytes >= need, fn, ": workspace ", workspace_bytes, " bytes, need ", need);
     const int64_t max_keys = GATHER ? gathered_max_keys(s, sel_ld) : s.pos0 + s.T;
     wmma_attention_launch(GATHER, q, gate, kv, s, max_keys, sel, nsel, sel_ld, scale, out, workspace, err, stream,
                           precision);
-    STRIX_HIP_CHECK_LAUNCH(fn, kv.q8 ? " kv8" : "", " T=", s.T, " pos0=", s.pos0, " Hq=", s.Hq, " Hk=", s.Hk);
+    FAF_HIP_CHECK_LAUNCH(fn, kv.q8 ? " kv8" : "", " T=", s.T, " pos0=", s.pos0, " Hq=", s.Hq, " Hk=", s.Hk);
 }
 }  // namespace
 
@@ -1073,7 +1073,7 @@ void attention_wmma(const void *q, const void *gate, const Kv8View &kv, const At
 
 size_t attention_gathered_wmma_workspace_bytes(const AttentionShape &s, int64_t sel_ld) {
     check_shape(s);
-    STRIX_CHECK(sel_ld >= 1 && sel_ld <= 65536, "attention_gathered_wmma_workspace_bytes: sel_ld = ", sel_ld,
+    FAF_CHECK(sel_ld >= 1 && sel_ld <= 65536, "attention_gathered_wmma_workspace_bytes: sel_ld = ", sel_ld,
                 ", expected 1..65536");
     return wmma_workspace(s, gathered_max_keys(s, sel_ld));
 }
@@ -1096,4 +1096,4 @@ void attention_gathered_wmma(const void *q, const void *gate, const Kv8View &kv,
                                   nsel, sel_ld, scale, out, workspace, workspace_bytes, err, act, stream, precision);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

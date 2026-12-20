@@ -5,20 +5,20 @@
 #include <algorithm>
 #include <functional>
 
-namespace strix::grammar {
+namespace faf::grammar {
 
 // ---- Grammar ----
 
 int Grammar::add_rule(const std::string &name) {
-    STRIX_CHECK(!name.empty(), "a grammar rule needs a name (it labels errors)");
-    STRIX_CHECK(find_rule(name) < 0, "grammar rule '", name, "' already exists (rule names must be unique)");
+    FAF_CHECK(!name.empty(), "a grammar rule needs a name (it labels errors)");
+    FAF_CHECK(find_rule(name) < 0, "grammar rule '", name, "' already exists (rule names must be unique)");
     rules_.push_back(Rule{name, {}});
     validated_ = false;
     return static_cast<int>(rules_.size()) - 1;
 }
 
 void Grammar::add_alternative(int rule_index, Alternative alternative) {
-    STRIX_CHECK(rule_index >= 0 && rule_index < static_cast<int>(rules_.size()), "rule index ", rule_index,
+    FAF_CHECK(rule_index >= 0 && rule_index < static_cast<int>(rules_.size()), "rule index ", rule_index,
                 " outside [0, ", rules_.size(), ")");
     rules_[rule_index].alternatives.push_back(std::move(alternative));
     validated_ = false;
@@ -32,7 +32,7 @@ Alternative Grammar::literal(std::string_view bytes) {
 }
 
 void Grammar::set_root(int rule_index) {
-    STRIX_CHECK(rule_index >= 0 && rule_index < static_cast<int>(rules_.size()), "root rule index ", rule_index,
+    FAF_CHECK(rule_index >= 0 && rule_index < static_cast<int>(rules_.size()), "root rule index ", rule_index,
                 " outside [0, ", rules_.size(), ")");
     root_ = rule_index;
     validated_ = false;
@@ -45,22 +45,22 @@ int Grammar::find_rule(const std::string &name) const {
 }
 
 void Grammar::validate() const {
-    STRIX_CHECK(root_ >= 0, "the grammar has no root rule (set_root was never called; ", rules_.size(), " rules)");
+    FAF_CHECK(root_ >= 0, "the grammar has no root rule (set_root was never called; ", rules_.size(), " rules)");
     const int rule_count = static_cast<int>(rules_.size());
     for (const Rule &rule : rules_) {
-        STRIX_CHECK(!rule.alternatives.empty(), "grammar rule '", rule.name,
+        FAF_CHECK(!rule.alternatives.empty(), "grammar rule '", rule.name,
                     "' has no alternatives (it could never match; an empty alternative matches the empty string)");
         for (size_t alternative = 0; alternative < rule.alternatives.size(); ++alternative) {
             for (size_t position = 0; position < rule.alternatives[alternative].size(); ++position) {
                 const Element &element = rule.alternatives[alternative][position];
                 const std::string where = cat("rule '", rule.name, "' alternative ", alternative, " element ", position);
                 if (element.kind == Element::Kind::Rule) {
-                    STRIX_CHECK(element.rule >= 0 && element.rule < rule_count, where, " references rule ",
+                    FAF_CHECK(element.rule >= 0 && element.rule < rule_count, where, " references rule ",
                                 element.rule, ", outside [0, ", rule_count, ")");
                 } else {
-                    STRIX_CHECK(!element.ranges.empty(), where, " is a byte set with no ranges (matches nothing)");
+                    FAF_CHECK(!element.ranges.empty(), where, " is a byte set with no ranges (matches nothing)");
                     for (const ByteRange &range : element.ranges)
-                        STRIX_CHECK(range.low <= range.high, where, " has a byte range with low ",
+                        FAF_CHECK(range.low <= range.high, where, " has a byte range with low ",
                                     static_cast<int>(range.low), " > high ", static_cast<int>(range.high));
                 }
             }
@@ -124,8 +124,8 @@ void Grammar::validate() const {
 // ---- GrammarMatcher ----
 
 GrammarMatcher::GrammarMatcher(std::shared_ptr<const Grammar> grammar) : grammar_(std::move(grammar)) {
-    STRIX_CHECK(grammar_ != nullptr, "GrammarMatcher needs a grammar (got a null pointer)");
-    STRIX_CHECK(grammar_->validated(), "GrammarMatcher needs a validated grammar - call Grammar::validate() first "
+    FAF_CHECK(grammar_ != nullptr, "GrammarMatcher needs a grammar (got a null pointer)");
+    FAF_CHECK(grammar_->validated(), "GrammarMatcher needs a validated grammar - call Grammar::validate() first "
                 "(it refuses left recursion, which would make the matcher loop)");
     const int root = grammar_->root();
     const auto &alternatives = grammar_->rules()[root].alternatives;
@@ -176,7 +176,7 @@ void GrammarMatcher::expand(Stack stack, std::vector<Stack> &out) const {
 void GrammarMatcher::normalize(std::vector<Stack> &parses) const {
     std::sort(parses.begin(), parses.end());
     parses.erase(std::unique(parses.begin(), parses.end()), parses.end());
-    STRIX_CHECK(parses.size() <= kMaxParses, "grammar matcher: ", parses.size(), " live parses after ",
+    FAF_CHECK(parses.size() <= kMaxParses, "grammar matcher: ", parses.size(), " live parses after ",
                 bytes_consumed_, " bytes, more than the limit ", kMaxParses,
                 " - the grammar is too ambiguous (a schema compiler bug; root rule '",
                 grammar_->rules()[grammar_->root()].name, "')");
@@ -257,7 +257,7 @@ uint64_t hash_parses(const std::vector<GrammarMatcher::Stack> &parses) {
 
 GrammarAutomaton::GrammarAutomaton(std::shared_ptr<const Grammar> grammar, bool colliding_hash_for_tests)
     : grammar_(std::move(grammar)), colliding_hash_(colliding_hash_for_tests) {
-    STRIX_CHECK(grammar_ != nullptr, "GrammarAutomaton needs a grammar (got a null pointer)");
+    FAF_CHECK(grammar_ != nullptr, "GrammarAutomaton needs a grammar (got a null pointer)");
     // A byte affects advance() only through membership in inclusive ranges. Between consecutive
     // boundaries every parse takes the same step, including for overlapping ranges and UTF-8 bytes.
     for (const auto &rule : grammar_->rules())
@@ -276,7 +276,7 @@ GrammarAutomaton::GrammarAutomaton(std::shared_ptr<const Grammar> grammar, bool 
 }
 
 void GrammarAutomaton::check_state_locked(int32_t state, const char *what) const {
-    STRIX_CHECK(state >= 0 && static_cast<size_t>(state) < states_.size(), what, ": state ", state, " outside [0, ",
+    FAF_CHECK(state >= 0 && static_cast<size_t>(state) < states_.size(), what, ": state ", state, " outside [0, ",
                 states_.size(), ") (kDead is not a state; check next()'s result first)");
 }
 
@@ -286,7 +286,7 @@ int32_t GrammarAutomaton::intern(GrammarMatcher matcher) {
     std::vector<int32_t> &bucket = by_hash_[hash];
     for (int32_t existing : bucket)
         if (states_[existing].parses() == matcher.parses()) return existing;
-    STRIX_CHECK(states_.size() < kMaxStates, "grammar automaton: more than ", kMaxStates, " states for root rule '",
+    FAF_CHECK(states_.size() < kMaxStates, "grammar automaton: more than ", kMaxStates, " states for root rule '",
                 grammar_->rules()[grammar_->root()].name, "' - the grammar is too large to serve");
     const int32_t id = static_cast<int32_t>(states_.size());
     accepting_.push_back(matcher.accepting());
@@ -351,7 +351,7 @@ size_t GrammarAutomaton::transition_count() const {
 
 std::shared_ptr<const std::vector<uint32_t>> GrammarAutomaton::cached_mask(int32_t state, const void *owner) const {
     std::lock_guard<std::mutex> lock(mu_);
-    STRIX_CHECK(mask_owner_ == nullptr || mask_owner_ == owner, "grammar automaton: masks were cached for another "
+    FAF_CHECK(mask_owner_ == nullptr || mask_owner_ == owner, "grammar automaton: masks were cached for another "
                 "vocabulary (one automaton serves one tokenizer)");
     const auto found = masks_.find(state);
     return found == masks_.end() ? nullptr : found->second;
@@ -361,8 +361,8 @@ std::shared_ptr<const std::vector<uint32_t>> GrammarAutomaton::store_mask(int32_
                                                                          std::vector<uint32_t> mask) {
     std::lock_guard<std::mutex> lock(mu_);
     check_state_locked(state, "GrammarAutomaton::store_mask");
-    STRIX_CHECK(owner != nullptr, "grammar automaton: a cached mask needs its vocabulary's identity (got null)");
-    STRIX_CHECK(mask_owner_ == nullptr || mask_owner_ == owner, "grammar automaton: masks were cached for another "
+    FAF_CHECK(owner != nullptr, "grammar automaton: a cached mask needs its vocabulary's identity (got null)");
+    FAF_CHECK(mask_owner_ == nullptr || mask_owner_ == owner, "grammar automaton: masks were cached for another "
                 "vocabulary (one automaton serves one tokenizer)");
     mask_owner_ = owner;
     if (masks_.size() >= kMaxCachedMasks) masks_.clear();  // shared_ptrs already handed out stay alive
@@ -377,4 +377,4 @@ size_t GrammarAutomaton::cached_mask_count() const {
     return masks_.size();
 }
 
-}  // namespace strix::grammar
+}  // namespace faf::grammar

@@ -8,15 +8,15 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 #if defined(__HIP_DEVICE_COMPILE__)
-#define STRIX_CUMODE __attribute__((target("cumode")))
+#define FAF_CUMODE __attribute__((target("cumode")))
 #else
-#define STRIX_CUMODE
+#define FAF_CUMODE
 #endif
 
-__device__ __forceinline__ int strix_uniform_i32(int v) {
+__device__ __forceinline__ int faf_uniform_i32(int v) {
 #if defined(__HIP_DEVICE_COMPILE__)
     return __builtin_amdgcn_readfirstlane(v);
 #else
@@ -116,4 +116,4 @@ __device__ inline float reduce_row(float v, float *part, int wave, int ks, int K
     return t;
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

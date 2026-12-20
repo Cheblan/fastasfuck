@@ -19,7 +19,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Requires: q 16-byte aligned; x 16-byte aligned; K % 32 == 0 (implied by
 // K % G == 0); y must not overlap x.
@@ -69,4 +69,4 @@ void check_expert_error(const uint32_t *err, const char *what);
 // The same check on the 3 words already on the host (read back with the forward's one sync).
 void report_expert_error(const uint32_t e[3], const char *what);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

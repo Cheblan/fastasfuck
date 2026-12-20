@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // The vision tower's config.json "vision_config" fields the converter validates the checkpoint's
 // model.visual.* tensors against. Filled from config.json by the caller (the tool, the test) - this
@@ -93,4 +93,4 @@ ConvertResult convert_qwen4exp(const ConvertOptions &opt);
 // the index JSON and every shard's name, size and header. Files converted from the same checkpoint carry the same.
 std::string checkpoint_fingerprint(const std::string &dir);
 
-}  // namespace strix
+}  // namespace faf

@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <string>
 
-namespace strix {
+namespace faf {
 
 // Version 2 added the 8-bit row formats and the FP8 table scale; version 1 files (BF16) still read.
 constexpr uint32_t kNgramTableVersion = 2;
@@ -95,4 +95,4 @@ private:
     int fd_ = -1;
 };
 
-}  // namespace strix
+}  // namespace faf

@@ -24,9 +24,9 @@
 
 namespace {
 
-using strix::LogitRows;
-using strix::Sampler;
-using strix::SamplingParams;
+using faf::LogitRows;
+using faf::Sampler;
+using faf::SamplingParams;
 
 constexpr int64_t kN = 200000;  // draws per scenario
 constexpr int64_t kCands = 20;  // Sampler::kCandidates
@@ -116,9 +116,9 @@ void run_scenario(const Scenario &s) {
         Sampler::TruncDist q;
         const int32_t d = sampler.sample_draft_cands(drf.cand_v.data(), drf.cand_id.data(), drf.cands, false,
                                                       s.t_draft, &q);
-        STRIX_CHECK(d >= 0 && d < s.n_valid, s.name, ": draft token ", d, " outside [0, ", s.n_valid, ")");
+        FAF_CHECK(d >= 0 && d < s.n_valid, s.name, ": draft token ", d, " outside [0, ", s.n_valid, ")");
         const int32_t out = sampler.verify_leviathan(tgt, 0, d, q);
-        STRIX_CHECK(out >= 0 && out < s.n_valid, s.name, ": output token ", out, " outside [0, ", s.n_valid, ")");
+        FAF_CHECK(out >= 0 && out < s.n_valid, s.name, ": output token ", out, " outside [0, ", s.n_valid, ")");
         accepted += (out == d);
         count[(size_t)out] += 1.0;
     }
@@ -133,13 +133,13 @@ void run_scenario(const Scenario &s) {
         const double diff = count[(size_t)p.id[i]] - exp_n;
         chi2 += diff * diff / exp_n;
     }
-    STRIX_CHECK((int64_t)support_draws == kN, s.name, ": drew outside target support (", kN - (int64_t)support_draws, ")");
+    FAF_CHECK((int64_t)support_draws == kN, s.name, ": drew outside target support (", kN - (int64_t)support_draws, ")");
     tvd *= 0.5;
     // E[TVD] ~ sqrt((k-1)/(4N)) per draw set; 0.02 is far above any honest deviation at k <= 20, N = 2e5.
     // chi2: k-1 + 5*sqrt(2(k-1)) is a ~5-sigma bound.
     const double chi2_max = (double)p.id.size() - 1.0 + 5.0 * std::sqrt(2.0 * ((double)p.id.size() - 1.0));
-    STRIX_CHECK(tvd < 0.02, s.name, ": TVD to the target distribution ", tvd, ", expected < 0.02");
-    STRIX_CHECK(chi2 < chi2_max, s.name, ": chi-square ", chi2, ", expected < ", chi2_max);
+    FAF_CHECK(tvd < 0.02, s.name, ": TVD to the target distribution ", tvd, ", expected < 0.02");
+    FAF_CHECK(chi2 < chi2_max, s.name, ": chi-square ", chi2, ", expected < ", chi2_max);
     // Acceptance rate ~ sum(min(p, q)) (the Leviathan bound) - loose check (draft support may differ).
     std::printf("%-28s TVD %.5f  chi2 %6.1f (max %.1f)  accept %.3f\n", s.name, tvd, chi2, chi2_max,
                 accepted / (double)kN);
@@ -212,13 +212,13 @@ void check_against(const char *name, const std::vector<double> &count, int64_t n
         chi2 += (o - e) * (o - e) / e, ++cells;
     }
     if (pool_e > 0) chi2 += (pool_o - pool_e) * (pool_o - pool_e) / std::max(pool_e, 1.0), ++cells;
-    STRIX_CHECK((int64_t)inside == n_draws, name, ": drew outside the target support (", n_draws - (int64_t)inside, ")");
+    FAF_CHECK((int64_t)inside == n_draws, name, ": drew outside the target support (", n_draws - (int64_t)inside, ")");
     tvd *= 0.5;
     const double dof = std::max<double>(1.0, (double)cells - 1.0);
     const double chi2_max = dof + 5.0 * std::sqrt(2.0 * dof);
     const double tvd_max = std::max(0.02, 3.0 * std::sqrt((double)p.id.size() / (4.0 * (double)n_draws)));
-    STRIX_CHECK(tvd < tvd_max, name, ": TVD ", tvd, ", expected < ", tvd_max);
-    STRIX_CHECK(chi2 < chi2_max, name, ": chi-square ", chi2, ", expected < ", chi2_max);
+    FAF_CHECK(tvd < tvd_max, name, ": TVD ", tvd, ", expected < ", tvd_max);
+    FAF_CHECK(chi2 < chi2_max, name, ": chi-square ", chi2, ", expected < ", chi2_max);
     std::printf("%-28s TVD %.5f  chi2 %6.1f (max %.1f)  support %zu\n", name, tvd, chi2, chi2_max, p.id.size());
 }
 
@@ -252,7 +252,7 @@ void run_full_scenario(const FullScenario &s) {
         const int32_t d = sampler.sample_draft_cands(s.draft_v.data(), s.draft_id.data(), (int64_t)s.draft_v.size(),
                                                       false, s.t_draft, &q);
         const int32_t out = sampler.verify_leviathan(tgt, 0, d, q);
-        STRIX_CHECK(out >= 0 && out < n, s.name, ": output token ", out);
+        FAF_CHECK(out >= 0 && out < n, s.name, ": output token ", out);
         accepted += (out == d);
         lev[(size_t)out] += 1;
         smp[(size_t)bonus.sample(tgt, 0)] += 1;
@@ -292,7 +292,7 @@ void head_cands(const std::vector<float> &x, uint64_t seed, std::vector<float> *
     for (const auto &[cv, ci] : c) v->push_back(cv), id->push_back(ci);
 }
 
-class MixedDraftMockBackend final : public strix::test_support::StubLmBackend {
+class MixedDraftMockBackend final : public faf::test_support::StubLmBackend {
 public:
     explicit MixedDraftMockBackend(int n) : n_(n) {}
     int64_t capacity() const override { return 1024; }
@@ -302,11 +302,11 @@ public:
     int n_seqs() const override { return n_; }
     std::string state_fingerprint() const override { return "mixed_mock"; }
 
-    std::vector<strix::Top2> forward_mtp_top2_batch(const std::vector<MtpDraftRun> &runs) override {
-        std::vector<strix::Top2> out;
+    std::vector<faf::Top2> forward_mtp_top2_batch(const std::vector<MtpDraftRun> &runs) override {
+        std::vector<faf::Top2> out;
         out.reserve(runs.size());
         for (const auto &r : runs) {
-            out.push_back(strix::Top2{100 + r.seq, 6.0f, 4.0f, false, 0.85f});
+            out.push_back(faf::Top2{100 + r.seq, 6.0f, 4.0f, false, 0.85f});
         }
         return out;
     }
@@ -347,10 +347,10 @@ int main() {
             const float values[] = {-0.0f, 0.0f, 1.25f, -inf, nan, inf, -2.0f};
             for (size_t i = 0; i < data.size(); ++i) data[i] = values[i % std::size(values)];
             auto rows = LogitRows::from_full(data, width);
-            strix::LogitMasks masks;
+            faf::LogitMasks masks;
             masks.rows = rows.rows;
             masks.words = (width + 31) / 32 + 1;  // extra padding word per row
-            auto bias = std::make_shared<strix::LogitBias>();
+            auto bias = std::make_shared<faf::LogitBias>();
             bias->id = {width - 1};
             bias->v = {-1.5f};
             masks.bias = bias;
@@ -363,8 +363,8 @@ int main() {
                     if (!((masks.row(r)[i / 32] >> (i % 32)) & 1u) && !std::isnan(v)) v = -inf;
                 }
             }
-            strix::apply_masks(rows, masks);
-            STRIX_CHECK(std::memcmp(rows.full.data(), data.data(), data.size() * sizeof(float)) == 0,
+            faf::apply_masks(rows, masks);
+            FAF_CHECK(std::memcmp(rows.full.data(), data.data(), data.size() * sizeof(float)) == 0,
                         "apply_masks: changed row bytes at width ", width);
         }
         std::printf("%-28s ok\n", "full-row apply_masks");
@@ -381,8 +381,8 @@ int main() {
             const int32_t best = (int32_t)(std::max_element(row.begin(), row.end()) - row.begin());
             for (int32_t id : ids) expected[n + id] = -inf;
             const bool hit = std::find(ids.begin(), ids.end(), best) != ids.end();
-            STRIX_CHECK(strix::ban_tokens(rows, 1, ids) == hit, "ban_tokens: wrong top flag");
-            STRIX_CHECK(std::memcmp(rows.full.data(), expected.data(), expected.size() * sizeof(float)) == 0,
+            FAF_CHECK(faf::ban_tokens(rows, 1, ids) == hit, "ban_tokens: wrong top flag");
+            FAF_CHECK(std::memcmp(rows.full.data(), expected.data(), expected.size() * sizeof(float)) == 0,
                         "ban_tokens: changed row bytes");
         };
         check({1}, {0});
@@ -430,7 +430,7 @@ int main() {
             const int32_t d = sampler.sample_draft_cands(r.cand_v.data(), r.cand_id.data(), r.cands, false, 1.0, &q);
             acc += (sampler.verify_leviathan(r, 0, d, q) == d);
         }
-        STRIX_CHECK(acc > 19990, "q == p: acceptance ", acc, ", expected ~20000");
+        FAF_CHECK(acc > 19990, "q == p: acceptance ", acc, ", expected ~20000");
         std::printf("%-28s accept %.5f\n", "q == p accepts always", acc / 20000.0);
     }
     // 6. Masked row (padding tail): p over the real candidates only; padding never drawn.
@@ -454,7 +454,7 @@ int main() {
                 out->push_back(s.verify_leviathan(t, 0, dt, q));
             }
         }
-        STRIX_CHECK(a == b, "same seed: the two runs differ");
+        FAF_CHECK(a == b, "same seed: the two runs differ");
         std::printf("%-28s ok\n", "seed determinism");
     }
     // 8. Masked row with top_p = 1.0: trailing padding (-inf, INT32_MAX) must not enter TruncDist or emit INT32_MAX.
@@ -505,7 +505,7 @@ int main() {
                 const int32_t d = sampler.sample_draft_cands(drf->cand_v.data(), drf->cand_id.data(), drf->cands, false,
                                                              0.7, &q);
                 const int32_t out = sampler.verify_leviathan(tgt, 0, d, q);
-                STRIX_CHECK(out == 600, "top_k=1 expected 600, got ", out);
+                FAF_CHECK(out == 600, "top_k=1 expected 600, got ", out);
             }
         }
         std::printf("%-28s ok\n", "top_k=1 T=1.0 deterministic");
@@ -513,7 +513,7 @@ int main() {
     // 13. GpuArbiter mixed concurrency: 2 slots calling draft_cands + 2 calling draft_top2 simultaneously.
     {
         MixedDraftMockBackend be(4);
-        strix::GpuArbiter arb(be);
+        faf::GpuArbiter arb(be);
         for (int s = 0; s < 4; ++s) arb.set_decoding(s, true);
         std::vector<std::thread> ths;
         for (int s = 0; s < 4; ++s) {
@@ -522,17 +522,17 @@ int main() {
                 for (int i = 0; i < 200; ++i) {
                     if (want_c) {
                         const auto c = arb.draft_cands(s, 10 + i, 0, 1.0f, 248077);
-                        STRIX_CHECK(c.best == 200 + s && c.id[0] == 200 + s, "mixed cands seq mismatch for slot ", s);
+                        FAF_CHECK(c.best == 200 + s && c.id[0] == 200 + s, "mixed cands seq mismatch for slot ", s);
                     } else {
                         const auto t = arb.draft_top2(s, 10 + i, 0, 1.0f);
-                        STRIX_CHECK((t.best == 100 + s) || (t.best == 200 + s), "mixed top2 seq mismatch for slot ", s);
+                        FAF_CHECK((t.best == 100 + s) || (t.best == 200 + s), "mixed top2 seq mismatch for slot ", s);
                     }
                 }
             });
         }
         for (auto &th : ths) th.join();
         for (int s = 0; s < 4; ++s) arb.set_decoding(s, false);
-        STRIX_CHECK(be.cands_batches.load() > 0 && be.seen_n_valid.load() == 248077,
+        FAF_CHECK(be.cands_batches.load() > 0 && be.seen_n_valid.load() == 248077,
                     "mixed arbiter failed to run cands batch or propagate n_valid");
         std::printf("%-28s ok (%lld mixed batches)\n", "GpuArbiter mixed draft",
                     (long long)be.cands_batches.load());
@@ -545,7 +545,7 @@ int main() {
         v_sharp[0] = 30.0f;
         const std::vector<int32_t> id20 = ids_from(kCands, 100);
         const float u_sharp = s20.draft_entropy_confidence(v_sharp.data(), id20.data(), kCands, false);
-        STRIX_CHECK(u_sharp > 0.99f, "sharp peak entropy conf expected > 0.99, got ", u_sharp);
+        FAF_CHECK(u_sharp > 0.99f, "sharp peak entropy conf expected > 0.99, got ", u_sharp);
 
         // 2-way fork (0.50 / 0.50) vs smeared tail (0.50 + 19 equal tails) at identical p_top1 = 0.50
         std::vector<float> v_fork(kCands, -30.0f);
@@ -555,16 +555,16 @@ int main() {
         v_smear[0] = 10.0f;
         const float u_fork = s20.draft_entropy_confidence(v_fork.data(), id20.data(), kCands, false);
         const float u_smear = s20.draft_entropy_confidence(v_smear.data(), id20.data(), kCands, false);
-        STRIX_CHECK(std::abs(u_fork - 0.50f) < 0.01f, "2-way fork exp(-H) expected 0.50, got ", u_fork);
-        STRIX_CHECK(u_smear > 0.09f && u_smear < 0.14f, "smeared tail exp(-H) expected ~0.115, got ", u_smear);
-        STRIX_CHECK(u_fork > u_smear + 0.35f, "exp(-H) must separate 2-way fork from smeared tail");
+        FAF_CHECK(std::abs(u_fork - 0.50f) < 0.01f, "2-way fork exp(-H) expected 0.50, got ", u_fork);
+        FAF_CHECK(u_smear > 0.09f && u_smear < 0.14f, "smeared tail exp(-H) expected ~0.115, got ", u_smear);
+        FAF_CHECK(u_fork > u_smear + 0.35f, "exp(-H) must separate 2-way fork from smeared tail");
 
         // Uniform distribution over 20 -> 1/20 = 0.05; top_k=1 -> 1.0
         std::vector<float> v_unif(kCands, 5.0f);
         const float u_unif = s20.draft_entropy_confidence(v_unif.data(), id20.data(), kCands, false);
-        STRIX_CHECK(std::abs(u_unif - 0.05f) < 0.01f, "uniform exp(-H) expected 0.05, got ", u_unif);
+        FAF_CHECK(std::abs(u_unif - 0.05f) < 0.01f, "uniform exp(-H) expected 0.05, got ", u_unif);
         Sampler s1(SamplingParams{1.0, 1, 0.95, 7}, 248320);
-        STRIX_CHECK(s1.draft_entropy_confidence(v_unif.data(), id20.data(), kCands, false) == 1.0f,
+        FAF_CHECK(s1.draft_entropy_confidence(v_unif.data(), id20.data(), kCands, false) == 1.0f,
                     "top_k=1 must return 1.0");
 
         // verify_leviathan out_p + counterfactual overlap invariance
@@ -574,8 +574,8 @@ int main() {
         (void)s20.verify_leviathan(tgt, 0, d, q, &p_row);
         const double ov_same = s20.overlap_with_draft_at_temp(p_row, v_fork.data(), id20.data(), kCands, 1.0);
         const double ov_smear = s20.overlap_with_draft_at_temp(p_row, v_smear.data(), id20.data(), kCands, 1.0);
-        STRIX_CHECK(std::abs(ov_same - 1.0) < 1e-9, "exact fork self-overlap expected 1.0, got ", ov_same);
-        STRIX_CHECK(ov_smear < ov_same - 0.3, "smeared overlap expected noticeably lower than exact fork");
+        FAF_CHECK(std::abs(ov_same - 1.0) < 1e-9, "exact fork self-overlap expected 1.0, got ", ov_same);
+        FAF_CHECK(ov_smear < ov_same - 0.3, "smeared overlap expected noticeably lower than exact fork");
         std::printf("%-28s ok (fork=%.2f vs smear=%.2f)\n", "entropy conf + cf overlap", u_fork, u_smear);
     }
     // 15. Presence, frequency, and repetition penalties on full logits, candidate rows, and verify_leviathan.
@@ -585,20 +585,20 @@ int main() {
         std::vector<float> full(32, 0.0f);
         full[5] = 4.0f;
         full[6] = 3.5f;
-        STRIX_CHECK(spen.sample(full) == 5, "first draw picks highest logit 5");
+        FAF_CHECK(spen.sample(full) == 5, "first draw picks highest logit 5");
         spen.observe(5);  // 5 -> 4.0/1.2 - 1.5 - 0.5 = 1.333 < 3.5 (token 6)
-        STRIX_CHECK(spen.sample(full) == 6, "full-row penalties demote repeated token 5 below 6");
+        FAF_CHECK(spen.sample(full) == 6, "full-row penalties demote repeated token 5 below 6");
 
         std::vector<float> cv(kCands, -10.0f);
         cv[0] = 4.0f;
         cv[1] = 3.5f;
-        STRIX_CHECK(!spen.takes_candidates(), "penalties require full logits (takes_candidates() == false)");
+        FAF_CHECK(!spen.takes_candidates(), "penalties require full logits (takes_candidates() == false)");
         // Tiny repetition_penalty (1e-40) must clamp cleanly instead of overflowing float to +inf / NaN.
         SamplingParams sp_tiny{0.8, 20, 1.0, 7, 0.0, 0.0, 1e-40};
         Sampler s_tiny(sp_tiny, 32);
         s_tiny.observe(5);
         const int32_t tok_tiny = s_tiny.sample(full);
-        STRIX_CHECK(tok_tiny >= 0 && tok_tiny < 32, "tiny repetition_penalty must not crash or produce NaN");
+        FAF_CHECK(tok_tiny >= 0 && tok_tiny < 32, "tiny repetition_penalty must not crash or produce NaN");
         std::printf("%-28s ok\n", "penalties (full + clamp)");
     }
     // 16. min_p filtering on top_k > 0, top_k == 0 (sample_all), and verify_leviathan.
@@ -613,12 +613,12 @@ int main() {
         Sampler sk(sp_k, 32);
         std::vector<float> full(32, 0.0f);
         full[1] = 10.0f;
-        for (int i = 0; i < 64; ++i) STRIX_CHECK(sk.sample(full) == 1, "min_p top_k=20 must filter tail");
+        for (int i = 0; i < 64; ++i) FAF_CHECK(sk.sample(full) == 1, "min_p top_k=20 must filter tail");
 
         SamplingParams sp_all = sp_k;
         sp_all.top_k = 0;
         Sampler sall(sp_all, 32);
-        for (int i = 0; i < 64; ++i) STRIX_CHECK(sall.sample(full) == 1, "min_p top_k=0 must filter tail");
+        for (int i = 0; i < 64; ++i) FAF_CHECK(sall.sample(full) == 1, "min_p top_k=0 must filter tail");
 
         std::vector<float> cv(kCands, 0.0f);
         cv[0] = 10.0f;
@@ -628,9 +628,9 @@ int main() {
         const LogitRows crow = cand_row(cv, cid);
         Sampler::TruncDist q, p_out;
         const int32_t d = sk.sample_draft_cands(cv.data(), cid.data(), kCands, false, 1.0, &q);
-        STRIX_CHECK(d == 1 && q.id.size() == 1, "min_p draft trunc_dist must keep only id 1");
+        FAF_CHECK(d == 1 && q.id.size() == 1, "min_p draft trunc_dist must keep only id 1");
         (void)sk.verify_leviathan(crow, 0, d, q, &p_out);
-        STRIX_CHECK(p_out.id.size() == 1 && p_out.id[0] == 1, "min_p verify_leviathan must keep only id 1");
+        FAF_CHECK(p_out.id.size() == 1 && p_out.id[0] == 1, "min_p verify_leviathan must keep only id 1");
         std::printf("%-28s ok\n", "min_p (top_k/all/lev)");
     }
     // The first k equal winners have unit weights. Later ties must lose, including in the tail.
@@ -646,18 +646,18 @@ int main() {
             bad[i] = std::numeric_limits<float>::quiet_NaN();
             bool threw = false;
             try { (void)s.sample(bad); }
-            catch (const strix::Error &) { threw = true; }
-            STRIX_CHECK(threw, "large top-k: missed NaN at ", i);
+            catch (const faf::Error &) { threw = true; }
+            FAF_CHECK(threw, "large top-k: missed NaN at ", i);
         }
         for (int i = 0; i < 512; ++i) {
             const int rank = (int)std::uniform_real_distribution<double>(0, k)(rng);
             float margin = -1;
-            STRIX_CHECK(s.sample(logits, &margin) == k + 2 * rank && margin == 0,
+            FAF_CHECK(s.sample(logits, &margin) == k + 2 * rank && margin == 0,
                         "large top-k: incorrect tie order, margin or RNG advance");
         }
         logits[n - 1] = 100.0f;
         float margin = -1;
-        STRIX_CHECK(s.sample(logits, &margin) == n - 1 && margin == 100.0f, "large top-k: lost tail winner");
+        FAF_CHECK(s.sample(logits, &margin) == n - 1 && margin == 100.0f, "large top-k: lost tail winner");
         std::printf("%-28s ok\n", "large top-k");
     }
     // 16b. Leviathan on FULL rows: no top_k binding - top_k off / > 20, top_p alone, min_p, penalties, masked ids.
@@ -723,7 +723,7 @@ int main() {
         SamplingParams sp{1.0, 0, 1.0, 77};
         sp.min_p = 0.005;
         LogitRows sl = make_sl(x);
-        STRIX_CHECK(strix::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV),
+        FAF_CHECK(faf::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV),
                     "shortlist must cover min_p 0.005 on a peaked row");
         // The guard bans the three best ids on both the shortlist row and the full row.
         std::vector<int32_t> best3(order.begin(), order.end());
@@ -734,7 +734,7 @@ int main() {
             LogitRows row = make_sl(x);
             std::vector<float> fx = x;
             if (banned) {
-                strix::ban_tokens(row, 0, best3);
+                faf::ban_tokens(row, 0, best3);
                 for (int32_t b : best3) fx[(size_t)b] = -std::numeric_limits<float>::infinity();
             }
             Sampler s(sp, kNV), b(sp, kNV);
@@ -755,17 +755,17 @@ int main() {
         std::vector<int32_t> fid(kCap, INT32_MAX);
         std::vector<float> fv(kCap, -std::numeric_limits<float>::infinity());
         for (int64_t i = 0; i < 300; ++i) fid[(size_t)i] = (int32_t)i, fv[(size_t)i] = flat[(size_t)i];
-        STRIX_CHECK(!strix::shortlist_covers(sp, fv.data(), fid.data(), kCap, kNV), "flat row must not be covered");
+        FAF_CHECK(!faf::shortlist_covers(sp, fv.data(), fid.data(), kCap, kNV), "flat row must not be covered");
         // Preview cutoff close to the min_p boundary must reject (falls back to full row).
-        STRIX_CHECK(!strix::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV, /*preview_cutoff=*/6.0f),
+        FAF_CHECK(!faf::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV, /*preview_cutoff=*/6.0f),
                     "close preview cutoff must reject");
-        STRIX_CHECK(strix::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV, /*preview_cutoff=*/-5.0f),
+        FAF_CHECK(faf::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV, /*preview_cutoff=*/-5.0f),
                     "low preview cutoff must accept");
         SamplingParams sp_k = sp;
         sp_k.min_p = 0.0, sp_k.top_k = 40;
-        STRIX_CHECK(strix::shortlist_covers(sp_k, fv.data(), fid.data(), kCap, kNV), "top_k 40 is covered");
+        FAF_CHECK(faf::shortlist_covers(sp_k, fv.data(), fid.data(), kCap, kNV), "top_k 40 is covered");
         sp_k.top_k = 0, sp_k.top_p = 0.9;
-        STRIX_CHECK(!strix::shortlist_covers(sp_k, fv.data(), fid.data(), kCap, kNV), "top_p alone is never covered");
+        FAF_CHECK(!faf::shortlist_covers(sp_k, fv.data(), fid.data(), kCap, kNV), "top_p alone is never covered");
         std::printf("%-28s ok\n", "shortlist_covers rules");
     }
     // 17. Sampler::compute_logprob exactness + penalties interaction.
@@ -778,27 +778,27 @@ int main() {
         Sampler s(sp, 8);
         std::vector<float> row_vals{1.0f, 3.0f, 2.0f, 0.0f, -1.0f, -2.0f, -3.0f, -4.0f};
         LogitRows lr = LogitRows::from_full(row_vals, 8);
-        const strix::TokenLogprob lp0 = s.compute_logprob(lr, 0, 1, 3);
+        const faf::TokenLogprob lp0 = s.compute_logprob(lr, 0, 1, 3);
         double sum_exp = 0.0;
         for (float v : row_vals) sum_exp += std::exp((double)v - 3.0);
         const double lse = 3.0 + std::log(sum_exp);
         const double expected_lp1 = 3.0 - lse;
-        STRIX_CHECK(std::abs((double)lp0.logprob - expected_lp1) < 1e-5, "logprob mismatch");
-        STRIX_CHECK(lp0.top.size() == 3 && lp0.top[0].id == 1 && lp0.top[1].id == 2 && lp0.top[2].id == 0,
+        FAF_CHECK(std::abs((double)lp0.logprob - expected_lp1) < 1e-5, "logprob mismatch");
+        FAF_CHECK(lp0.top.size() == 3 && lp0.top[0].id == 1 && lp0.top[1].id == 2 && lp0.top[2].id == 0,
                     "top_logprobs descending order");
         s.observe(1);  // presence_penalty 1.0 reduces id 1 logit from 3.0 to 2.0 (tied with id 2; tie breaks lower id 1)
-        const strix::TokenLogprob lp1 = s.compute_logprob(lr, 0, 2, 2);
-        STRIX_CHECK(lp1.top.size() == 2 && std::abs(lp1.top[0].logprob - lp1.top[1].logprob) < 1e-6,
+        const faf::TokenLogprob lp1 = s.compute_logprob(lr, 0, 2, 2);
+        FAF_CHECK(lp1.top.size() == 2 && std::abs(lp1.top[0].logprob - lp1.top[1].logprob) < 1e-6,
                     "presence_penalty reflected in compute_logprob");
         // Masked row: only 2 of 8 tokens finite, top_k=5 -> must return only 2 finite entries (no -inf).
         const float ninf = -std::numeric_limits<float>::infinity();
         std::vector<float> masked_vals{ninf, 2.0f, ninf, 1.0f, ninf, ninf, ninf, ninf};
         LogitRows mlr = LogitRows::from_full(masked_vals, 8);
-        const strix::TokenLogprob lpm = s.compute_logprob(mlr, 0, 1, 5);
-        STRIX_CHECK(lpm.top.size() == 2 && std::isfinite(lpm.top[0].logprob) && std::isfinite(lpm.top[1].logprob),
+        const faf::TokenLogprob lpm = s.compute_logprob(mlr, 0, 1, 5);
+        FAF_CHECK(lpm.top.size() == 2 && std::isfinite(lpm.top[0].logprob) && std::isfinite(lpm.top[1].logprob),
                     "masked compute_logprob must skip -inf entries");
         const double psum = std::exp((double)lpm.top[0].logprob) + std::exp((double)lpm.top[1].logprob);
-        STRIX_CHECK(std::abs(psum - 1.0) < 1e-5, "masked compute_logprob probabilities must sum to 1.0");
+        FAF_CHECK(std::abs(psum - 1.0) < 1e-5, "masked compute_logprob probabilities must sum to 1.0");
         std::printf("%-28s ok (lp1=%.4f)\n", "compute_logprob", lp0.logprob);
     }
     // Compare against an explicitly penalized second row. Cross a 64-logit block and leave NaNs in padding.
@@ -827,14 +827,14 @@ int main() {
             for (int k : {0, 2, 5}) {
                 const auto a = s.compute_logprob(rows, 1, 64, k);
                 const auto b = ref.compute_logprob(expected, 1, 64, k);
-                STRIX_CHECK(a.logprob == b.logprob && a.top.size() == b.top.size(), "chosen logprob / top size");
+                FAF_CHECK(a.logprob == b.logprob && a.top.size() == b.top.size(), "chosen logprob / top size");
                 for (size_t i = 0; i < a.top.size(); ++i)
-                    STRIX_CHECK(a.top[i].id == b.top[i].id && a.top[i].logprob == b.top[i].logprob,
+                    FAF_CHECK(a.top[i].id == b.top[i].id && a.top[i].logprob == b.top[i].logprob,
                                 "top logprob mismatch at ", i);
             }
         };
         check(adjusted);
-        STRIX_CHECK(s.sample(rows, 1) == 0, "greedy must keep the lower id on a penalty tie");
+        FAF_CHECK(s.sample(rows, 1) == 0, "greedy must keep the lower id on a penalty tie");
         // Reuse sample()'s scratch for a different row and history, then return to the original row.
         auto other = rows;
         other.full[stride + 80] = 4;
@@ -842,39 +842,39 @@ int main() {
         const Sampler &reader = s;
         const auto fresh = reader.compute_logprob(other, 1, 80, 1);
         const auto reused = s.compute_logprob(other, 1, 80, 1);
-        STRIX_CHECK(reused.logprob == fresh.logprob && reused.top.size() == 1 && reused.top[0].id == 0,
+        FAF_CHECK(reused.logprob == fresh.logprob && reused.top.size() == 1 && reused.top[0].id == 0,
                     "logprobs must refresh both logits and penalties");
         adjusted.full[stride + 80] = 0.25f;
         check(adjusted);
         s.reset_history();
         check(rows);
-        STRIX_CHECK(rows.full[stride] == 6 && rows.full[stride + 64] == -1, "input row modified");
+        FAF_CHECK(rows.full[stride] == 6 && rows.full[stride + 64] == -1, "input row modified");
     }
     // 18. OpenAI & Responses API parsing for logprobs, top_logprobs, min_p, n, echo, stream_options.
     {
         SamplingParams def;
-        const auto chat_body = strix::json::Value::parse(
+        const auto chat_body = faf::json::Value::parse(
             R"({"messages":[{"role":"user","content":"hi"}],"logprobs":true,"top_logprobs":5,"min_p":0.08,"n":3,"stream_options":{"include_usage":false}})");
-        const strix::ChatRequest cr = strix::parse_chat_request(chat_body, def);
-        STRIX_CHECK(cr.logprobs && cr.top_logprobs == 5 && std::abs(cr.sampling.min_p - 0.08) < 1e-9 &&
+        const faf::ChatRequest cr = faf::parse_chat_request(chat_body, def);
+        FAF_CHECK(cr.logprobs && cr.top_logprobs == 5 && std::abs(cr.sampling.min_p - 0.08) < 1e-9 &&
                         cr.n == 3 && !cr.stream_include_usage,
                     "parse_chat_request new OpenAI fields");
 
-        const auto cmpl_body = strix::json::Value::parse(
+        const auto cmpl_body = faf::json::Value::parse(
             R"({"prompt":"hello","logprobs":4,"echo":true,"min_p":0.05,"n":2})");
-        const strix::CompletionRequest lr = strix::parse_completion_request(cmpl_body, def);
-        STRIX_CHECK(lr.logprobs.has_value() && *lr.logprobs == 4 && lr.echo && lr.n == 2 &&
+        const faf::CompletionRequest lr = faf::parse_completion_request(cmpl_body, def);
+        FAF_CHECK(lr.logprobs.has_value() && *lr.logprobs == 4 && lr.echo && lr.n == 2 &&
                         std::abs(lr.sampling.min_p - 0.05) < 1e-9,
                     "parse_completion_request new OpenAI fields");
-        const auto cmpl_lp0 = strix::parse_completion_request(
-            strix::json::Value::parse(R"({"prompt":"hi","logprobs":0})"), def);
-        STRIX_CHECK(cmpl_lp0.logprobs.has_value() && *cmpl_lp0.logprobs == 0,
+        const auto cmpl_lp0 = faf::parse_completion_request(
+            faf::json::Value::parse(R"({"prompt":"hi","logprobs":0})"), def);
+        FAF_CHECK(cmpl_lp0.logprobs.has_value() && *cmpl_lp0.logprobs == 0,
                     "completions logprobs=0 must stay enabled");
 
-        const auto resp_body = strix::json::Value::parse(
+        const auto resp_body = faf::json::Value::parse(
             R"({"input":"hi","min_p":0.1,"presence_penalty":0.5,"frequency_penalty":0.25,"repetition_penalty":1.1})");
-        const strix::ResponsesRequest rr = strix::parse_responses_request(resp_body, def);
-        STRIX_CHECK(std::abs(rr.sampling.min_p - 0.1) < 1e-9 &&
+        const faf::ResponsesRequest rr = faf::parse_responses_request(resp_body, def);
+        FAF_CHECK(std::abs(rr.sampling.min_p - 0.1) < 1e-9 &&
                         std::abs(rr.sampling.presence_penalty - 0.5) < 1e-9 &&
                         std::abs(rr.sampling.frequency_penalty - 0.25) < 1e-9 &&
                         std::abs(rr.sampling.repetition_penalty - 1.1) < 1e-9,
@@ -883,11 +883,11 @@ int main() {
         const auto expect_400 = [&](const char *js) {
             bool threw = false;
             try {
-                (void)strix::parse_chat_request(strix::json::Value::parse(js), def);
-            } catch (const strix::ApiError &e) {
+                (void)faf::parse_chat_request(faf::json::Value::parse(js), def);
+            } catch (const faf::ApiError &e) {
                 threw = (e.status == 400);
             }
-            STRIX_CHECK(threw, "expected 400 for: ", js);
+            FAF_CHECK(threw, "expected 400 for: ", js);
         };
         expect_400(R"({"messages":[{"role":"user","content":"hi"}],"top_logprobs":5})");
         expect_400(R"({"messages":[{"role":"user","content":"hi"}],"n":17})");
@@ -895,112 +895,112 @@ int main() {
         expect_400(R"({"messages":[{"role":"user","content":"hi"}],"tool_choice":"required"})");
 
         // tool_choice required / named / parallel_tool_calls + "none" tool name sentinel collision
-        const auto tc_req = strix::parse_chat_request(
-            strix::json::Value::parse(
+        const auto tc_req = faf::parse_chat_request(
+            faf::json::Value::parse(
                 R"({"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f1"}}],"tool_choice":"required","parallel_tool_calls":false})"),
             def);
-        STRIX_CHECK(tc_req.tool_choice_required && tc_req.tool_choice_name == "f1" && !tc_req.parallel_tool_calls,
+        FAF_CHECK(tc_req.tool_choice_required && tc_req.tool_choice_name == "f1" && !tc_req.parallel_tool_calls,
                     "tool_choice required + parallel_tool_calls=false");
-        const auto tc_none_name = strix::parse_chat_request(
-            strix::json::Value::parse(
+        const auto tc_none_name = faf::parse_chat_request(
+            faf::json::Value::parse(
                 R"({"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"none"}}],"tool_choice":{"type":"function","function":{"name":"none"}}})"),
             def);
-        STRIX_CHECK(tc_none_name.tool_choice_required && tc_none_name.tool_choice_name == "none" &&
+        FAF_CHECK(tc_none_name.tool_choice_required && tc_none_name.tool_choice_name == "none" &&
                         !tc_none_name.tools.is_null(),
                     "named tool 'none' must not collide with string 'none'");
-        const auto tc_named = strix::parse_chat_request(
-            strix::json::Value::parse(
+        const auto tc_named = faf::parse_chat_request(
+            faf::json::Value::parse(
                 R"({"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f1"}}],"tool_choice":{"type":"function","function":{"name":"f1"}}})"),
             def);
-        STRIX_CHECK(tc_named.tool_choice_required && tc_named.tool_choice_name == "f1", "named tool_choice");
+        FAF_CHECK(tc_named.tool_choice_required && tc_named.tool_choice_name == "f1", "named tool_choice");
 
         // responses int64 overflow -> ApiError 400 (not uncaught Error 500)
         bool threw_400 = false;
         try {
-            (void)strix::parse_responses_request(
-                strix::json::Value::parse(R"({"input":"hi","seed":99999999999999999999})"), def);
-        } catch (const strix::ApiError &e) {
+            (void)faf::parse_responses_request(
+                faf::json::Value::parse(R"({"input":"hi","seed":99999999999999999999})"), def);
+        } catch (const faf::ApiError &e) {
             threw_400 = (e.status == 400);
         }
-        STRIX_CHECK(threw_400, "responses int64 overflow must throw ApiError 400");
+        FAF_CHECK(threw_400, "responses int64 overflow must throw ApiError 400");
 
         // completions batch, token-id prompts, best_of, suffix
-        const auto cmpl_batch = strix::parse_completion_request(
-            strix::json::Value::parse(R"({"prompt":["a","b"],"suffix":"c","best_of":2,"n":1})"), def);
-        STRIX_CHECK(cmpl_batch.prompts.size() == 2 && cmpl_batch.suffix == "c" && cmpl_batch.best_of == 2,
+        const auto cmpl_batch = faf::parse_completion_request(
+            faf::json::Value::parse(R"({"prompt":["a","b"],"suffix":"c","best_of":2,"n":1})"), def);
+        FAF_CHECK(cmpl_batch.prompts.size() == 2 && cmpl_batch.suffix == "c" && cmpl_batch.best_of == 2,
                     "completions batch + suffix + best_of");
         const auto cmpl_ids =
-            strix::parse_completion_request(strix::json::Value::parse(R"({"prompt":[[1,2],[3,4,5]]})"), def);
-        STRIX_CHECK(cmpl_ids.prompts.size() == 2 && cmpl_ids.prompts[0].is_tokens &&
+            faf::parse_completion_request(faf::json::Value::parse(R"({"prompt":[[1,2],[3,4,5]]})"), def);
+        FAF_CHECK(cmpl_ids.prompts.size() == 2 && cmpl_ids.prompts[0].is_tokens &&
                         cmpl_ids.prompts[1].tokens.size() == 3,
                     "completions token-id batch");
 
         // responses text.format + stop + logit_bias
-        const auto resp_ext = strix::parse_responses_request(
-            strix::json::Value::parse(
+        const auto resp_ext = faf::parse_responses_request(
+            faf::json::Value::parse(
                 R"({"input":"hi","stop":["END"],"logit_bias":{"42":-5.0},"text":{"format":{"type":"json_schema","name":"out","schema":{"type":"object"}}}})"),
             def);
-        STRIX_CHECK(resp_ext.stop.size() == 1 && resp_ext.stop[0] == "END" && resp_ext.logit_bias &&
+        FAF_CHECK(resp_ext.stop.size() == 1 && resp_ext.stop[0] == "END" && resp_ext.logit_bias &&
                         resp_ext.logit_bias->id[0] == 42 &&
-                        resp_ext.text_format == strix::ResponsesRequest::TextFormat::JsonSchema &&
+                        resp_ext.text_format == faf::ResponsesRequest::TextFormat::JsonSchema &&
                         resp_ext.text_schema_name == "out",
                     "responses text.format + stop + logit_bias");
         std::printf("%-28s ok\n", "OpenAI/Responses parsing");
     }
     // 19. ResponseStore response_json + erase.
     {
-        strix::ResponseStore rs(8, 1 << 20);
-        strix::StoredResponse sr;
+        faf::ResponseStore rs(8, 1 << 20);
+        faf::StoredResponse sr;
         sr.id = "resp_1";
         sr.tokens = {1, 2, 3};
         sr.prompt_tokens = {1, 2, 3};
         sr.response_json = R"({"id":"resp_1"})";
         rs.put(sr);
-        STRIX_CHECK(rs.size() == 1 && rs.get("resp_1")->response_json == R"({"id":"resp_1"})", "ResponseStore get");
-        STRIX_CHECK(rs.erase("resp_1") && !rs.erase("resp_1") && !rs.get("resp_1").has_value() && rs.size() == 0,
+        FAF_CHECK(rs.size() == 1 && rs.get("resp_1")->response_json == R"({"id":"resp_1"})", "ResponseStore get");
+        FAF_CHECK(rs.erase("resp_1") && !rs.erase("resp_1") && !rs.get("resp_1").has_value() && rs.size() == 0,
                     "ResponseStore erase");
         // Oversized entry must not wipe existing entries
-        strix::ResponseStore rs_small(8, 512);
+        faf::ResponseStore rs_small(8, 512);
         rs_small.put(sr);
-        strix::StoredResponse big;
+        faf::StoredResponse big;
         big.id = "resp_big";
         big.response_json = std::string(1024, 'x');
         rs_small.put(big);
-        STRIX_CHECK(rs_small.size() == 1 && rs_small.get("resp_1").has_value(),
+        FAF_CHECK(rs_small.size() == 1 && rs_small.get("resp_1").has_value(),
                     "oversized ResponseStore::put must not wipe existing entries");
         std::printf("%-28s ok\n", "ResponseStore erase");
     }
     // 20. Strict UTF-8 sanitization in unicode::replace_invalid_utf8.
     {
         const std::string rep = "\xEF\xBF\xBD";
-        STRIX_CHECK(strix::unicode::replace_invalid_utf8("Привет🚀") == "Привет🚀", "valid UTF-8 preserved");
-        STRIX_CHECK(strix::unicode::replace_invalid_utf8("\xC0\x80") == rep + rep, "overlong rejected");
-        STRIX_CHECK(strix::unicode::replace_invalid_utf8("\xED\xA0\x80") == rep + rep + rep, "surrogate rejected");
-        STRIX_CHECK(strix::unicode::replace_invalid_utf8("\xF5\x80\x80\x80") == rep + rep + rep + rep, ">U+10FFFF rejected");
+        FAF_CHECK(faf::unicode::replace_invalid_utf8("Привет🚀") == "Привет🚀", "valid UTF-8 preserved");
+        FAF_CHECK(faf::unicode::replace_invalid_utf8("\xC0\x80") == rep + rep, "overlong rejected");
+        FAF_CHECK(faf::unicode::replace_invalid_utf8("\xED\xA0\x80") == rep + rep + rep, "surrogate rejected");
+        FAF_CHECK(faf::unicode::replace_invalid_utf8("\xF5\x80\x80\x80") == rep + rep + rep + rep, ">U+10FFFF rejected");
         std::printf("%-28s ok\n", "replace_invalid_utf8 strict");
     }
     // 21. /v1/completions EOS logprobs emission and text_logprobs_json special-token keys.
     {
-        strix::test_support::TempDir tmp("leviathan", "eos_lp");
-        const std::string tok_path = strix::test_support::write_synthetic_tokenizer("leviathan_eos_lp");
-        const strix::Tokenizer tok(tok_path);
+        faf::test_support::TempDir tmp("leviathan", "eos_lp");
+        const std::string tok_path = faf::test_support::write_synthetic_tokenizer("leviathan_eos_lp");
+        const faf::Tokenizer tok(tok_path);
         const int32_t eot_id = tok.id_of("<|endoftext|>");
         const int32_t im_end_id = tok.id_of("<|im_end|>");
         const int32_t ok_id = tok.encode("ok")[0];
 
-        std::vector<strix::TokenLogprob> lps(1);
+        std::vector<faf::TokenLogprob> lps(1);
         lps[0].id = im_end_id;
         lps[0].logprob = -0.1f;
         lps[0].top = {{im_end_id, -0.1f}, {eot_id, -2.5f}, {ok_id, -3.0f}};
         int64_t off = 0;
-        const auto j = strix::text_logprobs_json(lps, tok, off);
-        STRIX_CHECK(j.find("tokens")->as_array("t")[0].as_string("s") == "<|im_end|>",
+        const auto j = faf::text_logprobs_json(lps, tok, off);
+        FAF_CHECK(j.find("tokens")->as_array("t")[0].as_string("s") == "<|im_end|>",
                     "text_logprobs_json must preserve <|im_end|>");
         const auto *top0 = j.find("top_logprobs")->as_array("tl")[0].find("<|endoftext|>");
-        STRIX_CHECK(top0 && std::abs(top0->as_double("eot") - (-2.5)) < 1e-4,
+        FAF_CHECK(top0 && std::abs(top0->as_double("eot") - (-2.5)) < 1e-4,
                     "text_logprobs_json top_logprobs must preserve <|endoftext|>");
 
-        class EosBackend final : public strix::test_support::StubLmBackend {
+        class EosBackend final : public faf::test_support::StubLmBackend {
         public:
             explicit EosBackend(int32_t vocab, int32_t pick) : vocab_(vocab), pick_(pick) {}
             int64_t logits_row() const override { return vocab_; }
@@ -1013,9 +1013,9 @@ int main() {
             int32_t vocab_, pick_;
         };
         EosBackend be(tok.size(), im_end_id);
-        strix::Engine::Options opts;
-        strix::Engine eng(be, tok, opts);
-        strix::GenerationRequest req;
+        faf::Engine::Options opts;
+        faf::Engine eng(be, tok, opts);
+        faf::GenerationRequest req;
         req.prompt = {ok_id};
         req.max_tokens = 1;
         req.sampling.temperature = 0.0;
@@ -1024,18 +1024,18 @@ int main() {
         req.logprobs = true;
         req.top_logprobs = 5;
         req.raw_completion = true;
-        struct TestSink final : strix::GenerationSink {
+        struct TestSink final : faf::GenerationSink {
             std::mutex mu;
             std::condition_variable cv;
             bool done = false;
-            strix::GenerationResult res;
-            std::vector<strix::OutputEvent> evs;
+            faf::GenerationResult res;
+            std::vector<faf::OutputEvent> evs;
             void on_start() override {}
-            void on_events(std::vector<strix::OutputEvent> &e) override {
+            void on_events(std::vector<faf::OutputEvent> &e) override {
                 std::lock_guard<std::mutex> lk(mu);
                 evs.insert(evs.end(), e.begin(), e.end());
             }
-            void on_done(const strix::GenerationResult &r) override {
+            void on_done(const faf::GenerationResult &r) override {
                 std::lock_guard<std::mutex> lk(mu);
                 res = r;
                 done = true;
@@ -1045,13 +1045,13 @@ int main() {
         };
         auto sink = std::make_shared<TestSink>();
         eng.submit(std::move(req), sink);
-        std::vector<strix::TokenLogprob> got_lps;
+        std::vector<faf::TokenLogprob> got_lps;
         std::string got_text;
         {
             std::unique_lock<std::mutex> lk(sink->mu);
-            STRIX_CHECK(sink->cv.wait_for(lk, std::chrono::seconds(5), [&] { return sink->done; }),
+            FAF_CHECK(sink->cv.wait_for(lk, std::chrono::seconds(5), [&] { return sink->done; }),
                         "EOS completion timed out");
-            STRIX_CHECK(sink->res.finish_reason == "stop", "expected stop finish_reason");
+            FAF_CHECK(sink->res.finish_reason == "stop", "expected stop finish_reason");
             for (const auto &ev : sink->evs) {
                 if (ev.is_text()) {
                     got_text += ev.text;
@@ -1059,12 +1059,12 @@ int main() {
                 }
             }
         }
-        STRIX_CHECK(got_text.empty() && got_lps.size() == 1 && got_lps[0].id == im_end_id &&
+        FAF_CHECK(got_text.empty() && got_lps.size() == 1 && got_lps[0].id == im_end_id &&
                         got_lps[0].top.size() == 5 && got_lps[0].top[0].id == im_end_id,
                     "raw_completion must emit EOS logprobs even when text is empty");
 
         // Sub-case: user stop string ("END") stripped from text must not emit logprob for the stop token.
-        class StopStrBackend final : public strix::test_support::StubLmBackend {
+        class StopStrBackend final : public faf::test_support::StubLmBackend {
         public:
             StopStrBackend(int32_t vocab, int32_t t0, int32_t t1) : vocab_(vocab), t0_(t0), t1_(t1) {}
             int64_t logits_row() const override { return vocab_; }
@@ -1078,10 +1078,10 @@ int main() {
             int step_ = 0;
         };
         const std::vector<int32_t> bang_ids = tok.encode("!");
-        STRIX_CHECK(bang_ids.size() == 1, "synthetic tokenizer '!' must be 1 token");
+        FAF_CHECK(bang_ids.size() == 1, "synthetic tokenizer '!' must be 1 token");
         StopStrBackend sbe(tok.size(), ok_id, bang_ids[0]);
-        strix::Engine seng(sbe, tok, opts);
-        strix::GenerationRequest sreq;
+        faf::Engine seng(sbe, tok, opts);
+        faf::GenerationRequest sreq;
         sreq.prompt = {ok_id};
         sreq.max_tokens = 4;
         sreq.sampling.temperature = 0.0;
@@ -1093,13 +1093,13 @@ int main() {
         sreq.raw_completion = true;
         auto ssink = std::make_shared<TestSink>();
         seng.submit(std::move(sreq), ssink);
-        std::vector<strix::TokenLogprob> s_lps;
+        std::vector<faf::TokenLogprob> s_lps;
         std::string s_text;
         {
             std::unique_lock<std::mutex> lk(ssink->mu);
-            STRIX_CHECK(ssink->cv.wait_for(lk, std::chrono::seconds(5), [&] { return ssink->done; }),
+            FAF_CHECK(ssink->cv.wait_for(lk, std::chrono::seconds(5), [&] { return ssink->done; }),
                         "stop-string completion timed out");
-            STRIX_CHECK(ssink->res.finish_reason == "stop", "expected stop finish_reason on stop string");
+            FAF_CHECK(ssink->res.finish_reason == "stop", "expected stop finish_reason on stop string");
             for (const auto &ev : ssink->evs) {
                 if (ev.is_text()) {
                     s_text += ev.text;
@@ -1107,7 +1107,7 @@ int main() {
                 }
             }
         }
-        STRIX_CHECK(s_text == tok.decode({ok_id}) && s_lps.size() == 1 && s_lps[0].id == ok_id,
+        FAF_CHECK(s_text == tok.decode({ok_id}) && s_lps.size() == 1 && s_lps[0].id == ok_id,
                     "stop-string token must not emit logprob when stripped from text (got text='", s_text,
                     "', lps=", s_lps.size(), ")");
         std::printf("%-28s ok\n", "EOS completion logprobs");

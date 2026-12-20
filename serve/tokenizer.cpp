@@ -10,7 +10,7 @@
 #include <sstream>
 #include <tuple>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -35,27 +35,27 @@ std::vector<uint32_t> byte_to_cp() {
 
 std::string read_file(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
-    STRIX_CHECK(f.good(), "Tokenizer: can't open '", path, "'");
+    FAF_CHECK(f.good(), "Tokenizer: can't open '", path, "'");
     std::ostringstream ss;
     ss << f.rdbuf();
-    STRIX_CHECK(!f.bad(), "Tokenizer: read of '", path, "' failed");
+    FAF_CHECK(!f.bad(), "Tokenizer: read of '", path, "' failed");
     return ss.str();
 }
 
 const json::Value &need(const json::Value &v, const char *key, const std::string &where) {
     const json::Value *x = v.find(key);
-    STRIX_CHECK(x != nullptr, "Tokenizer: '", where, "' has no '", key, "'");
+    FAF_CHECK(x != nullptr, "Tokenizer: '", where, "' has no '", key, "'");
     return *x;
 }
 
 void expect_str(const json::Value &v, const char *key, const std::string &want, const std::string &where) {
     const std::string &got = need(v, key, where).as_string(where + "." + key);
-    STRIX_CHECK(got == want, "Tokenizer: ", where, ".", key, " is '", got, "', this tokenizer implements '", want, "'");
+    FAF_CHECK(got == want, "Tokenizer: ", where, ".", key, " is '", got, "', this tokenizer implements '", want, "'");
 }
 
 void expect_bool(const json::Value &v, const char *key, bool want, const std::string &where) {
     const bool got = need(v, key, where).as_bool(where + "." + key);
-    STRIX_CHECK(got == want, "Tokenizer: ", where, ".", key, " is ", got, ", this tokenizer implements ", want);
+    FAF_CHECK(got == want, "Tokenizer: ", where, ".", key, " is ", got, ", this tokenizer implements ", want);
 }
 
 void check_byte_level(const json::Value &v, const std::string &where) {
@@ -126,7 +126,7 @@ Tokenizer::Tokenizer(const std::string &path) {
             const json::Value &st = specials[k];
             const int32_t id = static_cast<int32_t>(need(st, "rank", p).as_int("special_tokens.rank"));
             const std::string &tok = need(st, "token_str", p).as_string("special_tokens.token_str");
-            STRIX_CHECK(id >= 0 && id < n_special_, "Tekken special token rank out of range: ", id);
+            FAF_CHECK(id >= 0 && id < n_special_, "Tekken special token rank out of range: ", id);
             bytes_[static_cast<size_t>(id)] = tok;
             by_text_[tok] = id;
             if (!tok.empty() && tok.rfind("<SPECIAL_", 0) != 0) {
@@ -149,7 +149,7 @@ Tokenizer::Tokenizer(const std::string &path) {
             }
         }
         for (int b = 0; b < 256; ++b) {
-            STRIX_CHECK(byte_id_[b] >= 0, "Tekken: missing single-byte token for ", b);
+            FAF_CHECK(byte_id_[b] >= 0, "Tekken: missing single-byte token for ", b);
         }
         std::stable_sort(added_.begin(), added_.end(),
                          [](const auto &x, const auto &y) { return x.first.size() > y.first.size(); });
@@ -159,20 +159,20 @@ Tokenizer::Tokenizer(const std::string &path) {
     // Only what this implementation does is accepted.
     const json::Value &model = need(root, "model", p);
     expect_str(model, "type", "BPE", p + ".model");
-    STRIX_CHECK(need(model, "unk_token", p).is_null(), "Tokenizer: ", p, ".model.unk_token must be null");
+    FAF_CHECK(need(model, "unk_token", p).is_null(), "Tokenizer: ", p, ".model.unk_token must be null");
     expect_bool(model, "byte_fallback", false, p + ".model");
     expect_bool(model, "ignore_merges", false, p + ".model");
     expect_str(model, "continuing_subword_prefix", "", p + ".model");
     expect_str(model, "end_of_word_suffix", "", p + ".model");
-    STRIX_CHECK(need(model, "dropout", p).is_null(), "Tokenizer: ", p, ".model.dropout must be null");
+    FAF_CHECK(need(model, "dropout", p).is_null(), "Tokenizer: ", p, ".model.dropout must be null");
     expect_str(need(root, "normalizer", p), "type", "NFC", p + ".normalizer");
     const json::Value &pre = need(root, "pre_tokenizer", p);
     expect_str(pre, "type", "Sequence", p + ".pre_tokenizer");
     const auto &pres = need(pre, "pretokenizers", p).as_array(p + ".pre_tokenizer.pretokenizers");
-    STRIX_CHECK(pres.size() == 2, "Tokenizer: ", p, ": ", pres.size(), " pre-tokenizers, expected Split + ByteLevel");
+    FAF_CHECK(pres.size() == 2, "Tokenizer: ", p, ": ", pres.size(), " pre-tokenizers, expected Split + ByteLevel");
     expect_str(pres[0], "type", "Split", p + ".pretokenizers[0]");
     const std::string &pat = need(pres[0], "pattern", p).find("Regex")->as_string(p + ".pretokenizers[0].pattern.Regex");
-    STRIX_CHECK(pat == kPattern || pat == kPatternNoMark, "Tokenizer: ", p, ".pretokenizers[0].pattern.Regex is '", pat, "', unsupported");
+    FAF_CHECK(pat == kPattern || pat == kPatternNoMark, "Tokenizer: ", p, ".pretokenizers[0].pattern.Regex is '", pat, "', unsupported");
     expect_str(pres[0], "behavior", "Isolated", p + ".pretokenizers[0]");
     expect_bool(pres[0], "invert", false, p + ".pretokenizers[0]");
     check_byte_level(pres[1], p + ".pretokenizers[1]");
@@ -186,7 +186,7 @@ Tokenizer::Tokenizer(const std::string &path) {
         std::string out;
         for (uint32_t c : unicode::decode_utf8(tok, "Tokenizer: vocab token")) {
             const auto it = c2b.find(c);
-            STRIX_CHECK(it != c2b.end(), "Tokenizer: vocab token '", tok, "' has U+", std::hex, c, std::dec,
+            FAF_CHECK(it != c2b.end(), "Tokenizer: vocab token '", tok, "' has U+", std::hex, c, std::dec,
                         ", outside the byte-level alphabet");
             out += (char)it->second;
         }
@@ -199,16 +199,16 @@ Tokenizer::Tokenizer(const std::string &path) {
     std::vector<bool> seen((size_t)n_vocab_, false);
     for (const auto &[tok, idv] : vocab) {
         const int64_t id = idv.as_int(p + ".model.vocab['" + tok + "']");
-        STRIX_CHECK(id >= 0 && id < n_vocab_ && !seen[(size_t)id], "Tokenizer: vocab id ", id, " of '", tok,
+        FAF_CHECK(id >= 0 && id < n_vocab_ && !seen[(size_t)id], "Tokenizer: vocab id ", id, " of '", tok,
                     "' out of [0, ", n_vocab_, ") or repeated");
         seen[(size_t)id] = true;
         bytes_[(size_t)id] = to_bytes(tok);
-        STRIX_CHECK(by_bytes_.emplace(bytes_[(size_t)id], (int32_t)id).second, "Tokenizer: two vocab tokens decode to the same bytes ('", tok, "')");
+        FAF_CHECK(by_bytes_.emplace(bytes_[(size_t)id], (int32_t)id).second, "Tokenizer: two vocab tokens decode to the same bytes ('", tok, "')");
         by_text_.emplace(tok, (int32_t)id);
     }
     for (int b = 0; b < 256; ++b) {
         const auto it = by_bytes_.find(std::string(1, (char)b));
-        STRIX_CHECK(it != by_bytes_.end(), "Tokenizer: byte 0x", std::hex, b, std::dec, " has no token (byte-level BPE needs all 256)");
+        FAF_CHECK(it != by_bytes_.end(), "Tokenizer: byte 0x", std::hex, b, std::dec, " has no token (byte-level BPE needs all 256)");
         byte_id_[b] = it->second;
     }
 
@@ -219,16 +219,16 @@ Tokenizer::Tokenizer(const std::string &path) {
         if (merges[r].is_string()) {
             const std::string &m = merges[r].as_string("merge");
             const size_t sp = m.find(' ');
-            STRIX_CHECK(sp != std::string::npos && m.find(' ', sp + 1) == std::string::npos, "Tokenizer: merge ", r,
+            FAF_CHECK(sp != std::string::npos && m.find(' ', sp + 1) == std::string::npos, "Tokenizer: merge ", r,
                         " '", m, "' isn't 'left right'");
             a = m.substr(0, sp), b = m.substr(sp + 1);
         } else {
             const auto &pair = merges[r].as_array("merge");
-            STRIX_CHECK(pair.size() == 2, "Tokenizer: merge ", r, " has ", pair.size(), " parts, expected 2");
+            FAF_CHECK(pair.size() == 2, "Tokenizer: merge ", r, " has ", pair.size(), " parts, expected 2");
             a = pair[0].as_string("merge"), b = pair[1].as_string("merge");
         }
         const auto ia = by_text_.find(a), ib = by_text_.find(b), iab = by_text_.find(a + b);
-        STRIX_CHECK(ia != by_text_.end() && ib != by_text_.end() && iab != by_text_.end(), "Tokenizer: merge ", r,
+        FAF_CHECK(ia != by_text_.end() && ib != by_text_.end() && iab != by_text_.end(), "Tokenizer: merge ", r,
                     " ('", a, "' + '", b, "') refers to a token not in the vocab");
         merges_.emplace(((uint64_t)(uint32_t)ia->second << 32) | (uint32_t)ib->second,
                         std::pair{(int32_t)r, iab->second});  // a repeated pair keeps its first (lowest) rank
@@ -242,11 +242,11 @@ Tokenizer::Tokenizer(const std::string &path) {
         const int64_t id = need(a, "id", w).as_int(w + ".id");
         for (const char *flag : {"single_word", "lstrip", "rstrip", "normalized"})
             expect_bool(a, flag, false, w + " ('" + content + "')");
-        STRIX_CHECK(id == (int64_t)bytes_.size(), "Tokenizer: added token '", content, "' has id ", id, ", expected ",
+        FAF_CHECK(id == (int64_t)bytes_.size(), "Tokenizer: added token '", content, "' has id ", id, ", expected ",
                     bytes_.size(), " (added tokens follow the vocab in order)");
-        STRIX_CHECK(!content.empty() && json::valid_utf8(content), "Tokenizer: added token ", id, " is empty or not UTF-8");
+        FAF_CHECK(!content.empty() && json::valid_utf8(content), "Tokenizer: added token ", id, " is empty or not UTF-8");
         bytes_.push_back(content);
-        STRIX_CHECK(by_text_.emplace(content, (int32_t)id).second, "Tokenizer: added token '", content, "' repeats a vocab token");
+        FAF_CHECK(by_text_.emplace(content, (int32_t)id).second, "Tokenizer: added token '", content, "' repeats a vocab token");
         added_.emplace_back(content, (int32_t)id);
     }
     std::stable_sort(added_.begin(), added_.end(), [](const auto &x, const auto &y) { return x.first.size() > y.first.size(); });
@@ -254,7 +254,7 @@ Tokenizer::Tokenizer(const std::string &path) {
 }
 
 const std::string &Tokenizer::token_bytes(int32_t id) const {
-    STRIX_CHECK(id >= 0 && id < size(), "Tokenizer::token_bytes: id ", id, " outside [0, ", size(), ")");
+    FAF_CHECK(id >= 0 && id < size(), "Tokenizer::token_bytes: id ", id, " outside [0, ", size(), ")");
     return bytes_[(size_t)id];
 }
 
@@ -266,7 +266,7 @@ std::string Tokenizer::decode(const std::vector<int32_t> &ids) const {
 
 int32_t Tokenizer::id_of(std::string_view token_text) const {
     const auto it = by_text_.find(std::string(token_text));
-    STRIX_CHECK(it != by_text_.end(), "Tokenizer::id_of: no token '", token_text, "'");
+    FAF_CHECK(it != by_text_.end(), "Tokenizer::id_of: no token '", token_text, "'");
     return it->second;
 }
 
@@ -322,7 +322,7 @@ std::vector<std::pair<size_t, size_t>> Tokenizer::pretokenize(const std::vector<
             // 7. \s+
             if (end == i) end = w;
         }
-        STRIX_CHECK(end > i, "Tokenizer::pretokenize: no alternative matched U+", std::hex, c[i], std::dec, " at ", i);
+        FAF_CHECK(end > i, "Tokenizer::pretokenize: no alternative matched U+", std::hex, c[i], std::dec, " at ", i);
         out.emplace_back(i, end);
         i = end;
     }
@@ -493,7 +493,7 @@ std::vector<std::pair<size_t, size_t>> Tokenizer::pretokenize_tekken(const std::
                 else end = j;
             }
         }
-        STRIX_CHECK(end > i, "Tokenizer::pretokenize_tekken: no alternative matched U+", std::hex, c[i], std::dec, " at ", i);
+        FAF_CHECK(end > i, "Tokenizer::pretokenize_tekken: no alternative matched U+", std::hex, c[i], std::dec, " at ", i);
         out.emplace_back(i, end);
         i = end;
     }
@@ -581,10 +581,10 @@ void Tokenizer::encode_plain(std::string_view text, std::vector<int32_t> &out) c
 std::vector<int32_t> Tokenizer::encode(std::string_view text) const { return encode(text, {}); }
 
 std::vector<int32_t> Tokenizer::encode(std::string_view text, const std::vector<std::pair<size_t, size_t>> &plain_spans) const {
-    STRIX_CHECK(json::valid_utf8(text), "Tokenizer::encode: text (", text.size(), " bytes) is not valid UTF-8");
+    FAF_CHECK(json::valid_utf8(text), "Tokenizer::encode: text (", text.size(), " bytes) is not valid UTF-8");
     for (size_t k = 0; k < plain_spans.size(); ++k) {
         const auto [b, e] = plain_spans[k];
-        STRIX_CHECK(b <= e && e <= text.size() && (k == 0 || plain_spans[k - 1].second <= b), "Tokenizer::encode: plain span ",
+        FAF_CHECK(b <= e && e <= text.size() && (k == 0 || plain_spans[k - 1].second <= b), "Tokenizer::encode: plain span ",
                     k, " [", b, ", ", e, ") of ", plain_spans.size(), " - expected sorted, non-overlapping spans inside the ",
                     text.size(), "-byte text", k > 0 ? " (previous ends at " + std::to_string(plain_spans[k - 1].second) + ")" : "");
     }
@@ -621,4 +621,4 @@ std::vector<int32_t> Tokenizer::encode(std::string_view text, const std::vector<
     return out;
 }
 
-}  // namespace strix
+}  // namespace faf

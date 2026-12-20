@@ -13,7 +13,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -597,13 +597,13 @@ WsLayout compute_ws_layout(int64_t T, int64_t V, int64_t R, int32_t cap) {
 }  // namespace
 
 size_t draft2s_workspace_bytes(int64_t max_T, int64_t max_V, int64_t max_R, int32_t max_cap) {
-    STRIX_CHECK(max_T >= 1 && max_V >= 1 && max_R >= 1 && max_cap >= 1 && max_cap <= kDraft2SMaxCap,
+    FAF_CHECK(max_T >= 1 && max_V >= 1 && max_R >= 1 && max_cap >= 1 && max_cap <= kDraft2SMaxCap,
                 "draft2s_workspace_bytes: invalid dims T=", max_T, ", V=", max_V, ", R=", max_R, ", cap=", max_cap);
     return compute_ws_layout(max_T, max_V, max_R, max_cap).total;
 }
 
 Draft2SShortlist draft2s_shortlist(const void *ws, int64_t T, int64_t V, int64_t R, int32_t cap) {
-    STRIX_CHECK(ws != nullptr && T >= 1 && V >= 1 && R >= 1 && cap >= 1 && cap <= kDraft2SMaxCap,
+    FAF_CHECK(ws != nullptr && T >= 1 && V >= 1 && R >= 1 && cap >= 1 && cap <= kDraft2SMaxCap,
                 "draft2s_shortlist: invalid dims T=", T, ", V=", V, ", R=", R, ", cap=", cap);
     const WsLayout l = compute_ws_layout(T, V, R, cap);
     const auto *base = static_cast<const uint8_t *>(ws);
@@ -621,27 +621,27 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
                      const EmbeddingError *emb_err, LogitCand *out_cands, uint32_t *out_cands_nan, MtpPick *out_picks,
                      void *ws, size_t ws_bytes, hipStream_t stream, const LogitsLora *lora) {
     const char *fn = "draft2s_forward";
-    STRIX_CHECK(x_bf16 && p.E_bf16 && p.P_q4.q && p.W_q8.q && ws, fn, ": null pointer");
-    STRIX_CHECK(T >= 1 && p.V >= 1 && n_valid >= 1 && n_valid <= p.V, fn, ": bad T=", T, ", n_valid=", n_valid,
+    FAF_CHECK(x_bf16 && p.E_bf16 && p.P_q4.q && p.W_q8.q && ws, fn, ": null pointer");
+    FAF_CHECK(T >= 1 && p.V >= 1 && n_valid >= 1 && n_valid <= p.V, fn, ": bad T=", T, ", n_valid=", n_valid,
                 ", V=", p.V);
-    STRIX_CHECK(p.R >= 32 && p.R == p.P_q4.K && p.P_q4.N == p.V, fn, ": P_q4 mismatch");
-    STRIX_CHECK(p.W_q8.K % 16 == 0 && p.W_q8.K % p.W_q8.G == 0, fn, ": W_q8 K=", p.W_q8.K, " G=", p.W_q8.G);
-    STRIX_CHECK(p.M_cand >= 1 && p.cap >= p.M_cand && p.cap <= kDraft2SMaxCap, fn, ": bad M_cand=", p.M_cand,
+    FAF_CHECK(p.R >= 32 && p.R == p.P_q4.K && p.P_q4.N == p.V, fn, ": P_q4 mismatch");
+    FAF_CHECK(p.W_q8.K % 16 == 0 && p.W_q8.K % p.W_q8.G == 0, fn, ": W_q8 K=", p.W_q8.K, " G=", p.W_q8.G);
+    FAF_CHECK(p.M_cand >= 1 && p.cap >= p.M_cand && p.cap <= kDraft2SMaxCap, fn, ": bad M_cand=", p.M_cand,
                 ", cap=", p.cap);
-    STRIX_CHECK(out_cands != nullptr || out_picks != nullptr, fn, ": at least one output required");
+    FAF_CHECK(out_cands != nullptr || out_picks != nullptr, fn, ": at least one output required");
     if (out_picks != nullptr) {
-        STRIX_CHECK(inv_T_dev && router_err && expert_err && attn_err && emb_err, fn,
+        FAF_CHECK(inv_T_dev && router_err && expert_err && attn_err && emb_err, fn,
                     ": inv_T_dev and error slots required for out_picks");
     }
     if (lora != nullptr) {
-        STRIX_CHECK(lora->b && lora->z && lora->rank >= 1 && lora->rank <= kLogitsLoraMaxRank, fn, ": LoRA B ",
+        FAF_CHECK(lora->b && lora->z && lora->rank >= 1 && lora->rank <= kLogitsLoraMaxRank, fn, ": LoRA B ",
                     (const void *)lora->b, ", z ", (const void *)lora->z, ", rank ", lora->rank);
-        STRIX_CHECK(p.row_map == nullptr, fn, ": an LM-head LoRA with a row_map - its B is indexed by vocab id, the "
+        FAF_CHECK(p.row_map == nullptr, fn, ": an LM-head LoRA with a row_map - its B is indexed by vocab id, the "
                     "compact head's preview rows are not");
     }
 
     const WsLayout l = compute_ws_layout(T, p.V, p.R, p.cap);
-    STRIX_CHECK(ws_bytes >= l.total, fn, ": workspace ", ws_bytes, " < required ", l.total);
+    FAF_CHECK(ws_bytes >= l.total, fn, ": workspace ", ws_bytes, " < required ", l.total);
 
     auto *base = static_cast<uint8_t *>(ws);
     auto ptr = [&](size_t off) -> void * { return base + off; };
@@ -720,7 +720,7 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
         exact_vals, exact_ids, cand_cnt, row_nan, p.cap, inv_T_dev, router_err, expert_err, attn_err, emb_err,
         out_cands, out_cands_nan, out_picks);
 
-    STRIX_HIP_CHECK(hipGetLastError(), fn, ": kernel launch");
+    FAF_HIP_CHECK(hipGetLastError(), fn, ": kernel launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

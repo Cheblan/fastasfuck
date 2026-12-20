@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -107,12 +107,12 @@ __device__ __forceinline__ void q8_dot_pair(const float *xptr, const uint4 &pg, 
 }
 
 template <typename T, int G, bool P16 = false>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     linear_q8_experts_gather_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                                     const int32_t *ids, int64_t E, int64_t A, T *y, int64_t N, int64_t K, int KS,
                                     uint32_t *err) {
     __shared__ float part[kThreads / 32];
-    const int lane = threadIdx.x % warpSize, wave = strix_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
+    const int lane = threadIdx.x % warpSize, wave = faf_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
     const int64_t n = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
     const int64_t slot = (int64_t)blockIdx.z * A + blockIdx.y;
     const int32_t id = ids[slot];
@@ -137,12 +137,12 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
 }
 
 template <typename T, int G, bool P16 = false>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     linear_q8_experts_gather_swiglu_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                                            const int32_t *ids, int64_t E, int64_t A, T *y, int64_t N, int64_t K,
                                            int KS, uint32_t *err) {
     __shared__ float part_g[kThreads / 32], part_u[kThreads / 32];
-    const int lane = threadIdx.x % warpSize, wave = strix_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
+    const int lane = threadIdx.x % warpSize, wave = faf_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
     const int64_t I = N / 2, j = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
     const int64_t slot = (int64_t)blockIdx.z * A + blockIdx.y;
     const int32_t id = ids[slot];
@@ -171,7 +171,7 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
 }
 
 template <typename T, int G, bool P16 = false>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     linear_q8_experts_combine_kernel(const T *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                                      const int32_t *ids, const float *coef, int64_t E, int64_t A, T *y, int64_t N,
                                      int64_t K, int KS, uint32_t *err) {
@@ -179,7 +179,7 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
     __shared__ int32_t s_ids[64];
     __shared__ float s_coef[64];
     __shared__ int s_bad;
-    const int lane = threadIdx.x % warpSize, wave = strix_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
+    const int lane = threadIdx.x % warpSize, wave = faf_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
     const int64_t m = blockIdx.x;
     const int64_t n = (int64_t)blockIdx.y * (blockDim.x / warpSize / KS) + wave / KS;
     const uint32_t kc = (uint32_t)(K / kChunk);
@@ -232,10 +232,10 @@ void launch_q8_experts(const T *x, const Q8DeviceView &w, int64_t E, const int32
     const bool combine = coef != nullptr;
     const int KS = linear_q_split_k<8>(w.K);
     const int waves = kThreads / device_warp_size(kThreads);
-    STRIX_CHECK(waves % KS == 0, "linear_q8 experts: split-K factor ", KS, " must divide the ", waves, " waves");
+    FAF_CHECK(waves % KS == 0, "linear_q8 experts: split-K factor ", KS, " must divide the ", waves, " waves");
     const int64_t rows_per_block = waves / KS;
-    STRIX_CHECK(!combine || A <= 64, "linear_q8 experts combine: A = ", A, " exceeds LDS cache 64");
-    STRIX_CHECK(!combine || A * (w.K / kChunk) <= (int64_t)UINT32_MAX, "linear_q8 experts combine: A = ", A,
+    FAF_CHECK(!combine || A <= 64, "linear_q8 experts combine: A = ", A, " exceeds LDS cache 64");
+    FAF_CHECK(!combine || A * (w.K / kChunk) <= (int64_t)UINT32_MAX, "linear_q8 experts combine: A = ", A,
                 " x K / ", kChunk, " = ", A * (w.K / kChunk), " chunks, expected < 2^32 (a 32-bit index)");
     const int64_t out_rows = swiglu ? N / 2 : N;
     const unsigned bx = (unsigned)((out_rows + rows_per_block - 1) / rows_per_block);
@@ -256,40 +256,40 @@ void launch_q8_experts(const T *x, const Q8DeviceView &w, int64_t E, const int32
         case 32: go(std::integral_constant<int, 32>{}); break;
         case 64: go(std::integral_constant<int, 64>{}); break;
         case 128: go(std::integral_constant<int, 128>{}); break;
-        default: STRIX_FAIL("linear_q8 experts: group size ", w.G, " unsupported (32, 64 or 128)");
+        default: FAF_FAIL("linear_q8 experts: group size ", w.G, " unsupported (32, 64 or 128)");
     }
 }
 
 void linear_q8_experts_impl(const char *fn, const void *x, const Q8DeviceView &w, int64_t E, const int32_t *ids,
                             const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err,
                             hipStream_t stream, bool swiglu) {
-    STRIX_CHECK(x != nullptr && y != nullptr && ids != nullptr && err != nullptr, fn, ": null pointer (x=", x,
+    FAF_CHECK(x != nullptr && y != nullptr && ids != nullptr && err != nullptr, fn, ": null pointer (x=", x,
                 ", y=", y, ", ids=", (const void *)ids, ", err=", (const void *)err, ")");
-    STRIX_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
+    FAF_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
                 (const void *)w.q, ", scale=", w.scale, ", min=", w.minv, ")");
-    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(w.N >= 1 && w.N <= kMaxN, fn, ": N = ", w.N, ", expected 1..", kMaxN);
-    STRIX_CHECK(w.K >= w.G && w.K <= kMaxK && w.K % w.G == 0, fn, ": K = ", w.K,
+    FAF_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(w.N >= 1 && w.N <= kMaxN, fn, ": N = ", w.N, ", expected 1..", kMaxN);
+    FAF_CHECK(w.K >= w.G && w.K <= kMaxK && w.K % w.G == 0, fn, ": K = ", w.K,
                 " must be a positive multiple of group size ", w.G, " and <= ", kMaxK);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0, fn,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0, fn,
                 ": code array ", (const void *)w.q, " and input ", x, " must be 16-byte aligned");
-    STRIX_CHECK(E >= 1 && w.N % E == 0, fn, ": weight has ", w.N, " rows, not a multiple of E = ", E, " experts");
+    FAF_CHECK(E >= 1 && w.N % E == 0, fn, ": weight has ", w.N, " rows, not a multiple of E = ", E, " experts");
     const bool p16 = w.layout == WeightLayout::Panel16;
-    STRIX_CHECK(!p16 || ((w.N / E) % 16 == 0 && w.K % 64 == 0), fn,
+    FAF_CHECK(!p16 || ((w.N / E) % 16 == 0 && w.K % 64 == 0), fn,
                 ": Panel16 requires (N/E) % 16 == 0 and K % 64 == 0");
-    STRIX_CHECK(M >= 1 && M <= 65535, fn, ": M (tokens) = ", M, ", expected 1..65535");
-    STRIX_CHECK(A >= 1 && A <= 64 && A <= E, fn, ": A (active experts per token) = ", A, ", expected 1..min(64, E=",
+    FAF_CHECK(M >= 1 && M <= 65535, fn, ": M (tokens) = ", M, ", expected 1..65535");
+    FAF_CHECK(A >= 1 && A <= 64 && A <= E, fn, ": A (active experts per token) = ", A, ", expected 1..min(64, E=",
                 E, ")");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
     const int64_t es = act == Act::F32 ? 4 : 2, N = w.N / E;
     const bool combine = coef != nullptr;
-    STRIX_CHECK(!(swiglu && combine), fn, ": the SwiGLU epilogue is for gathers only");
-    STRIX_CHECK(!swiglu || N % 2 == 0, fn, ": SwiGLU gather needs an even row count per expert ([gate | up]), got ",
+    FAF_CHECK(!(swiglu && combine), fn, ": the SwiGLU epilogue is for gathers only");
+    FAF_CHECK(!swiglu || N % 2 == 0, fn, ": SwiGLU gather needs an even row count per expert ([gate | up]), got ",
                 N);
     const auto xb = reinterpret_cast<uintptr_t>(x), yb = reinterpret_cast<uintptr_t>(y);
     const uintptr_t in_b = (uintptr_t)((combine ? M * A : M) * w.K) * (uintptr_t)es;
     const uintptr_t out_b = (uintptr_t)((combine ? M : M * A) * (swiglu ? N / 2 : N)) * (uintptr_t)es;
-    STRIX_CHECK(yb + out_b <= xb || xb + in_b <= yb, fn, ": output [", y, ", +", out_b, " B) overlaps input [", x,
+    FAF_CHECK(yb + out_b <= xb || xb + in_b <= yb, fn, ": output [", y, ", +", out_b, " B) overlaps input [", x,
                 ", +", in_b, " B)");
     auto go = [&](auto p16_c) {
         constexpr bool P16 = decltype(p16_c)::value;
@@ -302,7 +302,7 @@ void linear_q8_experts_impl(const char *fn, const void *x, const Q8DeviceView &w
     };
     if (p16) go(std::true_type{});
     else go(std::false_type{});
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", E, " N=", N, " K=", w.K, " G=", w.G,
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", E, " N=", N, " K=", w.K, " G=", w.G,
                            swiglu ? " swiglu" : "");
 }
 
@@ -321,7 +321,7 @@ void linear_q8_experts_gather_swiglu(const void *x, const Q8DeviceView &w, int64
 void linear_q8_experts_combine(const void *h, const Q8DeviceView &w, int64_t E, const int32_t *ids,
                                const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err,
                                hipStream_t stream) {
-    STRIX_CHECK(coef != nullptr, "linear_q8_experts_combine: null coef");
+    FAF_CHECK(coef != nullptr, "linear_q8_experts_combine: null coef");
     linear_q8_experts_impl("linear_q8_experts_combine", h, w, E, ids, coef, M, A, y, act, err, stream, false);
 }
 
@@ -329,4 +329,4 @@ void linear_q8(const void *x, const Q8DeviceView &w, void *y, int64_t M, Act act
     linear_q_dense<8>("linear_q8", x, w, y, M, act, out_act, stream);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

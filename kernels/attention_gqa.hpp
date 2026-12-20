@@ -27,7 +27,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Several qk_norm_rope jobs (and verbatim head copies) in one launch, for T tokens at positions pos0 + t: an
 // attention layer's q (in place), k (into the K cache), v (copied into the V cache), the indexer queries and a verify's
@@ -119,4 +119,4 @@ void attention_gathered_wmma(const void *q, const void *gate, const Kv8View &kv,
                              float *workspace, size_t workspace_bytes, uint32_t *err, Act act, hipStream_t stream,
                              AttnPrecision precision = AttnPrecision::Exact);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

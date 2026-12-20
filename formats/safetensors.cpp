@@ -17,7 +17,7 @@
 #include <limits>
 #include <utility>
 
-namespace strix {
+namespace faf {
 
 const char *dtype_name(Dtype d) {
     switch (d) {
@@ -65,8 +65,8 @@ static Dtype dtype_from_string(const std::string &s) {
 int64_t TensorInfo::numel() const {
     int64_t n = 1;
     for (int64_t d : shape) {
-        STRIX_CHECK(d >= 0, "tensor '", name, "' has negative dimension ", d, " in shape ", list_str(shape));
-        STRIX_CHECK(d == 0 || n <= std::numeric_limits<int64_t>::max() / d, "tensor '", name,
+        FAF_CHECK(d >= 0, "tensor '", name, "' has negative dimension ", d, " in shape ", list_str(shape));
+        FAF_CHECK(d == 0 || n <= std::numeric_limits<int64_t>::max() / d, "tensor '", name,
                     "' element count overflows int64 for shape ", list_str(shape));
         n *= d;
     }
@@ -138,7 +138,7 @@ private:
     [[noreturn]] void parse_error(const std::string &what) const {
         size_t off = (size_t)(p_ - begin_);
         std::string near(p_, (size_t)std::min<ptrdiff_t>(end_ - p_, 24));
-        STRIX_FAIL("safetensors header of '", path_, "': ", what, " at header byte ", off, " (file byte ", off + 8,
+        FAF_FAIL("safetensors header of '", path_, "': ", what, " at header byte ", off, " (file byte ", off + 8,
                    "), near \"", near, "\"");
     }
 
@@ -329,36 +329,36 @@ struct MappingGuard {
 
 // A JSON number that must be an exact non-negative integer (shape dims, offsets).
 uint64_t as_index(const JsonValue &v, const std::string &what) {
-    STRIX_CHECK(v.kind == JsonValue::Kind::Number, what, " must be a number, got ", kind_name(v.kind));
-    STRIX_CHECK(v.num >= 0 && v.num == std::floor(v.num), what, " must be a non-negative integer, got ", v.num);
-    STRIX_CHECK(v.num <= 9007199254740992.0, what, " = ", v.num, " exceeds 2^53 and can't be represented exactly");
+    FAF_CHECK(v.kind == JsonValue::Kind::Number, what, " must be a number, got ", kind_name(v.kind));
+    FAF_CHECK(v.num >= 0 && v.num == std::floor(v.num), what, " must be a non-negative integer, got ", v.num);
+    FAF_CHECK(v.num <= 9007199254740992.0, what, " = ", v.num, " exceeds 2^53 and can't be represented exactly");
     return (uint64_t)v.num;
 }
 
 }  // namespace
 
 SafetensorsFile::SafetensorsFile(const std::string &path) : path_(path) {
-    STRIX_CHECK(!path.empty(), "safetensors path is empty");
+    FAF_CHECK(!path.empty(), "safetensors path is empty");
     int fd = open(path.c_str(), O_RDONLY);
-    STRIX_CHECK(fd >= 0, "cannot open safetensors file '", path, "': ", std::strerror(errno));
+    FAF_CHECK(fd >= 0, "cannot open safetensors file '", path, "': ", std::strerror(errno));
 
     struct stat st{};
     int stat_rc = fstat(fd, &st);
     int stat_errno = errno;
     if (stat_rc != 0) close(fd);
-    STRIX_CHECK(stat_rc == 0, "fstat failed on '", path, "': ", std::strerror(stat_errno));
+    FAF_CHECK(stat_rc == 0, "fstat failed on '", path, "': ", std::strerror(stat_errno));
     if (!S_ISREG(st.st_mode)) close(fd);
-    STRIX_CHECK(S_ISREG(st.st_mode), "'", path, "' is not a regular file");
+    FAF_CHECK(S_ISREG(st.st_mode), "'", path, "' is not a regular file");
     file_size_ = (size_t)st.st_size;
     if (file_size_ < 8) close(fd);
-    STRIX_CHECK(file_size_ >= 8, "'", path, "' is ", file_size_,
+    FAF_CHECK(file_size_ >= 8, "'", path, "' is ", file_size_,
                 " bytes; a safetensors file needs at least the 8-byte header length");
 
     map_ = mmap(nullptr, file_size_, PROT_READ, MAP_PRIVATE, fd, 0);
     int map_errno = errno;
     close(fd);  // the mapping keeps the file referenced
     if (map_ == MAP_FAILED) map_ = nullptr;
-    STRIX_CHECK(map_ != nullptr, "mmap of '", path, "' (", file_size_, " bytes) failed: ", std::strerror(map_errno));
+    FAF_CHECK(map_ != nullptr, "mmap of '", path, "' (", file_size_, " bytes) failed: ", std::strerror(map_errno));
     MappingGuard guard{map_, file_size_};
 
     const auto *base = static_cast<const unsigned char *>(map_);
@@ -366,15 +366,15 @@ SafetensorsFile::SafetensorsFile(const std::string &path) : path_(path) {
     std::memcpy(&header_len, base, 8);  // little-endian per spec; this host is x86-64
     // The format caps the header at 100 MB; a larger value means a corrupt or non-safetensors file.
     constexpr uint64_t kMaxHeader = 100u * 1000 * 1000;
-    STRIX_CHECK(header_len >= 2 && header_len <= kMaxHeader, "'", path, "': header length ", header_len,
+    FAF_CHECK(header_len >= 2 && header_len <= kMaxHeader, "'", path, "': header length ", header_len,
                 " is outside [2, ", kMaxHeader, "] - not a safetensors file, or corrupt");
-    STRIX_CHECK(8 + header_len <= file_size_, "'", path, "': header length ", header_len,
+    FAF_CHECK(8 + header_len <= file_size_, "'", path, "': header length ", header_len,
                 " runs past the end of the ", file_size_, "-byte file (truncated download?)");
     data_start_ = 8 + (size_t)header_len;
 
     JsonParser parser(reinterpret_cast<const char *>(base + 8), (size_t)header_len, path);
     JsonValue header = parser.parse();
-    STRIX_CHECK(header.kind == JsonValue::Kind::Object, "'", path, "': header must be a JSON object, got ",
+    FAF_CHECK(header.kind == JsonValue::Kind::Object, "'", path, "': header must be a JSON object, got ",
                 kind_name(header.kind));
 
     size_t data_len = file_size_ - data_start_;
@@ -382,44 +382,44 @@ SafetensorsFile::SafetensorsFile(const std::string &path) : path_(path) {
     for (auto &val : header.obj) {
         const std::string &name = val.key;
         if (name == "__metadata__") {
-            STRIX_CHECK(val.kind == JsonValue::Kind::Object, "'", path, "': __metadata__ must be an object, got ",
+            FAF_CHECK(val.kind == JsonValue::Kind::Object, "'", path, "': __metadata__ must be an object, got ",
                         kind_name(val.kind));
             continue;
         }
         std::string where = cat("tensor '", name, "' in '", path, "'");
-        STRIX_CHECK(val.kind == JsonValue::Kind::Object, where, " must be an object, got ", kind_name(val.kind));
+        FAF_CHECK(val.kind == JsonValue::Kind::Object, where, " must be an object, got ", kind_name(val.kind));
         const JsonValue *dtype_v = val.get("dtype");
         const JsonValue *shape_v = val.get("shape");
         const JsonValue *offsets_v = val.get("data_offsets");
-        STRIX_CHECK(dtype_v && shape_v && offsets_v, where, " is missing ",
+        FAF_CHECK(dtype_v && shape_v && offsets_v, where, " is missing ",
                     !dtype_v ? "\"dtype\"" : !shape_v ? "\"shape\"" : "\"data_offsets\"");
-        STRIX_CHECK(dtype_v->kind == JsonValue::Kind::String, where, ": dtype must be a string, got ",
+        FAF_CHECK(dtype_v->kind == JsonValue::Kind::String, where, ": dtype must be a string, got ",
                     kind_name(dtype_v->kind));
-        STRIX_CHECK(shape_v->kind == JsonValue::Kind::Array, where, ": shape must be an array, got ",
+        FAF_CHECK(shape_v->kind == JsonValue::Kind::Array, where, ": shape must be an array, got ",
                     kind_name(shape_v->kind));
-        STRIX_CHECK(offsets_v->kind == JsonValue::Kind::Array && offsets_v->arr.size() == 2, where,
+        FAF_CHECK(offsets_v->kind == JsonValue::Kind::Array && offsets_v->arr.size() == 2, where,
                     ": data_offsets must be a 2-element array [start, end]");
 
         TensorInfo t;
         t.name = name;
         t.dtype = dtype_from_string(dtype_v->str);
-        STRIX_CHECK(t.dtype != Dtype::Unknown, where, " has unsupported dtype \"", dtype_v->str,
+        FAF_CHECK(t.dtype != Dtype::Unknown, where, " has unsupported dtype \"", dtype_v->str,
                     "\"; supported: F64 F32 F16 BF16 I64 I32 I16 I8 U8 BOOL");
         for (size_t i = 0; i < shape_v->arr.size(); ++i)
             t.shape.push_back((int64_t)as_index(shape_v->arr[i], cat(where, " shape[", i, "]")));
         uint64_t rel_start = as_index(offsets_v->arr[0], where + " data_offsets[0]");
         uint64_t rel_end = as_index(offsets_v->arr[1], where + " data_offsets[1]");
-        STRIX_CHECK(rel_start <= rel_end, where, ": data_offsets start ", rel_start, " > end ", rel_end);
-        STRIX_CHECK(rel_end <= data_len, where, ": data ends at data-section byte ", rel_end, " but the data section is only ",
+        FAF_CHECK(rel_start <= rel_end, where, ": data_offsets start ", rel_start, " > end ", rel_end);
+        FAF_CHECK(rel_end <= data_len, where, ": data ends at data-section byte ", rel_end, " but the data section is only ",
                     data_len, " bytes (truncated file?)");
         t.byte_offset = data_start_ + (size_t)rel_start;
         t.byte_length = (size_t)(rel_end - rel_start);
         // numel * itemsize must not wrap: a hostile shape could otherwise land `expected` on a matching small span.
         const int64_t numel = t.numel();
-        STRIX_CHECK((uint64_t)numel <= SIZE_MAX / dtype_size(t.dtype), where, ": shape ", list_str(t.shape), " x ",
+        FAF_CHECK((uint64_t)numel <= SIZE_MAX / dtype_size(t.dtype), where, ": shape ", list_str(t.shape), " x ",
                     dtype_name(t.dtype), " (", dtype_size(t.dtype), " B/elem) overflows size_t bytes");
         size_t expected = (size_t)numel * dtype_size(t.dtype);
-        STRIX_CHECK(expected == t.byte_length, where, ": shape ", list_str(t.shape), " x ", dtype_name(t.dtype), " (",
+        FAF_CHECK(expected == t.byte_length, where, ": shape ", list_str(t.shape), " x ", dtype_name(t.dtype), " (",
                     dtype_size(t.dtype), " B/elem) needs ", expected, " bytes but data_offsets span ", t.byte_length);
         tensors_.push_back(std::move(t));
     }
@@ -431,7 +431,7 @@ SafetensorsFile::SafetensorsFile(const std::string &path) : path_(path) {
               [](const TensorInfo *a, const TensorInfo *b) { return a->byte_offset < b->byte_offset; });
     for (size_t i = 1; i < by_offset.size(); ++i) {
         const TensorInfo *prev = by_offset[i - 1], *cur = by_offset[i];
-        STRIX_CHECK(prev->byte_offset + prev->byte_length <= cur->byte_offset, "'", path, "': tensor '", cur->name,
+        FAF_CHECK(prev->byte_offset + prev->byte_length <= cur->byte_offset, "'", path, "': tensor '", cur->name,
                     "' (file bytes ", cur->byte_offset, "..) overlaps tensor '", prev->name, "' (file bytes ",
                     prev->byte_offset, "..", prev->byte_offset + prev->byte_length, ")");
     }
@@ -451,13 +451,13 @@ const TensorInfo *SafetensorsFile::find(const std::string &name) const {
 
 const TensorInfo &SafetensorsFile::get(const std::string &name) const {
     const TensorInfo *t = find(name);
-    STRIX_CHECK(t != nullptr, "tensor '", name, "' not found in '", path_, "' (", tensors_.size(), " tensors)");
+    FAF_CHECK(t != nullptr, "tensor '", name, "' not found in '", path_, "' (", tensors_.size(), " tensors)");
     return *t;
 }
 
 const void *SafetensorsFile::data(const TensorInfo &t) const {
-    STRIX_CHECK(map_ != nullptr, "'", path_, "' is not mapped");
-    STRIX_CHECK(t.byte_offset >= data_start_ && t.byte_offset + t.byte_length <= file_size_, "tensor '", t.name,
+    FAF_CHECK(map_ != nullptr, "'", path_, "' is not mapped");
+    FAF_CHECK(t.byte_offset >= data_start_ && t.byte_offset + t.byte_length <= file_size_, "tensor '", t.name,
                 "' (file bytes ", t.byte_offset, "..", t.byte_offset + t.byte_length, ") is outside '", path_,
                 "' (data section ", data_start_, "..", file_size_, ") - TensorInfo from a different file?");
     return static_cast<const unsigned char *>(map_) + t.byte_offset;
@@ -473,4 +473,4 @@ void SafetensorsFile::drop_pages(const TensorInfo &t) const {
     }
 }
 
-}  // namespace strix
+}  // namespace faf

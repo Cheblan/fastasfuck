@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 template <typename SeqState>
 void kv_ensure_rows(KvPagePool &pool, SeqState &sq, int64_t end, hipStream_t stream, const char *who) {
@@ -93,4 +93,4 @@ void kv_truncate_rows(KvPagePool &pool, SeqState &sq, int64_t keep) {
     sq.synced_pages = std::min(sq.synced_pages, sq.block_table.size());
 }
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

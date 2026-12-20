@@ -9,21 +9,21 @@
 #include <cstring>
 #include <vector>
 
-namespace strix::qfmt {
+namespace faf::qfmt {
 
 inline bool group_size_supported(int64_t G) { return G == 32 || G == 64 || G == 128; }
 
 template <typename W>
 void check_weight(const W &q, const char *tag, const char *what, int64_t row_bytes, int64_t k_align = 1,
                   const char *k_align_msg = nullptr) {
-    STRIX_CHECK(q.N >= 1 && q.K >= 1, what, ": ", tag, " shape [", q.N, ", ", q.K, "] must be positive");
-    STRIX_CHECK(group_size_supported(q.G), what, ": ", tag, " group size ", q.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(q.K % q.G == 0, what, ": ", tag, " K = ", q.K, " is not a multiple of group size ", q.G);
-    if (k_align > 1) STRIX_CHECK(q.K % k_align == 0, what, ": ", tag, " K = ", q.K, k_align_msg);
+    FAF_CHECK(q.N >= 1 && q.K >= 1, what, ": ", tag, " shape [", q.N, ", ", q.K, "] must be positive");
+    FAF_CHECK(group_size_supported(q.G), what, ": ", tag, " group size ", q.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(q.K % q.G == 0, what, ": ", tag, " K = ", q.K, " is not a multiple of group size ", q.G);
+    if (k_align > 1) FAF_CHECK(q.K % k_align == 0, what, ": ", tag, " K = ", q.K, k_align_msg);
     const size_t n_groups = (size_t)(q.N * (q.K / q.G));
-    STRIX_CHECK(q.q.size() == (size_t)(q.N * row_bytes), what, ": ", tag, " code array has ", q.q.size(),
+    FAF_CHECK(q.q.size() == (size_t)(q.N * row_bytes), what, ": ", tag, " code array has ", q.q.size(),
                 " bytes, expected ", q.N * row_bytes);
-    STRIX_CHECK(q.scale.size() == n_groups && q.minv.size() == n_groups, what, ": ", tag,
+    FAF_CHECK(q.scale.size() == n_groups && q.minv.size() == n_groups, what, ": ", tag,
                 " scale/min arrays have ", q.scale.size(), "/", q.minv.size(), " entries, expected N*K/G = ", n_groups);
 }
 
@@ -35,7 +35,7 @@ void append_rows(W &dst, const W &src, const char *tag, const char *what, CheckF
         return;
     }
     check_fn(dst, what);
-    STRIX_CHECK(dst.K == src.K && dst.G == src.G, what, ": appending rows of K = ", src.K, ", G = ", src.G,
+    FAF_CHECK(dst.K == src.K && dst.G == src.G, what, ": appending rows of K = ", src.K, ", G = ", src.G,
                 " to a ", tag, " weight with K = ", dst.K, ", G = ", dst.G, " (both must match)");
     dst.q.insert(dst.q.end(), src.q.begin(), src.q.end());
     dst.scale.insert(dst.scale.end(), src.scale.begin(), src.scale.end());
@@ -46,12 +46,12 @@ void append_rows(W &dst, const W &src, const char *tag, const char *what, CheckF
 template <typename W, int MaxCode, typename PackFn>
 W quantize_weight(const float *w, int64_t N, int64_t K, int64_t G, int64_t row_bytes, const char *fn_name,
                   int64_t k_align, const char *k_align_msg, PackFn &&pack) {
-    STRIX_CHECK(w != nullptr, fn_name, ": input is null");
-    STRIX_CHECK(N >= 1 && K >= 1, fn_name, ": shape [", N, ", ", K, "] must be positive");
-    STRIX_CHECK(group_size_supported(G), fn_name, ": group size ", G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(K % G == 0, fn_name, ": K = ", K, " is not a multiple of group size ", G);
-    if (k_align > 1) STRIX_CHECK(K % k_align == 0, fn_name, ": K = ", K, k_align_msg);
-    STRIX_CHECK(std::fegetround() == FE_TONEAREST, fn_name, ": FP rounding mode isn't round-to-nearest-even");
+    FAF_CHECK(w != nullptr, fn_name, ": input is null");
+    FAF_CHECK(N >= 1 && K >= 1, fn_name, ": shape [", N, ", ", K, "] must be positive");
+    FAF_CHECK(group_size_supported(G), fn_name, ": group size ", G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(K % G == 0, fn_name, ": K = ", K, " is not a multiple of group size ", G);
+    if (k_align > 1) FAF_CHECK(K % k_align == 0, fn_name, ": K = ", K, k_align_msg);
+    FAF_CHECK(std::fegetround() == FE_TONEAREST, fn_name, ": FP rounding mode isn't round-to-nearest-even");
 
     W out;
     out.N = N, out.K = K, out.G = G;
@@ -64,7 +64,7 @@ W quantize_weight(const float *w, int64_t N, int64_t K, int64_t G, int64_t row_b
             const float *grp = w + n * K + g * G;
             float lo = grp[0], hi = grp[0];
             for (int64_t i = 0; i < G; ++i) {
-                STRIX_CHECK(std::isfinite(grp[i]), fn_name, ": non-finite weight ", grp[i], " at [", n, ", ",
+                FAF_CHECK(std::isfinite(grp[i]), fn_name, ": non-finite weight ", grp[i], " at [", n, ", ",
                             g * G + i, "]");
                 lo = std::fmin(lo, grp[i]);
                 hi = std::fmax(hi, grp[i]);
@@ -108,7 +108,7 @@ std::vector<float> dequantize_weight(const W &q, const char *fn_name, int64_t ro
 template <typename CM, typename W, int64_t ChunkBytes, typename CheckFn>
 CM to_chunk_major_weight(const W &w, const char *tag, const char *what, int64_t row_bytes, CheckFn &&check_fn) {
     check_fn(w, what);
-    STRIX_CHECK(w.K % 32 == 0, what, ": chunk-major ", tag, " needs K % 32 == 0 (32-code chunks), got K = ", w.K);
+    FAF_CHECK(w.K % 32 == 0, what, ": chunk-major ", tag, " needs K % 32 == 0 (32-code chunks), got K = ", w.K);
     CM c;
     c.N = w.N, c.K = w.K, c.G = w.G;
     const int64_t chunks = w.K / 32, groups = w.K / w.G;
@@ -127,4 +127,4 @@ CM to_chunk_major_weight(const W &w, const char *tag, const char *what, int64_t 
     return c;
 }
 
-}  // namespace strix::qfmt
+}  // namespace faf::qfmt

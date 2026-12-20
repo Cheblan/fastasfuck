@@ -10,7 +10,7 @@
 #include <cstring>
 #include <set>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -34,22 +34,22 @@ std::vector<float> widen_f32(const uint16_t *bits, int64_t n) {
 VisionTower::VisionTower(const std::string &path, const FafFile &text_weights, kernels::Act act)
     : path_(path), act_(act) {
     const char *fn = "VisionTower";
-    STRIX_CHECK(act == kernels::Act::F32 || act == kernels::Act::BF16, fn, ": unsupported activation dtype ",
+    FAF_CHECK(act == kernels::Act::F32 || act == kernels::Act::BF16, fn, ": unsupported activation dtype ",
                 (int)act);
     // Headers first (a cheap mmap): refuse a file that isn't this tower before its 856 MiB go to the
     // device - a text weights file named as the vision file fails here, not as a half-loaded model.
     const FafFile index(path);
     const std::string &arch = index.meta("arch");
-    STRIX_CHECK((arch == "qwen4exp" || arch == "qwen4moe") && index.meta("kind") == "vision", fn, ": '", path,
+    FAF_CHECK((arch == "qwen4exp" || arch == "qwen4moe") && index.meta("kind") == "vision", fn, ": '", path,
                 "' is arch '", arch, "', kind '", index.meta("kind"),
                 "' - expected a qwen4exp/qwen4moe vision conversion (tools/convert_qwen4exp or convert_qwen4moe --vision)");
-    STRIX_CHECK(index.meta("layout") == "bf16", fn, ": '", path, "' has layout '", index.meta("layout"),
+    FAF_CHECK(index.meta("layout") == "bf16", fn, ": '", path, "' has layout '", index.meta("layout"),
                 "' - the tower is BF16 exact, nothing quantized");
     // The side-file rule the n-gram table follows: converted from the same checkpoint as the text weights.
     const std::string &want = text_weights.meta("source_fingerprint"), &got = index.meta("source_fingerprint");
-    STRIX_CHECK(got == want, fn, ": vision weights '", path, "' were converted from checkpoint ", got,
+    FAF_CHECK(got == want, fn, ": vision weights '", path, "' were converted from checkpoint ", got,
                 ", the text weights from ", want, " - convert both from the same checkpoint");
-    STRIX_CHECK(!index.meta("vision_config").empty(), fn, ": '", path, "' carries no vision_config metadata");
+    FAF_CHECK(!index.meta("vision_config").empty(), fn, ": '", path, "' carries no vision_config metadata");
     // Always the plain Device placement, whatever the text model asked for: HostExperts is a loader
     // contract about the expert stacks (it refuses a file that has none), and the tower has no experts -
     // 856 MiB of BF16 is a device region on every machine.
@@ -60,51 +60,51 @@ VisionTower::VisionTower(const std::string &path, const FafFile &text_weights, k
     // and the merge from the block / merger matrices, the position-table side from its row count.
     const auto shape_of = [&](const std::string &name) -> const std::vector<int64_t> & {
         const FafTensor *t = f.find(name);
-        STRIX_CHECK(t != nullptr, fn, ": '", path, "' has no tensor '", name, "'");
-        STRIX_CHECK(t->encoding == FafEncoding::BF16, fn, ": '", name, "' encoding ",
+        FAF_CHECK(t != nullptr, fn, ": '", path, "' has no tensor '", name, "'");
+        FAF_CHECK(t->encoding == FafEncoding::BF16, fn, ": '", name, "' encoding ",
                     faf_encoding_name(t->encoding), ", expected bf16");
         return t->shape;
     };
     const std::vector<int64_t> &pe = shape_of(kV + "patch_embed.proj.weight");
     // The Conv3d weight keeps the checkpoint's rank 5 [hidden, in_channels, temporal, patch, patch]; the
     // tower GEMM sees its trailing dimensions as one packed pixel row (1536 columns).
-    STRIX_CHECK(pe.size() == 2 || pe.size() == 5, fn, ": patch_embed.proj.weight is rank ", pe.size(),
+    FAF_CHECK(pe.size() == 2 || pe.size() == 5, fn, ": patch_embed.proj.weight is rank ", pe.size(),
                 ", expected [hidden, in x temporal x patch x patch] (rank 2 or 5)");
     int64_t patch_in = 1;
     for (size_t i = 1; i < pe.size(); ++i) {
-        STRIX_CHECK(pe[i] >= 1 && patch_in <= kElemsCap / pe[i], fn, ": patch_embed shape dimension ", i,
+        FAF_CHECK(pe[i] >= 1 && patch_in <= kElemsCap / pe[i], fn, ": patch_embed shape dimension ", i,
                     " = ", pe[i], " in ", list_str(pe));
         patch_in *= pe[i];
     }
-    STRIX_CHECK(pe.size() >= 1 && pe[0] >= 1, fn, ": patch_embed.proj.weight rank ", pe.size(), " with a "
+    FAF_CHECK(pe.size() >= 1 && pe[0] >= 1, fn, ": patch_embed.proj.weight rank ", pe.size(), " with a "
                 "zero-length dimension");
     dims_.hidden = pe[0], dims_.patch_in = patch_in;
     patch_shape_ = pe;
     const std::vector<int64_t> &qkv0 = shape_of(kV + "blocks.0.attn.qkv.weight");
-    STRIX_CHECK(qkv0.size() == 2 && qkv0[0] == 3 * dims_.hidden && qkv0[1] == dims_.hidden, fn,
+    FAF_CHECK(qkv0.size() == 2 && qkv0[0] == 3 * dims_.hidden && qkv0[1] == dims_.hidden, fn,
                 ": blocks.0.attn.qkv.weight is [", qkv0[0], ", ", qkv0[1], "], expected [", 3 * dims_.hidden,
                 ", ", dims_.hidden, "]");
     dims_.heads = kVisionHeads;
-    STRIX_CHECK(dims_.hidden % dims_.heads == 0 && (dims_.hidden / dims_.heads) % 4 == 0, fn, ": hidden ",
+    FAF_CHECK(dims_.hidden % dims_.heads == 0 && (dims_.hidden / dims_.heads) % 4 == 0, fn, ": hidden ",
                 dims_.hidden, " doesn't split into ", dims_.heads, " heads with a multiple-of-4 head_dim",
                 " (axial rope needs an even half of even count)");
     const std::vector<int64_t> &fc1 = shape_of(kV + "blocks.0.mlp.linear_fc1.weight");
-    STRIX_CHECK(fc1.size() == 2 && fc1[1] == dims_.hidden && fc1[0] >= 1, fn, ": mlp.linear_fc1.weight is [",
+    FAF_CHECK(fc1.size() == 2 && fc1[1] == dims_.hidden && fc1[0] >= 1, fn, ": mlp.linear_fc1.weight is [",
                 fc1[0], ", ", fc1[1], "], expected [inter, ", dims_.hidden, "]");
     dims_.inter = fc1[0];
     const std::vector<int64_t> &mfc2 = shape_of(kV + "merger.linear_fc2.weight");
-    STRIX_CHECK(mfc2.size() == 2 && mfc2[0] >= 1 && mfc2[1] >= dims_.hidden && mfc2[1] % dims_.hidden == 0, fn,
+    FAF_CHECK(mfc2.size() == 2 && mfc2[0] >= 1 && mfc2[1] >= dims_.hidden && mfc2[1] % dims_.hidden == 0, fn,
                 ": merger.linear_fc2.weight is [", mfc2[0], ", ", mfc2[1], "], expected [out, m^2 * ",
                 dims_.hidden, "]");
     dims_.merge = (int64_t)std::llround(std::sqrt((double)(mfc2[1] / dims_.hidden)));
-    STRIX_CHECK(dims_.merge >= 1 && dims_.merge * dims_.merge * dims_.hidden == mfc2[1], fn, ": merger input "
+    FAF_CHECK(dims_.merge >= 1 && dims_.merge * dims_.merge * dims_.hidden == mfc2[1], fn, ": merger input "
                 "width ", mfc2[1], " is not a square multiple of hidden ", dims_.hidden);
     dims_.out_hidden = mfc2[0];
     const std::vector<int64_t> &pt = shape_of(kV + "pos_embed.weight");
-    STRIX_CHECK(pt.size() == 2 && pt[1] == dims_.hidden && pt[0] >= 1, fn, ": pos_embed.weight is [", pt[0],
+    FAF_CHECK(pt.size() == 2 && pt[1] == dims_.hidden && pt[0] >= 1, fn, ": pos_embed.weight is [", pt[0],
                 ", ", pt[1], "], expected [side^2, ", dims_.hidden, "]");
     dims_.pos_side = (int64_t)std::llround(std::sqrt((double)pt[0]));
-    STRIX_CHECK(dims_.pos_side * dims_.pos_side == pt[0], fn, ": the position table has ", pt[0],
+    FAF_CHECK(dims_.pos_side * dims_.pos_side == pt[0], fn, ": the position table has ", pt[0],
                 " rows, not a square side");
 
     patch_w_ = w_->bf16(kV + "patch_embed.proj.weight", patch_shape_);
@@ -141,7 +141,7 @@ VisionTower::VisionTower(const std::string &path, const FafFile &text_weights, k
         blocks_.push_back(pb);
         ++dims_.depth;
     }
-    STRIX_CHECK(dims_.depth >= 1, fn, ": '", path, "' has no model.visual.blocks.* tensors");
+    FAF_CHECK(dims_.depth >= 1, fn, ": '", path, "' has no model.visual.blocks.* tensors");
 
     const int64_t mw = dims_.merge * dims_.merge * dims_.hidden;
     m_fc1_w_ = w_->bf16(kV + "merger.linear_fc1.weight", {mw, mw});
@@ -170,13 +170,13 @@ VisionTower::VisionTower(const std::string &path, const FafFile &text_weights, k
                               "norm2.bias"})
             known.insert(kV + "blocks." + std::to_string(b) + "." + s);
     for (const FafTensor &t : f.tensors())
-        STRIX_CHECK(known.count(t.name) != 0, fn, ": '", path, "' carries '", t.name,
+        FAF_CHECK(known.count(t.name) != 0, fn, ": '", path, "' carries '", t.name,
                     "', which this tower code doesn't read - refusing a file with unaccounted tensors");
 }
 
 std::vector<float> VisionTower::read_back_wide(const uint16_t *dev_bits, int64_t n, const char *fn) {
     std::vector<uint16_t> host((size_t)n);
-    STRIX_HIP_CHECK(hipMemcpy(host.data(), dev_bits, (size_t)n * 2, hipMemcpyDeviceToHost), fn,
+    FAF_HIP_CHECK(hipMemcpy(host.data(), dev_bits, (size_t)n * 2, hipMemcpyDeviceToHost), fn,
                     ": reading ", n, " BF16 values back to widen them");
     return widen_f32(host.data(), n);
 }
@@ -202,8 +202,8 @@ void VisionTower::grid_taps(int64_t grid_h, int64_t grid_w, std::vector<int32_t>
                             std::vector<float> &w) const {
     const char *fn = "VisionTower::grid_taps";
     const int64_t m = dims_.merge, side = dims_.pos_side;
-    STRIX_CHECK(grid_h >= 1 && grid_w >= 1, fn, ": grid ", grid_h, "x", grid_w);
-    STRIX_CHECK(grid_h % m == 0 && grid_w % m == 0, fn, ": grid ", grid_h, "x", grid_w, " not divisible by "
+    FAF_CHECK(grid_h >= 1 && grid_w >= 1, fn, ": grid ", grid_h, "x", grid_w);
+    FAF_CHECK(grid_h % m == 0 && grid_w % m == 0, fn, ": grid ", grid_h, "x", grid_w, " not divisible by "
                 "the merge side ", m);
     const int64_t n = grid_h * grid_w;
     // Per-axis align_corners bilinear: src = i * (side - 1) / (size - 1) (0 when size == 1), tap indices
@@ -259,14 +259,14 @@ void VisionTower::forward(int64_t grid_h, int64_t grid_w, const int32_t *idx_dev
                           const TowerScratch &s, hipStream_t stream) const {
     const char *fn = "VisionTower::forward";
     const int64_t m = dims_.merge, h = dims_.hidden, m2 = m * m, n = grid_h * grid_w;
-    STRIX_CHECK(grid_h >= m && grid_w >= m && grid_h % m == 0 && grid_w % m == 0, fn, ": grid ", grid_h, "x",
+    FAF_CHECK(grid_h >= m && grid_w >= m && grid_h % m == 0 && grid_w % m == 0, fn, ": grid ", grid_h, "x",
                 grid_w, ", expected positive multiples of the merge side ", m);
-    STRIX_CHECK(n <= kernels::kMaxVisionSeq, fn, ": ", n, " patches exceeds the dense-attention cap ",
+    FAF_CHECK(n <= kernels::kMaxVisionSeq, fn, ": ", n, " patches exceeds the dense-attention cap ",
                 kernels::kMaxVisionSeq);
-    STRIX_CHECK(idx_dev != nullptr && w_dev != nullptr, fn, ": null position-tap arrays");
+    FAF_CHECK(idx_dev != nullptr && w_dev != nullptr, fn, ": null position-tap arrays");
     const void *bufs[] = {s.pixel_values, s.x, s.ln, s.proj, s.qkv, s.mlp, s.merg, s.merged};
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); ++i)
-        STRIX_CHECK(bufs[i] != nullptr, fn, ": scratch buffer #", i, " is null (see TowerScratch)");
+        FAF_CHECK(bufs[i] != nullptr, fn, ": scratch buffer #", i, " is null (see TowerScratch)");
 
     // The launch sequence the tower block-level and end-to-end checks gate: patch GEMM (the Conv3d with
     // kernel = stride = (temporal, patch, patch) is a GEMM over the packed pixel rows) + bias, the
@@ -319,7 +319,7 @@ void VisionScratchBuffers::ensure(const VisionTower &V, int64_t grid_h, int64_t 
 PixtralVisionTower::PixtralVisionTower(const std::string &path, kernels::Act act, int64_t expected_out_dim)
     : path_(path), act_(act) {
     const char *fn = "PixtralVisionTower";
-    STRIX_CHECK(act_ == kernels::Act::BF16, fn, ": PixtralVisionTower requires BF16 activations for WMMA");
+    FAF_CHECK(act_ == kernels::Act::BF16, fn, ": PixtralVisionTower requires BF16 activations for WMMA");
     w_ = std::make_unique<FafDevice>(path);
     const FafFile &f = w_->file();
     auto meta_get = [&](const char *key) -> const std::string * {
@@ -328,7 +328,7 @@ PixtralVisionTower::PixtralVisionTower(const std::string &path, kernels::Act act
     };
     auto meta_eq = [&](const char *key, const char *expected) {
         const std::string *v = meta_get(key);
-        STRIX_CHECK(v != nullptr && *v == expected, fn, ": '", path, "' metadata ", key, "='",
+        FAF_CHECK(v != nullptr && *v == expected, fn, ": '", path, "' metadata ", key, "='",
                     v ? *v : "<missing>", "', expected '", expected, "'");
     };
     meta_eq("kind", "vision");
@@ -336,52 +336,52 @@ PixtralVisionTower::PixtralVisionTower(const std::string &path, kernels::Act act
     meta_eq("layout", "bf16");
     if (expected_out_dim > 0) {
         if (const std::string *d = meta_get("dim")) {
-            STRIX_CHECK(std::stoll(*d) == expected_out_dim, fn, ": '", path, "' dim=", *d,
+            FAF_CHECK(std::stoll(*d) == expected_out_dim, fn, ": '", path, "' dim=", *d,
                         ", expected ", expected_out_dim);
         }
     }
 
     auto shape_of = [&](const std::string &name) -> const std::vector<int64_t> & {
         const FafTensor *t = f.find(name);
-        STRIX_CHECK(t != nullptr, fn, ": '", path, "' has no tensor '", name, "'");
-        STRIX_CHECK(t->encoding == FafEncoding::BF16, fn, ": '", name, "' encoding ",
+        FAF_CHECK(t != nullptr, fn, ": '", path, "' has no tensor '", name, "'");
+        FAF_CHECK(t->encoding == FafEncoding::BF16, fn, ": '", name, "' encoding ",
                     faf_encoding_name(t->encoding), ", expected bf16");
         return t->shape;
     };
 
     const std::vector<int64_t> &pe = shape_of("vision_encoder.patch_conv.weight");
-    STRIX_CHECK(pe.size() == 2 && pe[0] >= 1 && pe[1] >= 1, fn,
+    FAF_CHECK(pe.size() == 2 && pe[0] >= 1 && pe[1] >= 1, fn,
                 ": vision_encoder.patch_conv.weight must be rank-2 [hidden, patch_in]");
     dims_.hidden = pe[0];
     dims_.patch_in = pe[1];
     dims_.heads = kVisionHeads;
-    STRIX_CHECK(dims_.hidden % dims_.heads == 0 && (dims_.hidden / dims_.heads) % 4 == 0, fn,
+    FAF_CHECK(dims_.hidden % dims_.heads == 0 && (dims_.hidden / dims_.heads) % 4 == 0, fn,
                 ": hidden ", dims_.hidden, " incompatible with ", dims_.heads, " heads");
     if (const std::string *vh = meta_get("vision_heads")) {
-        STRIX_CHECK(std::stoll(*vh) == dims_.heads, fn, ": vision_heads=", *vh, ", expected ", dims_.heads);
+        FAF_CHECK(std::stoll(*vh) == dims_.heads, fn, ": vision_heads=", *vh, ", expected ", dims_.heads);
     }
     if (const std::string *rt = meta_get("vision_rope_theta")) {
         dims_.rope_theta = std::stof(*rt);
     }
 
     const std::vector<int64_t> &w1_0 = shape_of("vision_encoder.transformer.layers.0.feed_forward.w1.weight");
-    STRIX_CHECK(w1_0.size() == 2 && w1_0[1] == dims_.hidden && w1_0[0] >= 1, fn,
+    FAF_CHECK(w1_0.size() == 2 && w1_0[1] == dims_.hidden && w1_0[0] >= 1, fn,
                 ": layer 0 feed_forward.w1.weight shape mismatch");
     dims_.inter = w1_0[0];
 
     const std::vector<int64_t> &mg = shape_of("patch_merger.merging_layer.weight");
-    STRIX_CHECK(mg.size() == 2 && mg[0] == dims_.hidden && mg[1] >= dims_.hidden && mg[1] % dims_.hidden == 0,
+    FAF_CHECK(mg.size() == 2 && mg[0] == dims_.hidden && mg[1] >= dims_.hidden && mg[1] % dims_.hidden == 0,
                 fn, ": patch_merger.merging_layer.weight shape mismatch");
     dims_.merge = (int64_t)std::llround(std::sqrt((double)(mg[1] / dims_.hidden)));
-    STRIX_CHECK(dims_.merge >= 1 && dims_.merge * dims_.merge * dims_.hidden == mg[1], fn,
+    FAF_CHECK(dims_.merge >= 1 && dims_.merge * dims_.merge * dims_.hidden == mg[1], fn,
                 ": patch_merger input width ", mg[1], " is not m^2 * ", dims_.hidden);
 
     const std::vector<int64_t> &a_out = shape_of("vision_language_adapter.w_out.weight");
-    STRIX_CHECK(a_out.size() == 2 && a_out[0] >= 1 && a_out[0] == a_out[1], fn,
+    FAF_CHECK(a_out.size() == 2 && a_out[0] >= 1 && a_out[0] == a_out[1], fn,
                 ": vision_language_adapter.w_out.weight must be square [out_hidden, out_hidden]");
     dims_.out_hidden = a_out[0];
     if (expected_out_dim > 0) {
-        STRIX_CHECK(dims_.out_hidden == expected_out_dim, fn, ": adapter out_hidden=", dims_.out_hidden,
+        FAF_CHECK(dims_.out_hidden == expected_out_dim, fn, ": adapter out_hidden=", dims_.out_hidden,
                     ", expected ", expected_out_dim);
     }
 
@@ -404,7 +404,7 @@ PixtralVisionTower::PixtralVisionTower(const std::string &path, kernels::Act act
         blocks_.push_back(pb);
         ++dims_.depth;
     }
-    STRIX_CHECK(dims_.depth >= 1, fn, ": '", path, "' has no vision_encoder.transformer.layers.* tensors");
+    FAF_CHECK(dims_.depth >= 1, fn, ": '", path, "' has no vision_encoder.transformer.layers.* tensors");
 
     const int64_t mw = dims_.merge * dims_.merge * dims_.hidden;
     pre_mm_g_ = upload_wide("pre_mm_projector_norm.weight", dims_.hidden);
@@ -429,7 +429,7 @@ PixtralVisionTower::PixtralVisionTower(const std::string &path, kernels::Act act
         }
     }
     for (const FafTensor &t : f.tensors()) {
-        STRIX_CHECK(known.count(t.name) != 0, fn, ": '", path, "' carries unaccounted tensor '", t.name, "'");
+        FAF_CHECK(known.count(t.name) != 0, fn, ": '", path, "' carries unaccounted tensor '", t.name, "'");
     }
 }
 
@@ -437,7 +437,7 @@ float *PixtralVisionTower::upload_wide(const std::string &name, int64_t n) {
     const char *fn = "PixtralVisionTower::upload_wide";
     const uint16_t *bits = w_->bf16(name, {n});
     std::vector<uint16_t> host((size_t)n);
-    STRIX_HIP_CHECK(hipMemcpy(host.data(), bits, (size_t)n * 2, hipMemcpyDeviceToHost), fn,
+    FAF_HIP_CHECK(hipMemcpy(host.data(), bits, (size_t)n * 2, hipMemcpyDeviceToHost), fn,
                     ": reading ", n, " BF16 values back to widen them");
     std::vector<float> f32((size_t)n);
     for (int64_t i = 0; i < n; ++i) f32[(size_t)i] = bf16_bits_to_f32(host[(size_t)i]);
@@ -465,13 +465,13 @@ void PixtralVisionTower::forward(int64_t grid_h, int64_t grid_w, const PixtralTo
     const int64_t m = dims_.merge, h = dims_.hidden, m2 = m * m, n = grid_h * grid_w;
     const int64_t out_h = dims_.out_hidden, n_merged = n / m2;
     constexpr int64_t kMaxPixtralSeq = 12100;  // 1540 / 14 = 110 -> 110 * 110
-    STRIX_CHECK(grid_h >= m && grid_w >= m && grid_h % m == 0 && grid_w % m == 0, fn, ": grid ", grid_h, "x",
+    FAF_CHECK(grid_h >= m && grid_w >= m && grid_h % m == 0 && grid_w % m == 0, fn, ": grid ", grid_h, "x",
                 grid_w, ", expected positive multiples of merge=", m);
-    STRIX_CHECK(n <= kMaxPixtralSeq, fn, ": ", n, " patches exceeds cap ", kMaxPixtralSeq);
+    FAF_CHECK(n <= kMaxPixtralSeq, fn, ": ", n, " patches exceeds cap ", kMaxPixtralSeq);
     const void *bufs[] = {s.pixel_values, s.x, s.ln, s.q, s.k, s.v, s.attn_out,
                           s.mlp1, s.mlp3, s.merg, s.adapter_in, s.adapter_mid, s.merged};
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); ++i)
-        STRIX_CHECK(bufs[i] != nullptr, fn, ": scratch buffer #", i, " is null");
+        FAF_CHECK(bufs[i] != nullptr, fn, ": scratch buffer #", i, " is null");
 
     constexpr float kPixtralNormEps = 1e-5f;
     kernels::pixtral_patch_embed(s.pixel_values, patch_w_, s.x, n, h, dims_.patch_in, act_, stream);
@@ -526,4 +526,4 @@ void PixtralVisionScratch::ensure(const PixtralVisionTower &V, int64_t grid_h, i
     patches = n;
 }
 
-}  // namespace strix
+}  // namespace faf

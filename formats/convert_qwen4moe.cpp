@@ -2,7 +2,7 @@
 
 #include "formats/convert_common.hpp"
 
-namespace strix {
+namespace faf {
 
 ConvertResult convert_qwen4moe(const ConvertOptions &opt, const Qwen4MoeTextConfig &text) {
     detail::ConvertArchSpec spec;
@@ -23,4 +23,4 @@ ConvertResult convert_qwen4moe(const ConvertOptions &opt, const Qwen4MoeTextConf
     return detail::convert_qwen4_impl(opt, spec);
 }
 
-}  // namespace strix
+}  // namespace faf

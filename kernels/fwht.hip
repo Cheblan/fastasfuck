@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -299,8 +299,8 @@ __global__ void __launch_bounds__(kFwhtThreads, 4)
 
 void fwht128_in_f16(const void *x, const float *su, uint16_t *x_rot_f16, int64_t M, int64_t K, Act act,
                     hipStream_t stream) {
-    STRIX_CHECK(K > 0 && (K % 128) == 0, "fwht128_in_f16: K must be positive and a multiple of 128");
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, "fwht128_in_f16: unsupported act ", (int)act);
+    FAF_CHECK(K > 0 && (K % 128) == 0, "fwht128_in_f16: K must be positive and a multiple of 128");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, "fwht128_in_f16: unsupported act ", (int)act);
     if (M <= 0) return;
     ht4_check_aligned16("fwht128_in_f16", "x", x);
     ht4_check_aligned16("fwht128_in_f16", "x_rot_f16", x_rot_f16);
@@ -319,17 +319,17 @@ void fwht128_in_f16(const void *x, const float *su, uint16_t *x_rot_f16, int64_t
         hipLaunchKernelGGL(fwht128_in_f16_kernel<float>, grid, block, 0, stream, static_cast<const float *>(x), su,
                            x_rot_f16, M, K);
     }
-    STRIX_HIP_CHECK_LAUNCH("fwht128_in_f16 ", act_name(act), " M=", M, " K=", K);
+    FAF_HIP_CHECK_LAUNCH("fwht128_in_f16 ", act_name(act), " M=", M, " K=", K);
 }
 
 void fwht128_in_f16_experts(const void *in, const float *su, int64_t E, const int32_t *ids, uint16_t *x_rot_f16,
                             int64_t M, int64_t A, int64_t K, bool su_per_expert, bool in_stride_by_slot, Act act,
                             uint32_t *err, hipStream_t stream) {
-    STRIX_CHECK(E > 0 && A > 0 && K > 0 && (K % 128) == 0,
+    FAF_CHECK(E > 0 && A > 0 && K > 0 && (K % 128) == 0,
                 "fwht128_in_f16_experts: invalid dimensions E=", E, " A=", A, " K=", K);
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, "fwht128_in_f16_experts: unsupported act ", (int)act);
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, "fwht128_in_f16_experts: unsupported act ", (int)act);
     if (M <= 0) return;
-    STRIX_CHECK(ids != nullptr, "fwht128_in_f16_experts: null ids");
+    FAF_CHECK(ids != nullptr, "fwht128_in_f16_experts: null ids");
     ht4_check_aligned16("fwht128_in_f16_experts", "in", in);
     ht4_check_aligned16("fwht128_in_f16_experts", "x_rot_f16", x_rot_f16);
     if (su != nullptr) ht4_check_aligned16("fwht128_in_f16_experts", "su", su);
@@ -347,12 +347,12 @@ void fwht128_in_f16_experts(const void *in, const float *su, int64_t E, const in
         hipLaunchKernelGGL(fwht128_in_f16_experts_kernel<float>, grid, block, 0, stream, static_cast<const float *>(in),
                            su, ids, E, A, x_rot_f16, S, K, su_per_expert, in_stride_by_slot, err);
     }
-    STRIX_HIP_CHECK_LAUNCH("fwht128_in_f16_experts ", act_name(act), " M=", M, " A=", A, " K=", K);
+    FAF_HIP_CHECK_LAUNCH("fwht128_in_f16_experts ", act_name(act), " M=", M, " A=", A, " K=", K);
 }
 
 void fwht128_out(const float *y_rot, const float *sv, void *y, int64_t M, int64_t N, Act out_act, hipStream_t stream) {
-    STRIX_CHECK(N > 0 && (N % 128) == 0, "fwht128_out: N must be positive and a multiple of 128");
-    STRIX_CHECK(out_act == Act::BF16 || out_act == Act::F32, "fwht128_out: unsupported out_act ", (int)out_act);
+    FAF_CHECK(N > 0 && (N % 128) == 0, "fwht128_out: N must be positive and a multiple of 128");
+    FAF_CHECK(out_act == Act::BF16 || out_act == Act::F32, "fwht128_out: unsupported out_act ", (int)out_act);
     if (M <= 0) return;
     ht4_check_aligned16("fwht128_out", "y_rot", y_rot);
     ht4_check_aligned16("fwht128_out", "y", y);
@@ -371,24 +371,24 @@ void fwht128_out(const float *y_rot, const float *sv, void *y, int64_t M, int64_
         hipLaunchKernelGGL(fwht128_out_kernel<float>, grid, block, 0, stream, y_rot, sv, static_cast<float *>(y), M,
                            N);
     }
-    STRIX_HIP_CHECK_LAUNCH("fwht128_out ", act_name(out_act), " M=", M, " N=", N);
+    FAF_HIP_CHECK_LAUNCH("fwht128_out ", act_name(out_act), " M=", M, " N=", N);
 }
 
 void fwht128_out_swiglu(const float *y_rot, const float *sv, void *h, int64_t S, int64_t I, Act out_act,
                         hipStream_t stream, const int32_t *ids, int64_t E, uint32_t *err, const float *down_su,
                         bool down_su_per_expert, bool force_down_rot_f16) {
-    STRIX_CHECK(I > 0 && (I % 128) == 0, "fwht128_out_swiglu: I must be positive and a multiple of 128");
-    STRIX_CHECK(out_act == Act::BF16 || out_act == Act::F32, "fwht128_out_swiglu: unsupported out_act ",
+    FAF_CHECK(I > 0 && (I % 128) == 0, "fwht128_out_swiglu: I must be positive and a multiple of 128");
+    FAF_CHECK(out_act == Act::BF16 || out_act == Act::F32, "fwht128_out_swiglu: unsupported out_act ",
                 (int)out_act);
     if (S <= 0) return;
     ht4_check_aligned16("fwht128_out_swiglu", "y_rot", y_rot);
     ht4_check_aligned16("fwht128_out_swiglu", "h", h);
     if (sv != nullptr) ht4_check_aligned16("fwht128_out_swiglu", "sv", sv);
     if (down_su != nullptr) ht4_check_aligned16("fwht128_out_swiglu", "down_su", down_su);
-    if (ids != nullptr) STRIX_CHECK(E > 0, "fwht128_out_swiglu: E must be > 0 when ids != nullptr");
+    if (ids != nullptr) FAF_CHECK(E > 0, "fwht128_out_swiglu: E must be > 0 when ids != nullptr");
 
     const bool out_rot = force_down_rot_f16 || (down_su != nullptr);
-    STRIX_CHECK(!out_rot || out_act == Act::BF16, "fwht128_out_swiglu: out_rot F16 output requires BF16 out_act");
+    FAF_CHECK(!out_rot || out_act == Act::BF16, "fwht128_out_swiglu: out_rot F16 output requires BF16 out_act");
     const int64_t es = out_act == Act::BF16 ? 2 : 4;
     ht4_check_no_overlap("fwht128_out_swiglu", "h", h, S * I * es, "y_rot", y_rot, S * 2 * I * 4);
 
@@ -408,17 +408,17 @@ void fwht128_out_swiglu(const float *y_rot, const float *sv, void *h, int64_t S,
         hipLaunchKernelGGL((fwht128_out_swiglu_kernel<float, false>), grid, block, 0, stream, y_rot, sv,
                            static_cast<float *>(h), S, I, ids, E, err, nullptr, false);
     }
-    STRIX_HIP_CHECK_LAUNCH("fwht128_out_swiglu ", act_name(out_act), out_rot ? " +rot_f16" : "", " S=", S, " I=", I);
+    FAF_HIP_CHECK_LAUNCH("fwht128_out_swiglu ", act_name(out_act), out_rot ? " +rot_f16" : "", " S=", S, " I=", I);
 }
 
 void fwht128_out_combine(const float *y_rot, const float *sv, const int32_t *ids, const float *coef, void *y, int64_t M,
                          int64_t A, int64_t E, int64_t N, bool sv_per_expert, Act out_act, uint32_t *err,
                          hipStream_t stream) {
-    STRIX_CHECK(E > 0 && A > 0 && N > 0 && (N % 128) == 0, "fwht128_out_combine: invalid dimensions");
-    STRIX_CHECK(out_act == Act::BF16 || out_act == Act::F32, "fwht128_out_combine: unsupported out_act ",
+    FAF_CHECK(E > 0 && A > 0 && N > 0 && (N % 128) == 0, "fwht128_out_combine: invalid dimensions");
+    FAF_CHECK(out_act == Act::BF16 || out_act == Act::F32, "fwht128_out_combine: unsupported out_act ",
                 (int)out_act);
     if (M <= 0) return;
-    STRIX_CHECK(ids != nullptr && coef != nullptr, "fwht128_out_combine: null ids/coef");
+    FAF_CHECK(ids != nullptr && coef != nullptr, "fwht128_out_combine: null ids/coef");
     ht4_check_aligned16("fwht128_out_combine", "y_rot", y_rot);
     ht4_check_aligned16("fwht128_out_combine", "y", y);
     if (sv != nullptr) ht4_check_aligned16("fwht128_out_combine", "sv", sv);
@@ -441,8 +441,8 @@ void fwht128_out_combine(const float *y_rot, const float *sv, const int32_t *ids
     };
     if (out_act == Act::BF16) launch(static_cast<uint16_t *>(y));
     else launch(static_cast<float *>(y));
-    STRIX_HIP_CHECK_LAUNCH("fwht128_out_combine ", act_name(out_act), sv_per_expert ? " sv_exp" : " sv_shared",
+    FAF_HIP_CHECK_LAUNCH("fwht128_out_combine ", act_name(out_act), sv_per_expert ? " sv_exp" : " sv_shared",
                            " M=", M, " A=", A, " N=", N);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

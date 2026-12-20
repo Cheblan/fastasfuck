@@ -17,8 +17,8 @@
 #include <random>
 #include <vector>
 
-using namespace strix;
-using namespace strix::runtime;
+using namespace faf;
+using namespace faf::runtime;
 
 namespace {
 
@@ -41,7 +41,7 @@ void assert_exact_bytes(const void *a, const void *b, size_t bytes, const char *
     const auto *pb = static_cast<const uint8_t *>(b);
     for (size_t i = 0; i < bytes; ++i) {
         if (pa[i] != pb[i]) {
-            STRIX_FAIL(what, ": byte mismatch at offset ", i, " / ", bytes, " (", (int)pa[i], " vs ", (int)pb[i], ")");
+            FAF_FAIL(what, ": byte mismatch at offset ", i, " / ", bytes, " (", (int)pa[i], " vs ", (int)pb[i], ")");
         }
     }
 }
@@ -61,34 +61,34 @@ void test_pool_lifecycle() {
 
     // 4 pages = 1024 tokens
     KvPagePool pool(spec, 1024, /*precommit=*/true);
-    STRIX_CHECK(pool.total_pages() == 4, "expected 4 pages");
-    STRIX_CHECK(pool.free_pages() == 4, "expected 4 free pages");
-    STRIX_CHECK(pool.page_bytes() > 0, "expected non-zero page_bytes");
+    FAF_CHECK(pool.total_pages() == 4, "expected 4 pages");
+    FAF_CHECK(pool.free_pages() == 4, "expected 4 free pages");
+    FAF_CHECK(pool.page_bytes() > 0, "expected non-zero page_bytes");
 
     std::vector<int32_t> bt_a, bt_b, bt_c;
-    STRIX_CHECK(pool.ensure_pages(bt_a, 512), "alloc 512 for A");
-    STRIX_CHECK(bt_a.size() == 2 && pool.free_pages() == 2, "A should use 2 pages");
-    STRIX_CHECK(pool.ensure_pages(bt_b, 512), "alloc 512 for B");
-    STRIX_CHECK(bt_b.size() == 2 && pool.free_pages() == 0, "B should use 2 pages");
+    FAF_CHECK(pool.ensure_pages(bt_a, 512), "alloc 512 for A");
+    FAF_CHECK(bt_a.size() == 2 && pool.free_pages() == 2, "A should use 2 pages");
+    FAF_CHECK(pool.ensure_pages(bt_b, 512), "alloc 512 for B");
+    FAF_CHECK(bt_b.size() == 2 && pool.free_pages() == 0, "B should use 2 pages");
 
     // Exhaustion: C cannot allocate, pool remains intact
-    STRIX_CHECK(!pool.ensure_pages(bt_c, 1), "pool exhaustion must return false");
-    STRIX_CHECK(bt_c.empty() && pool.free_pages() == 0, "exhausted alloc must not leak");
+    FAF_CHECK(!pool.ensure_pages(bt_c, 1), "pool exhaustion must return false");
+    FAF_CHECK(bt_c.empty() && pool.free_pages() == 0, "exhausted alloc must not leak");
 
     // Refcount test on bt_a[0]
     int32_t p0 = bt_a[0];
     pool.retain_page(p0);
-    STRIX_CHECK(pool.refcount(p0) == 2, "refcount should be 2");
+    FAF_CHECK(pool.refcount(p0) == 2, "refcount should be 2");
     pool.truncate_pages(bt_a, 256);
-    STRIX_CHECK(bt_a.size() == 1 && pool.free_pages() == 1, "truncate 512->256 frees 1 page");
+    FAF_CHECK(bt_a.size() == 1 && pool.free_pages() == 1, "truncate 512->256 frees 1 page");
     pool.release_all(bt_a);
-    STRIX_CHECK(bt_a.empty() && pool.free_pages() == 1, "retained page must stay allocated");
-    STRIX_CHECK(pool.refcount(p0) == 1, "refcount should drop to 1");
+    FAF_CHECK(bt_a.empty() && pool.free_pages() == 1, "retained page must stay allocated");
+    FAF_CHECK(pool.refcount(p0) == 1, "refcount should drop to 1");
     pool.release_page(p0);
-    STRIX_CHECK(pool.free_pages() == 2 && pool.refcount(p0) == 0, "releasing last ref frees page");
+    FAF_CHECK(pool.free_pages() == 2 && pool.refcount(p0) == 0, "releasing last ref frees page");
 
     pool.release_all(bt_b);
-    STRIX_CHECK(pool.free_pages() == 4, "all pages must be returned");
+    FAF_CHECK(pool.free_pages() == 4, "all pages must be returned");
     std::printf("  [PASS] test_pool_lifecycle\n");
 }
 
@@ -112,10 +112,10 @@ void test_shuffled_page_bit_identity_plain() {
 
     // Shuffle page IDs deliberately: allocate 8 pages, keep [6, 1, 7, 3]
     std::vector<int32_t> all_bt;
-    STRIX_CHECK(pool.ensure_pages(all_bt, 2048), "alloc 8 pages");
+    FAF_CHECK(pool.ensure_pages(all_bt, 2048), "alloc 8 pages");
     std::vector<int32_t> bt = {6, 1, 7, 3};
     DeviceBuffer<int32_t> d_bt(bt.size(), "shuffled bt");
-    STRIX_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * sizeof(int32_t), hipMemcpyHostToDevice), "upload bt");
+    FAF_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * sizeof(int32_t), hipMemcpyHostToDevice), "upload bt");
     const int64_t page_stride = static_cast<int64_t>(pool.page_bytes());
 
     // Inputs
@@ -126,15 +126,15 @@ void test_shuffled_page_bit_identity_plain() {
     std::vector<float> h_iqnorm((size_t)IdxD, 1.0f), h_iknorm((size_t)IdxD, 1.0f);
 
     DeviceBuffer<uint16_t> d_proj_lin(h_proj.size(), "proj_lin"), d_proj_pg(h_proj.size(), "proj_pg");
-    STRIX_HIP_CHECK(hipMemcpy(d_proj_lin.get(), h_proj.data(), h_proj.size() * 2, hipMemcpyHostToDevice), "proj_lin");
-    STRIX_HIP_CHECK(hipMemcpy(d_proj_pg.get(), h_proj.data(), h_proj.size() * 2, hipMemcpyHostToDevice), "proj_pg");
+    FAF_HIP_CHECK(hipMemcpy(d_proj_lin.get(), h_proj.data(), h_proj.size() * 2, hipMemcpyHostToDevice), "proj_lin");
+    FAF_HIP_CHECK(hipMemcpy(d_proj_pg.get(), h_proj.data(), h_proj.size() * 2, hipMemcpyHostToDevice), "proj_pg");
 
     DeviceBuffer<float> d_inv(h_inv_freq.size(), "inv_freq");
-    STRIX_HIP_CHECK(hipMemcpy(d_inv.get(), h_inv_freq.data(), h_inv_freq.size() * 4, hipMemcpyHostToDevice), "inv");
+    FAF_HIP_CHECK(hipMemcpy(d_inv.get(), h_inv_freq.data(), h_inv_freq.size() * 4, hipMemcpyHostToDevice), "inv");
 
     auto upload_norm = [](const std::vector<float> &v, const char *name) {
         DeviceBuffer<float> b(v.size(), name);
-        STRIX_HIP_CHECK(hipMemcpy(b.get(), v.data(), v.size() * 4, hipMemcpyHostToDevice), name);
+        FAF_HIP_CHECK(hipMemcpy(b.get(), v.data(), v.size() * 4, hipMemcpyHostToDevice), name);
         return b;
     };
     auto d_qn = upload_norm(h_qnorm, "qn");
@@ -147,7 +147,7 @@ void test_shuffled_page_bit_identity_plain() {
     DeviceBuffer<uint16_t> d_tail_lin(3 * IdxD, "tail_lin"), d_tail_pg(3 * IdxD, "tail_pg");
 
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "stream");
 
     // 1. qk_norm_rope_jobs (linear vs paged)
     {
@@ -204,13 +204,13 @@ void test_shuffled_page_bit_identity_plain() {
     DeviceBuffer<float> d_ws(ws_bytes / 4 + 1, "attn_ws");
     DeviceBuffer<uint16_t> d_out_lin((size_t)(T * Hq * D), "out_lin"), d_out_pg((size_t)(T * Hq * D), "out_pg");
     DeviceBuffer<uint32_t> d_err(3, "attn_err");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "zero err");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "zero err");
 
     auto check_out = [&](const char *label) {
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), label);
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), label);
         std::vector<uint8_t> hl(d_out_lin.size() * 2), hp(d_out_pg.size() * 2);
-        STRIX_HIP_CHECK(hipMemcpy(hl.data(), d_out_lin.get(), hl.size(), hipMemcpyDeviceToHost), "d2h lin");
-        STRIX_HIP_CHECK(hipMemcpy(hp.data(), d_out_pg.get(), hp.size(), hipMemcpyDeviceToHost), "d2h pg");
+        FAF_HIP_CHECK(hipMemcpy(hl.data(), d_out_lin.get(), hl.size(), hipMemcpyDeviceToHost), "d2h lin");
+        FAF_HIP_CHECK(hipMemcpy(hp.data(), d_out_pg.get(), hp.size(), hipMemcpyDeviceToHost), "d2h pg");
         assert_exact_bytes(hl.data(), hp.data(), hl.size(), label);
     };
 
@@ -243,8 +243,8 @@ void test_shuffled_page_bit_identity_plain() {
         h_nsel[(size_t)t] = std::min<int32_t>(5, (int32_t)(t / 4 + 1));
     }
     DeviceBuffer<int32_t> d_sel(h_sel.size(), "sel"), d_nsel(h_nsel.size(), "nsel");
-    STRIX_HIP_CHECK(hipMemcpy(d_sel.get(), h_sel.data(), h_sel.size() * 4, hipMemcpyHostToDevice), "sel");
-    STRIX_HIP_CHECK(hipMemcpy(d_nsel.get(), h_nsel.data(), h_nsel.size() * 4, hipMemcpyHostToDevice), "nsel");
+    FAF_HIP_CHECK(hipMemcpy(d_sel.get(), h_sel.data(), h_sel.size() * 4, hipMemcpyHostToDevice), "sel");
+    FAF_HIP_CHECK(hipMemcpy(d_nsel.get(), h_nsel.data(), h_nsel.size() * 4, hipMemcpyHostToDevice), "nsel");
 
     kernels::attention_gathered(ql, ql + D * 2, d_k_lin.get(), d_v_lin.get(), Cap, as, d_sel.get(), d_nsel.get(),
                                 qsa_k, scale, d_out_lin.get(), d_ws.get(), ws_bytes, d_err.get(), Act, stream);
@@ -264,12 +264,12 @@ void test_shuffled_page_bit_identity_plain() {
     // Check qsa_scores exactness too
     {
         std::vector<float> sl(d_sc_lin.size()), sp(d_sc_pg.size());
-        STRIX_HIP_CHECK(hipMemcpy(sl.data(), d_sc_lin.get(), sl.size() * 4, hipMemcpyDeviceToHost), "sc_lin");
-        STRIX_HIP_CHECK(hipMemcpy(sp.data(), d_sc_pg.get(), sp.size() * 4, hipMemcpyDeviceToHost), "sc_pg");
+        FAF_HIP_CHECK(hipMemcpy(sl.data(), d_sc_lin.get(), sl.size() * 4, hipMemcpyDeviceToHost), "sc_lin");
+        FAF_HIP_CHECK(hipMemcpy(sp.data(), d_sc_pg.get(), sp.size() * 4, hipMemcpyDeviceToHost), "sc_pg");
         assert_exact_bytes(sl.data(), sp.data(), sl.size() * 4, "qsa_scores(plain)");
     }
 
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
     std::printf("  [PASS] test_shuffled_page_bit_identity_plain (0-ULP)\n");
 }
 
@@ -288,17 +288,17 @@ void test_shuffled_page_bit_identity_kv8() {
     KvPagePool pool(spec, 2048, /*precommit=*/true);  // 8 pages
 
     std::vector<int32_t> all_bt;
-    STRIX_CHECK(pool.ensure_pages(all_bt, 2048), "alloc 8 pages");
+    FAF_CHECK(pool.ensure_pages(all_bt, 2048), "alloc 8 pages");
     std::vector<int32_t> bt = {5, 2, 7, 0};
     DeviceBuffer<int32_t> d_bt(bt.size(), "shuffled bt");
-    STRIX_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * sizeof(int32_t), hipMemcpyHostToDevice), "upload bt");
+    FAF_HIP_CHECK(hipMemcpy(d_bt.get(), bt.data(), bt.size() * sizeof(int32_t), hipMemcpyHostToDevice), "upload bt");
     const int64_t page_stride = static_cast<int64_t>(pool.page_bytes());
 
     auto h_q = make_bf16_data((size_t)(T * QStride), 77);
     auto h_kv = make_bf16_data((size_t)(T * 2 * W), 88);
     DeviceBuffer<uint16_t> d_q(h_q.size(), "q"), d_kv(h_kv.size(), "kv");
-    STRIX_HIP_CHECK(hipMemcpy(d_q.get(), h_q.data(), h_q.size() * 2, hipMemcpyHostToDevice), "q");
-    STRIX_HIP_CHECK(hipMemcpy(d_kv.get(), h_kv.data(), h_kv.size() * 2, hipMemcpyHostToDevice), "kv");
+    FAF_HIP_CHECK(hipMemcpy(d_q.get(), h_q.data(), h_q.size() * 2, hipMemcpyHostToDevice), "q");
+    FAF_HIP_CHECK(hipMemcpy(d_kv.get(), h_kv.data(), h_kv.size() * 2, hipMemcpyHostToDevice), "kv");
 
     DeviceBuffer<uint8_t> d_store_lin(kernels::kv8_bytes(Cap, W), "kv8_lin");
     DeviceBuffer<uint8_t> d_tail_lin(kernels::kv8_tail_bytes(W, Act), "tail_lin");
@@ -306,8 +306,8 @@ void test_shuffled_page_bit_identity_kv8() {
     DeviceBuffer<uint32_t> d_err(3, "err");
 
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "zero err");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "stream");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "zero err");
 
     const uint8_t *k_in = reinterpret_cast<const uint8_t *>(d_kv.get());
     const uint8_t *v_in = k_in + (size_t)W * 2;
@@ -324,14 +324,14 @@ void test_shuffled_page_bit_identity_kv8() {
     kernels::kv8_dequant(pool.attn_kv_base(0), kKvPageSize, W, 0, exact_rows, d_sk_pg.get(), d_sv_pg.get(), Act, true,
                          stream, d_bt.get(), page_stride);
 
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "kv8_dequant");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "kv8_dequant");
     {
         std::vector<uint8_t> hl(d_sk_lin.size() * 2), hp(d_sk_pg.size() * 2);
-        STRIX_HIP_CHECK(hipMemcpy(hl.data(), d_sk_lin.get(), hl.size(), hipMemcpyDeviceToHost), "sk_lin");
-        STRIX_HIP_CHECK(hipMemcpy(hp.data(), d_sk_pg.get(), hp.size(), hipMemcpyDeviceToHost), "sk_pg");
+        FAF_HIP_CHECK(hipMemcpy(hl.data(), d_sk_lin.get(), hl.size(), hipMemcpyDeviceToHost), "sk_lin");
+        FAF_HIP_CHECK(hipMemcpy(hp.data(), d_sk_pg.get(), hp.size(), hipMemcpyDeviceToHost), "sk_pg");
         assert_exact_bytes(hl.data(), hp.data(), hl.size(), "kv8_dequant K");
-        STRIX_HIP_CHECK(hipMemcpy(hl.data(), d_sv_lin.get(), hl.size(), hipMemcpyDeviceToHost), "sv_lin");
-        STRIX_HIP_CHECK(hipMemcpy(hp.data(), d_sv_pg.get(), hp.size(), hipMemcpyDeviceToHost), "sv_pg");
+        FAF_HIP_CHECK(hipMemcpy(hl.data(), d_sv_lin.get(), hl.size(), hipMemcpyDeviceToHost), "sv_lin");
+        FAF_HIP_CHECK(hipMemcpy(hp.data(), d_sv_pg.get(), hp.size(), hipMemcpyDeviceToHost), "sv_pg");
         assert_exact_bytes(hl.data(), hp.data(), hl.size(), "kv8_dequant V");
     }
 
@@ -347,10 +347,10 @@ void test_shuffled_page_bit_identity_kv8() {
     DeviceBuffer<uint16_t> d_out_lin((size_t)(T * Hq * D), "out_lin"), d_out_pg((size_t)(T * Hq * D), "out_pg");
 
     auto check_out = [&](const char *label) {
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), label);
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), label);
         std::vector<uint8_t> hl(d_out_lin.size() * 2), hp(d_out_pg.size() * 2);
-        STRIX_HIP_CHECK(hipMemcpy(hl.data(), d_out_lin.get(), hl.size(), hipMemcpyDeviceToHost), "d2h lin");
-        STRIX_HIP_CHECK(hipMemcpy(hp.data(), d_out_pg.get(), hp.size(), hipMemcpyDeviceToHost), "d2h pg");
+        FAF_HIP_CHECK(hipMemcpy(hl.data(), d_out_lin.get(), hl.size(), hipMemcpyDeviceToHost), "d2h lin");
+        FAF_HIP_CHECK(hipMemcpy(hp.data(), d_out_pg.get(), hp.size(), hipMemcpyDeviceToHost), "d2h pg");
         assert_exact_bytes(hl.data(), hp.data(), hl.size(), label);
     };
 
@@ -365,7 +365,7 @@ void test_shuffled_page_bit_identity_kv8() {
                             stream);
     check_out("attention_wmma(kv8)");
 
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
     std::printf("  [PASS] test_shuffled_page_bit_identity_kv8 (0-ULP)\n");
 }
 
@@ -381,29 +381,29 @@ void test_prefix_sharing_and_resurrection() {
     for (int i = 0; i < 512; ++i) toks[(size_t)i] = 1000 + i;
 
     std::vector<int32_t> slot0, slot1, slot2;
-    STRIX_CHECK(pool.ensure_pages(slot0, 512), "alloc slot0");
-    STRIX_CHECK(pool.free_pages() == 2, "2 free after slot0");
+    FAF_CHECK(pool.ensure_pages(slot0, 512), "alloc slot0");
+    FAF_CHECK(pool.free_pages() == 2, "2 free after slot0");
     const uint64_t h = pool.publish_pages(slot0, toks.data(), 2);
-    STRIX_CHECK(h != 0, "publish hash");
+    FAF_CHECK(h != 0, "publish hash");
 
     std::vector<uint64_t> hashes;
     pool.probe_prefix(toks.data(), 512, hashes);
-    STRIX_CHECK(hashes.size() == 2 && hashes[1] == h, "probe_prefix matched 2 pages");
+    FAF_CHECK(hashes.size() == 2 && hashes[1] == h, "probe_prefix matched 2 pages");
 
-    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 2, slot1), "acquire slot1");
-    STRIX_CHECK(slot1 == slot0, "zero-copy same physical pages");
-    STRIX_CHECK(pool.free_pages() == 2, "sharing costs 0 extra pages");
-    STRIX_CHECK(pool.refcount(slot0[0]) == 2 && pool.refcount(slot0[1]) == 2, "refcount == 2");
+    FAF_CHECK(pool.acquire_shared_prefix(toks.data(), 2, slot1), "acquire slot1");
+    FAF_CHECK(slot1 == slot0, "zero-copy same physical pages");
+    FAF_CHECK(pool.free_pages() == 2, "sharing costs 0 extra pages");
+    FAF_CHECK(pool.refcount(slot0[0]) == 2 && pool.refcount(slot0[1]) == 2, "refcount == 2");
 
     pool.release_all(slot0);
-    STRIX_CHECK(pool.refcount(slot1[0]) == 1 && pool.free_pages() == 2, "slot1 still owns");
+    FAF_CHECK(pool.refcount(slot1[0]) == 1 && pool.free_pages() == 2, "slot1 still owns");
 
     pool.release_all(slot1);
-    STRIX_CHECK(pool.free_pages() == 4 && pool.cached_pages() == 2, "cached in free_lru");
+    FAF_CHECK(pool.free_pages() == 4 && pool.cached_pages() == 2, "cached in free_lru");
 
-    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 2, slot2), "resurrect slot2");
-    STRIX_CHECK(pool.free_pages() == 2 && pool.cached_pages() == 0, "resurrected from free_lru");
-    STRIX_CHECK(pool.refcount(slot2[0]) == 1 && pool.refcount(slot2[1]) == 1, "refcount == 1");
+    FAF_CHECK(pool.acquire_shared_prefix(toks.data(), 2, slot2), "resurrect slot2");
+    FAF_CHECK(pool.free_pages() == 2 && pool.cached_pages() == 0, "resurrected from free_lru");
+    FAF_CHECK(pool.refcount(slot2[0]) == 1 && pool.refcount(slot2[1]) == 1, "refcount == 1");
     pool.release_all(slot2);
     std::printf("  [PASS] test_prefix_sharing_and_resurrection\n");
 }
@@ -416,13 +416,13 @@ void test_republish_prefix() {
     KvPagePool pool(spec, n, false);
     std::vector<int32_t> ids(n), bt, hit;
     for (int64_t i = 0; i < n; ++i) ids[(size_t)i] = (int32_t)i;
-    STRIX_CHECK(pool.ensure_pages(bt, n), "allocate prefix");
+    FAF_CHECK(pool.ensure_pages(bt, n), "allocate prefix");
     const auto check = [&](int64_t count) {
         uint64_t h = 0;
         for (int64_t i = 0; i < count; ++i)
             h = KvPagePool::hash_page(h, ids.data() + i * kKvPageSize);
-        STRIX_CHECK(pool.publish_pages(bt, ids.data(), count) == h, "wrong chain hash for ", count, " pages");
-        STRIX_CHECK(pool.acquire_shared_prefix(ids.data(), count, hit) && (int64_t)hit.size() == count &&
+        FAF_CHECK(pool.publish_pages(bt, ids.data(), count) == h, "wrong chain hash for ", count, " pages");
+        FAF_CHECK(pool.acquire_shared_prefix(ids.data(), count, hit) && (int64_t)hit.size() == count &&
                         std::equal(hit.begin(), hit.end(), bt.begin()),
                     "prefix acquisition mismatch");
         pool.release_all(hit);
@@ -432,9 +432,9 @@ void test_republish_prefix() {
     const auto old = ids;
     ids[kKvPageSize - 1] = -1;  // later pages are identical but have different ancestors
     check(pages);
-    STRIX_CHECK(!pool.acquire_shared_prefix(old.data(), pages, hit), "stale prefix still indexed");
+    FAF_CHECK(!pool.acquire_shared_prefix(old.data(), pages, hit), "stale prefix still indexed");
     pool.release_all(bt);
-    STRIX_CHECK(pool.ensure_pages(bt, n), "reuse evicted pages");
+    FAF_CHECK(pool.ensure_pages(bt, n), "reuse evicted pages");
     check(pages);
     pool.release_all(bt);
     std::printf("  [PASS] test_republish_prefix\n");
@@ -449,36 +449,36 @@ void test_cow_ensure_private_page() {
     KvPagePool pool(spec, /*pool_capacity_tokens=*/1024, /*precommit=*/false);
 
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "stream");
 
     std::vector<int32_t> toks(256, 42);
     std::vector<int32_t> slot0, slot1;
-    STRIX_CHECK(pool.ensure_pages(slot0, 256), "alloc slot0");
+    FAF_CHECK(pool.ensure_pages(slot0, 256), "alloc slot0");
     std::vector<uint8_t> pattern(pool.page_bytes());
     for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = (uint8_t)(i * 131 + 7);
-    STRIX_HIP_CHECK(hipMemcpyAsync(pool.slab_base() + (size_t)slot0[0] * pool.page_bytes(), pattern.data(),
+    FAF_HIP_CHECK(hipMemcpyAsync(pool.slab_base() + (size_t)slot0[0] * pool.page_bytes(), pattern.data(),
                                    pattern.size(), hipMemcpyHostToDevice, stream),
                     "h2d pattern");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
     pool.publish_pages(slot0, toks.data(), 1);
-    STRIX_CHECK(pool.acquire_shared_prefix(toks.data(), 1, slot1), "acquire slot1");
-    STRIX_CHECK(pool.refcount(slot0[0]) == 2, "refcount == 2");
+    FAF_CHECK(pool.acquire_shared_prefix(toks.data(), 1, slot1), "acquire slot1");
+    FAF_CHECK(pool.refcount(slot0[0]) == 2, "refcount == 2");
 
     const int32_t shared_pid = slot0[0];
     bool replaced = false;
-    STRIX_CHECK(pool.ensure_private_page(slot1, 0, stream, &replaced), "CoW");
-    STRIX_CHECK(replaced && slot1[0] != shared_pid, "CoW allocated new page");
-    STRIX_CHECK(pool.refcount(shared_pid) == 1 && pool.refcount(slot1[0]) == 1, "both private");
+    FAF_CHECK(pool.ensure_private_page(slot1, 0, stream, &replaced), "CoW");
+    FAF_CHECK(replaced && slot1[0] != shared_pid, "CoW allocated new page");
+    FAF_CHECK(pool.refcount(shared_pid) == 1 && pool.refcount(slot1[0]) == 1, "both private");
 
     std::vector<uint8_t> got(pool.page_bytes());
-    STRIX_HIP_CHECK(hipMemcpy(got.data(), pool.slab_base() + (size_t)slot1[0] * pool.page_bytes(), got.size(),
+    FAF_HIP_CHECK(hipMemcpy(got.data(), pool.slab_base() + (size_t)slot1[0] * pool.page_bytes(), got.size(),
                               hipMemcpyDeviceToHost),
                     "d2h cow");
     assert_exact_bytes(pattern.data(), got.data(), got.size(), "cow_page_copy");
 
     pool.release_all(slot0);
     pool.release_all(slot1);
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
     std::printf("  [PASS] test_cow_ensure_private_page\n");
 }
 
@@ -491,11 +491,11 @@ void test_pool_exhaustion_no_crash() {
     KvPagePool pool(spec, /*pool_capacity_tokens=*/1024, /*precommit=*/false);
 
     std::vector<int32_t> slot0, slot1;
-    STRIX_CHECK(pool.ensure_pages(slot0, 768), "slot0 takes 3 pages");
-    STRIX_CHECK(!pool.ensure_pages(slot1, 512), "slot1 cannot take 2 pages when 1 free");
-    STRIX_CHECK(slot1.empty() && pool.free_pages() == 1, "slot1 unchanged on failure");
+    FAF_CHECK(pool.ensure_pages(slot0, 768), "slot0 takes 3 pages");
+    FAF_CHECK(!pool.ensure_pages(slot1, 512), "slot1 cannot take 2 pages when 1 free");
+    FAF_CHECK(slot1.empty() && pool.free_pages() == 1, "slot1 unchanged on failure");
     pool.release_all(slot0);
-    STRIX_CHECK(pool.free_pages() == 4, "all 4 free after release");
+    FAF_CHECK(pool.free_pages() == 4, "all 4 free after release");
     std::printf("  [PASS] test_pool_exhaustion_no_crash\n");
 }
 

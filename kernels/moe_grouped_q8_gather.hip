@@ -1,6 +1,6 @@
 #include "kernels/moe_grouped_impl.hiph"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 void linear_q8_experts_gather_grouped(const void *x, const Q8DeviceView &w, int64_t E, const void *ws,
                                       size_t ws_bytes, int64_t M, int64_t A, void *y, Act act, MoeMath math,
@@ -10,4 +10,4 @@ void linear_q8_experts_gather_grouped(const void *x, const Q8DeviceView &w, int6
 }
 
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -21,7 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Bytes of FP32 partials hc_mix_down_wmma needs for T tokens and R = r (+ H) weight rows.
 size_t hc_wmma_workspace_bytes(int64_t T, int64_t H, int64_t R);
@@ -46,4 +46,4 @@ void hc_mix_up_wmma(const float *h, const Q4ChunkMajorView &w_up, const void *x,
 void hc_mix_up_wmma(const float *h, const Q8ChunkMajorView &w_up, const void *x, const float *norm_w, const float *inv,
                     int64_t T, int64_t H, int64_t d, void *u, Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

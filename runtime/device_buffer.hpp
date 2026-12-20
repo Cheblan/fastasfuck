@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Live GPU-visible allocations (DeviceBuffer and PinnedHostBuffer; on gfx1151 both come out of GTT, i.e. system
 // RAM), summed per name category: the name up to its first digit or quote ("K cache 12" -> "K cache"), so a
@@ -32,7 +32,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mu());
             for (const auto &kv : map()) {
-                STRIX_CHECK(kv.second >= 0, "GpuMemoryTally: category '", kv.first, "' holds ", kv.second,
+                FAF_CHECK(kv.second >= 0, "GpuMemoryTally: category '", kv.first, "' holds ", kv.second,
                             " bytes, expected >= 0 (a free counted twice?)");
                 if (kv.second > 0) out.emplace_back(kv.first, kv.second);
             }
@@ -65,9 +65,9 @@ class DeviceBuffer {
 public:
     DeviceBuffer() = default;
     DeviceBuffer(size_t n, std::string name) : n_(n), name_(std::move(name)) {
-        STRIX_CHECK(n > 0, "device buffer '", name_, "' requested with 0 elements");
-        STRIX_CHECK(n <= SIZE_MAX / sizeof(T), "device buffer '", name_, "': ", n, " elements overflow size_t");
-        STRIX_HIP_CHECK(hipMalloc(&ptr_, n * sizeof(T)), "allocating device buffer '", name_, "', ", n, " x ",
+        FAF_CHECK(n > 0, "device buffer '", name_, "' requested with 0 elements");
+        FAF_CHECK(n <= SIZE_MAX / sizeof(T), "device buffer '", name_, "': ", n, " elements overflow size_t");
+        FAF_HIP_CHECK(hipMalloc(&ptr_, n * sizeof(T)), "allocating device buffer '", name_, "', ", n, " x ",
                         sizeof(T), " B = ", n * sizeof(T), " bytes");
         GpuMemoryTally::add(name_, (int64_t)(n * sizeof(T)));
     }
@@ -96,20 +96,20 @@ public:
     DeviceBuffer &operator=(const DeviceBuffer &) = delete;
 
     T *get() const {
-        STRIX_CHECK(ptr_ != nullptr, "device buffer '", name_, "' is empty (moved-from or default-constructed)");
+        FAF_CHECK(ptr_ != nullptr, "device buffer '", name_, "' is empty (moved-from or default-constructed)");
         return ptr_;
     }
     size_t size() const { return n_; }
     const std::string &name() const { return name_; }
 
     void upload(const std::vector<T> &host) {
-        STRIX_CHECK(host.size() == n_, "upload to '", name_, "': host has ", host.size(), " elements, buffer has ", n_);
-        STRIX_HIP_CHECK(hipMemcpy(get(), host.data(), n_ * sizeof(T), hipMemcpyHostToDevice), "upload to '", name_,
+        FAF_CHECK(host.size() == n_, "upload to '", name_, "': host has ", host.size(), " elements, buffer has ", n_);
+        FAF_HIP_CHECK(hipMemcpy(get(), host.data(), n_ * sizeof(T), hipMemcpyHostToDevice), "upload to '", name_,
                         "', ", n_ * sizeof(T), " bytes");
     }
     std::vector<T> to_host() const {
         std::vector<T> host(n_);
-        STRIX_HIP_CHECK(hipMemcpy(host.data(), get(), n_ * sizeof(T), hipMemcpyDeviceToHost), "download of '", name_,
+        FAF_HIP_CHECK(hipMemcpy(host.data(), get(), n_ * sizeof(T), hipMemcpyDeviceToHost), "download of '", name_,
                         "', ", n_ * sizeof(T), " bytes");
         return host;
     }
@@ -133,8 +133,8 @@ class PinnedHostBuffer {
 public:
     PinnedHostBuffer() = default;
     PinnedHostBuffer(size_t bytes, std::string name) : bytes_(bytes), name_(std::move(name)) {
-        STRIX_CHECK(bytes > 0, "pinned host buffer '", name_, "' requested with 0 bytes");
-        STRIX_HIP_CHECK(hipHostMalloc(&ptr_, bytes, hipHostMallocDefault), "allocating pinned host buffer '", name_,
+        FAF_CHECK(bytes > 0, "pinned host buffer '", name_, "' requested with 0 bytes");
+        FAF_HIP_CHECK(hipHostMalloc(&ptr_, bytes, hipHostMallocDefault), "allocating pinned host buffer '", name_,
                         "', ", bytes, " bytes");
         GpuMemoryTally::add(name_ + " (pinned host)", (int64_t)bytes);
     }
@@ -169,4 +169,4 @@ private:
     std::string name_;
 };
 
-}  // namespace strix
+}  // namespace faf

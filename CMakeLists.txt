@@ -8,18 +8,18 @@ cmake_minimum_required(VERSION 3.28)
 # -DSTRIX_ROCM_ROOT=PATH or the STRIX_ROCM_ROOT environment variable; defaults to Arch Linux native /opt/rocm.
 # The compiler follows from it (lib/llvm/bin/clang++) unless CMAKE_CXX_COMPILER is given.
 if(NOT "$ENV{STRIX_ROCM_ROOT}" STREQUAL "")
-    set(strix_rocm_default "$ENV{STRIX_ROCM_ROOT}")
-    set(strix_rocm_from "the STRIX_ROCM_ROOT environment variable")
+    set(faf_rocm_default "$ENV{STRIX_ROCM_ROOT}")
+    set(faf_rocm_from "the STRIX_ROCM_ROOT environment variable")
 elseif(EXISTS "/opt/rocm/include/hip/hip_runtime.h")
-    set(strix_rocm_default "/opt/rocm")
-    set(strix_rocm_from "native system /opt/rocm")
+    set(faf_rocm_default "/opt/rocm")
+    set(faf_rocm_from "native system /opt/rocm")
 else()
-    set(strix_rocm_default "$ENV{HOME}/tools/therock-tarball/install")
-    set(strix_rocm_from "the default")
+    set(faf_rocm_default "$ENV{HOME}/tools/therock-tarball/install")
+    set(faf_rocm_from "the default")
 endif()
-set(STRIX_ROCM_ROOT "${strix_rocm_default}" CACHE PATH "ROCm install (its clang builds everything)")
+set(STRIX_ROCM_ROOT "${faf_rocm_default}" CACHE PATH "ROCm install (its clang builds everything)")
 if(NOT EXISTS "${STRIX_ROCM_ROOT}/include/hip/hip_runtime.h")
-    message(FATAL_ERROR "STRIX_ROCM_ROOT=${STRIX_ROCM_ROOT} (from ${strix_rocm_from} or the cache) has no "
+    message(FATAL_ERROR "STRIX_ROCM_ROOT=${STRIX_ROCM_ROOT} (from ${faf_rocm_from} or the cache) has no "
                         "include/hip/hip_runtime.h. Install native Arch Linux packages (pacman -S rocm-hip-sdk) or point at yours with "
                         "-DSTRIX_ROCM_ROOT=PATH or the STRIX_ROCM_ROOT environment variable.")
 endif()
@@ -49,13 +49,13 @@ if(STRIX_GCC_INSTALL_DIR)
                             "prints a file in it)")
     endif()
     set(CMAKE_CXX_FLAGS "$ENV{CXXFLAGS} --gcc-install-dir=${STRIX_GCC_INSTALL_DIR}")
-    set(strix_stdlib_from "STRIX_GCC_INSTALL_DIR=${STRIX_GCC_INSTALL_DIR}")
+    set(faf_stdlib_from "STRIX_GCC_INSTALL_DIR=${STRIX_GCC_INSTALL_DIR}")
 elseif(EXISTS "${STRIX_BREW_CXX_INCLUDE}/vector")
     set(CMAKE_CXX_FLAGS "$ENV{CXXFLAGS} -isystem${STRIX_BREW_CXX_INCLUDE} -isystem${STRIX_BREW_CXX_INCLUDE}/x86_64-pc-linux-gnu")
     set(CMAKE_EXE_LINKER_FLAGS "-L${STRIX_BREW_GCC_ROOT}/lib/gcc/15")
-    set(strix_stdlib_from "Linuxbrew gcc-15 at ${STRIX_BREW_GCC_ROOT}")
+    set(faf_stdlib_from "Linuxbrew gcc-15 at ${STRIX_BREW_GCC_ROOT}")
 else()
-    set(strix_stdlib_from "the GCC install clang found")
+    set(faf_stdlib_from "the GCC install clang found")
 endif()
 
 project(strix-infer LANGUAGES C CXX)
@@ -73,8 +73,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # shipping target; gfx1100 exists only as a local dev-loop build for
 # correctness checks (xtx-dev preset).
 set(STRIX_GPU_ARCH "gfx1151" CACHE STRING "Device code target (gfx1151 ships; gfx1100 = local dev only)")
-string(FIND "${CMAKE_CXX_COMPILER}" "${STRIX_ROCM_ROOT}/" strix_compiler_at)
-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT strix_compiler_at EQUAL 0)
+string(FIND "${CMAKE_CXX_COMPILER}" "${STRIX_ROCM_ROOT}/" faf_compiler_at)
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT faf_compiler_at EQUAL 0)
     message(FATAL_ERROR "CMAKE_CXX_COMPILER must be the ROCm clang under STRIX_ROCM_ROOT=${STRIX_ROCM_ROOT} "
                         "(got ${CMAKE_CXX_COMPILER}, ${CMAKE_CXX_COMPILER_ID}). If you changed STRIX_ROCM_ROOT, "
                         "delete the build directory (${CMAKE_BINARY_DIR}): it keeps the compiler of its first configure.")
@@ -96,14 +96,14 @@ int main() { return 0; }" STRIX_HOST_STDLIB_OK)
 unset(CMAKE_REQUIRED_INCLUDES)
 unset(CMAKE_REQUIRED_DEFINITIONS)
 if(NOT STRIX_HOST_STDLIB_OK)
-    separate_arguments(strix_flags UNIX_COMMAND "${CMAKE_CXX_FLAGS}")
+    separate_arguments(faf_flags UNIX_COMMAND "${CMAKE_CXX_FLAGS}")
     execute_process(COMMAND ${CMAKE_COMMAND} -E echo "#include <version>\n_GLIBCXX_RELEASE"
-                    COMMAND ${CMAKE_CXX_COMPILER} ${strix_flags} -std=c++20 -x c++ -E -P -
-                    OUTPUT_VARIABLE strix_glibcxx ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
-    string(REGEX MATCH "[0-9]+$" strix_glibcxx "${strix_glibcxx}")
+                    COMMAND ${CMAKE_CXX_COMPILER} ${faf_flags} -std=c++20 -x c++ -E -P -
+                    OUTPUT_VARIABLE faf_glibcxx ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+    string(REGEX MATCH "[0-9]+$" faf_glibcxx "${faf_glibcxx}")
     message(FATAL_ERROR "The ROCm clang (${CMAKE_CXX_COMPILER}) can't compile the HIP headers followed by <chrono>, "
-                        "<memory>, <string>, <thread> from the host C++ stdlib it uses (${strix_stdlib_from}; "
-                        "libstdc++ release '${strix_glibcxx}'). GCC 13-16 are known to work; a newer one may not yet. "
+                        "<memory>, <string>, <thread> from the host C++ stdlib it uses (${faf_stdlib_from}; "
+                        "libstdc++ release '${faf_glibcxx}'). GCC 13-16 are known to work; a newer one may not yet. "
                         "Install an older GCC next to your system's and point at it, e.g. "
                         "-DSTRIX_GCC_INSTALL_DIR=/usr/lib/gcc/x86_64-pc-linux-gnu/15 (the directory of "
                         "`g++-15 -print-libgcc-file-name`). The compiler errors are in "
@@ -112,14 +112,14 @@ endif()
 
 find_library(STRIX_HIP_LIB amdhip64 PATHS "${STRIX_ROCM_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 
-add_library(strix_rocm INTERFACE)
-target_include_directories(strix_rocm SYSTEM INTERFACE "${STRIX_ROCM_ROOT}/include")
-target_compile_definitions(strix_rocm INTERFACE __HIP_PLATFORM_AMD__)
-target_link_libraries(strix_rocm INTERFACE "${STRIX_HIP_LIB}")
-target_link_options(strix_rocm INTERFACE "-Wl,-rpath,${STRIX_ROCM_ROOT}/lib")
+add_library(faf_rocm INTERFACE)
+target_include_directories(faf_rocm SYSTEM INTERFACE "${STRIX_ROCM_ROOT}/include")
+target_compile_definitions(faf_rocm INTERFACE __HIP_PLATFORM_AMD__)
+target_link_libraries(faf_rocm INTERFACE "${STRIX_HIP_LIB}")
+target_link_options(faf_rocm INTERFACE "-Wl,-rpath,${STRIX_ROCM_ROOT}/lib")
 
 # Mark a target's .hip sources for device compilation.
-function(strix_hip_sources target)
+function(faf_hip_sources target)
     foreach(src IN LISTS ARGN)
         set_source_files_properties(${src} PROPERTIES
             LANGUAGE CXX
@@ -141,7 +141,7 @@ endif()
 
 # --- targets -------------------------------------------------------------------
 find_package(Threads REQUIRED)
-add_library(strix_formats STATIC
+add_library(faf_formats STATIC
     formats/safetensors.cpp
     formats/q4.cpp
     formats/q5.cpp
@@ -154,45 +154,45 @@ add_library(strix_formats STATIC
     formats/convert_qwen4exp.cpp
     formats/convert_qwen4moe.cpp
     formats/convert_mistral5.cpp)
-target_include_directories(strix_formats PUBLIC "${CMAKE_SOURCE_DIR}")
-target_link_libraries(strix_formats PUBLIC Threads::Threads)
+target_include_directories(faf_formats PUBLIC "${CMAKE_SOURCE_DIR}")
+target_link_libraries(faf_formats PUBLIC Threads::Threads)
 
 add_executable(convert_qwen4exp tools/convert_qwen4exp.cpp)
 target_sources(convert_qwen4exp PRIVATE serve/json.cpp)  # --vision: config.json's vision_config (json.cpp is self-contained)
-target_link_libraries(convert_qwen4exp PRIVATE strix_formats)
+target_link_libraries(convert_qwen4exp PRIVATE faf_formats)
 
 add_executable(convert_qwen4moe tools/convert_qwen4moe.cpp)
 target_sources(convert_qwen4moe PRIVATE serve/json.cpp)
-target_link_libraries(convert_qwen4moe PRIVATE strix_formats)
+target_link_libraries(convert_qwen4moe PRIVATE faf_formats)
 
 add_executable(convert_mistral5 tools/convert_mistral5.cpp)
 target_sources(convert_mistral5 PRIVATE serve/json.cpp)
-target_link_libraries(convert_mistral5 PRIVATE strix_formats)
+target_link_libraries(convert_mistral5 PRIVATE faf_formats)
 
 add_executable(convert_ngram_table tools/convert_ngram_table.cpp)
-target_link_libraries(convert_ngram_table PRIVATE strix_formats)
+target_link_libraries(convert_ngram_table PRIVATE faf_formats)
 
 add_executable(inspect_faf tools/inspect_faf.cpp)
-target_link_libraries(inspect_faf PRIVATE strix_formats)
+target_link_libraries(inspect_faf PRIVATE faf_formats)
 
 add_executable(extract_faf_experts tools/extract_faf_experts.cpp)
-target_link_libraries(extract_faf_experts PRIVATE strix_formats)
+target_link_libraries(extract_faf_experts PRIVATE faf_formats)
 
 
 
-add_library(strix_runtime STATIC
+add_library(faf_runtime STATIC
     runtime/kv_page_pool.cpp
     runtime/ple_hash.cpp)
-target_include_directories(strix_runtime PUBLIC "${CMAKE_SOURCE_DIR}")
-target_link_libraries(strix_runtime PUBLIC strix_formats strix_rocm Threads::Threads)
+target_include_directories(faf_runtime PUBLIC "${CMAKE_SOURCE_DIR}")
+target_link_libraries(faf_runtime PUBLIC faf_formats faf_rocm Threads::Threads)
 
 
 # The int8 n-gram table from convert_ngram_table's BF16 one (the published table is made this way).
 add_executable(transcode_ngram_table tools/transcode_ngram_table.cpp)
-target_link_libraries(transcode_ngram_table PRIVATE strix_model)
+target_link_libraries(transcode_ngram_table PRIVATE faf_model)
 
-add_library(strix_kernels STATIC)
-strix_hip_sources(strix_kernels kernels/norm.hip kernels/embedding.hip kernels/linear.hip kernels/linear_q4.hip kernels/linear_q5.hip kernels/linear_q6.hip kernels/linear_q8.hip
+add_library(faf_kernels STATIC)
+faf_hip_sources(faf_kernels kernels/norm.hip kernels/embedding.hip kernels/linear.hip kernels/linear_q4.hip kernels/linear_q5.hip kernels/linear_q6.hip kernels/linear_q8.hip
     kernels/swiglu.hip kernels/rope.hip kernels/attention_gqa.hip kernels/gdn.hip
     kernels/residual.hip kernels/ablit.hip kernels/moe_router.hip
     kernels/moe_grouped.hip
@@ -209,8 +209,8 @@ strix_hip_sources(strix_kernels kernels/norm.hip kernels/embedding.hip kernels/l
     kernels/fwht.hip kernels/linear_ht4.hip kernels/moe_ht4.hip
     kernels/moe_mxfp4.hip kernels/wide_residual.hip kernels/dsa_indexer.hip kernels/attention_mqa.hip
     kernels/clamped_relu2.hip kernels/gdp.hip)
-target_include_directories(strix_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
-target_link_libraries(strix_kernels PUBLIC strix_rocm strix_formats)
+target_include_directories(faf_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
+target_link_libraries(faf_kernels PUBLIC faf_rocm faf_formats)
 
 # QTIP HT4 trellis encoders (tools/quantize_qwen_ht4.py's backend; never linked into the engine). The HIP
 # encoder's byte-exactness contract with the CPU reference rests on libstdc++ 16 nth_element permutation and
@@ -225,27 +225,27 @@ add_library(ht_trellis_hip SHARED EXCLUDE_FROM_ALL tools/ht_trellis/ht_trellis_h
 set_source_files_properties(tools/ht_trellis/ht_trellis_hip.hip PROPERTIES
     LANGUAGE CXX
     COMPILE_OPTIONS "-x;hip;${ht4_offload_flags};--rocm-path=${STRIX_ROCM_ROOT}")
-target_link_libraries(ht_trellis_hip PRIVATE strix_rocm)
+target_link_libraries(ht_trellis_hip PRIVATE faf_rocm)
 target_compile_options(ht_trellis_hip PRIVATE -fno-fast-math -ffp-contract=off)
 add_library(ht_trellis_cpu SHARED EXCLUDE_FROM_ALL tools/ht_trellis/ht_trellis.cpp)
 target_compile_options(ht_trellis_cpu PRIVATE -ffp-contract=off -fopenmp)
 target_link_options(ht_trellis_cpu PRIVATE -fopenmp)
 
-add_library(strix_model STATIC runtime/qwen4exp.cpp runtime/qwen4moe.cpp runtime/mistral5.cpp runtime/vision_tower.cpp
+add_library(faf_model STATIC runtime/qwen4exp.cpp runtime/qwen4moe.cpp runtime/mistral5.cpp runtime/vision_tower.cpp
     runtime/head_build.cpp
     runtime/faf_loader.cpp runtime/ngram_rows.cpp runtime/ngram_table.cpp runtime/act_pca.cpp)
-target_link_libraries(strix_model PUBLIC strix_kernels strix_formats strix_runtime)
+target_link_libraries(faf_model PUBLIC faf_kernels faf_formats faf_runtime)
 # ROCTX ranges (common/trace.hpp) for profiler timelines - off in every shipping build.
 option(STRIX_ROCTX "Compile in ROCTX ranges (forward / layer / sublayer) for rocprofv3 --marker-trace" OFF)
 if(STRIX_ROCTX)
     find_package(rocprofiler-sdk-roctx REQUIRED PATHS "${STRIX_ROCM_ROOT}/lib/cmake" NO_DEFAULT_PATH)
-    target_link_libraries(strix_model PUBLIC rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
-    target_compile_definitions(strix_model PUBLIC STRIX_ROCTX=1)
+    target_link_libraries(faf_model PUBLIC rocprofiler-sdk-roctx::rocprofiler-sdk-roctx)
+    target_compile_definitions(faf_model PUBLIC STRIX_ROCTX=1)
 endif()
 
 
 # Serving: host-only pieces - JSON, tokenizer, chat template, ...
-add_library(strix_serve STATIC
+add_library(faf_serve STATIC
     serve/json.cpp
     serve/grammar.cpp
     serve/json_schema.cpp
@@ -276,95 +276,95 @@ add_library(strix_serve STATIC
     serve/lm_head_lora.cpp
     serve/anthropic_api.cpp
     serve/mtp_calib.cpp)
-target_include_directories(strix_serve PUBLIC "${CMAKE_SOURCE_DIR}")
-target_include_directories(strix_serve SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib"
+target_include_directories(faf_serve PUBLIC "${CMAKE_SOURCE_DIR}")
+target_include_directories(faf_serve SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib"
                                              "${CMAKE_SOURCE_DIR}/third_party/stb")
-target_link_libraries(strix_serve PUBLIC strix_formats Threads::Threads strix_stb_impl strix_webp)
+target_link_libraries(faf_serve PUBLIC faf_formats Threads::Threads faf_stb_impl faf_webp)
 
 # The vendored stb implementations, compiled once (third_party/stb/README.md). The test-only define
 # additionally compiles stb_image_write's (the tests' encode side; the engine never links it).
-add_library(strix_stb_impl STATIC third_party/stb_impl/stb_impl.cpp)
-target_include_directories(strix_stb_impl PUBLIC "${CMAKE_SOURCE_DIR}/third_party/stb")
-target_compile_definitions(strix_stb_impl PRIVATE STRIX_STB_IMPL_TEST_ONLY)
+add_library(faf_stb_impl STATIC third_party/stb_impl/stb_impl.cpp)
+target_include_directories(faf_stb_impl PUBLIC "${CMAKE_SOURCE_DIR}/third_party/stb")
+target_compile_definitions(faf_stb_impl PRIVATE FAF_STB_IMPL_TEST_ONLY)
 set_source_files_properties(third_party/stb_impl/stb_impl.cpp PROPERTIES COMPILE_OPTIONS
     "-Wno-missing-field-initializers")  # the vendored headers' own designated-init style (unmodified)
 
 # The vendored libwebp decoder (third_party/libwebp/README.strix.md): exactly the decoder subset of libwebp 1.6.0's
 # own makefile.unix lists, x86 only, unmodified, built as C11.
-file(GLOB strix_webp_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/third_party/libwebp/src/*/*.c")
-add_library(strix_webp STATIC ${strix_webp_sources})
-target_include_directories(strix_webp SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/third_party/libwebp")
-set_target_properties(strix_webp PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
-target_compile_options(strix_webp PRIVATE -O2 -w)  # third-party code kept unmodified, warnings included
+file(GLOB faf_webp_sources CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/third_party/libwebp/src/*/*.c")
+add_library(faf_webp STATIC ${faf_webp_sources})
+target_include_directories(faf_webp SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/third_party/libwebp")
+set_target_properties(faf_webp PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+target_compile_options(faf_webp PRIVATE -O2 -w)  # third-party code kept unmodified, warnings included
 
-# The server on the real model (HIP runtime via strix_model).
-add_library(strix_serve_model STATIC serve/qwen_session_backend.cpp serve/mistral5_backend.cpp)
-target_link_libraries(strix_serve_model PUBLIC strix_serve strix_model)
+# The server on the real model (HIP runtime via faf_model).
+add_library(faf_serve_model STATIC serve/qwen_session_backend.cpp serve/mistral5_backend.cpp)
+target_link_libraries(faf_serve_model PUBLIC faf_serve faf_model)
 
 
 # Streamed tool calls against the buffered parser, host only (no model, no GPU; the model's tokenizer.json):
-function(strix_add_exe name)
+function(faf_add_exe name)
     add_executable(${name} tools/${name}.cpp)
     target_link_libraries(${name} PRIVATE ${ARGN})
 endfunction()
 
 # check_stream_calls <tokenizer.json> [random cases] [seed].
-strix_add_exe(check_stream_calls strix_serve)
-strix_add_exe(test_token_mask strix_serve)
-strix_add_exe(test_tokenizer strix_serve)
-strix_add_exe(bench_token_mask strix_serve)
-strix_add_exe(test_online_mtp_lut strix_serve)
-strix_add_exe(test_leviathan_sampler strix_serve)
-strix_add_exe(bench_logprob strix_serve)
-strix_add_exe(test_vocab_filter strix_serve)
+faf_add_exe(check_stream_calls faf_serve)
+faf_add_exe(test_token_mask faf_serve)
+faf_add_exe(test_tokenizer faf_serve)
+faf_add_exe(bench_token_mask faf_serve)
+faf_add_exe(test_online_mtp_lut faf_serve)
+faf_add_exe(test_leviathan_sampler faf_serve)
+faf_add_exe(bench_logprob faf_serve)
+faf_add_exe(test_vocab_filter faf_serve)
 # test_lm_head_lora --adapter <peft dir> --d <hidden size> [--ref <tools/lm_head_lora_ref.py's file>].
-strix_add_exe(test_lm_head_lora strix_serve)
-strix_add_exe(test_prompt_cache strix_serve)
-strix_add_exe(test_arbiter_prefill strix_serve)
-strix_add_exe(bench_arbiter_prefill strix_serve)
-strix_add_exe(test_server_config strix_serve)
+faf_add_exe(test_lm_head_lora faf_serve)
+faf_add_exe(test_prompt_cache faf_serve)
+faf_add_exe(test_arbiter_prefill faf_serve)
+faf_add_exe(bench_arbiter_prefill faf_serve)
+faf_add_exe(test_server_config faf_serve)
 target_compile_definitions(test_server_config PRIVATE STRIX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-strix_add_exe(test_log strix_serve)
-strix_add_exe(test_think_nudge strix_serve)
-strix_add_exe(test_chat_template strix_serve)
-strix_add_exe(test_anthropic_api strix_serve)
-strix_add_exe(test_suffix_draft strix_serve)
-strix_add_exe(test_suffix_engine strix_serve)
-strix_add_exe(bench_suffix_replay strix_serve)
-strix_add_exe(test_responses_api strix_serve)
+faf_add_exe(test_log faf_serve)
+faf_add_exe(test_think_nudge faf_serve)
+faf_add_exe(test_chat_template faf_serve)
+faf_add_exe(test_anthropic_api faf_serve)
+faf_add_exe(test_suffix_draft faf_serve)
+faf_add_exe(test_suffix_engine faf_serve)
+faf_add_exe(bench_suffix_replay faf_serve)
+faf_add_exe(test_responses_api faf_serve)
 target_include_directories(test_responses_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
-strix_add_exe(test_messages_api strix_serve)
+faf_add_exe(test_messages_api faf_serve)
 target_include_directories(test_messages_api SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/cpp-httplib")
-strix_add_exe(fastasfuck_server strix_serve_model)
-strix_add_exe(test_split_invariance strix_serve_model)
-strix_add_exe(test_vision_batchable_edge_cases strix_serve_model)
-strix_add_exe(eval_ppl_kld strix_serve_model)
-strix_add_exe(eval_href_faf strix_serve_model)
-strix_add_exe(test_linear_q6 strix_kernels strix_formats)
-strix_add_exe(test_linear_wmma_packed strix_kernels strix_formats)
-strix_add_exe(bench_wmma_packed strix_kernels strix_formats)
-strix_add_exe(bench_ht4_prefill strix_kernels strix_formats)
-strix_add_exe(bench_dsa_idx strix_kernels strix_formats)
-strix_add_exe(bench_dsa_attn strix_kernels strix_formats)
-strix_add_exe(bench_hc strix_kernels strix_formats)
-strix_add_exe(test_mistral5_kernels strix_kernels strix_formats)
-strix_add_exe(test_mistral5_paged_kv strix_serve_model)
-strix_add_exe(test_mistral5_runtime strix_serve_model)
-strix_add_exe(test_mistral5_serve strix_serve_model)
-strix_add_exe(extract_mistral5_uncensor strix_serve_model)
-strix_add_exe(bench_linear_m strix_kernels strix_formats strix_runtime)
-strix_add_exe(bench_moe_uniq strix_kernels strix_formats strix_runtime)
-strix_add_exe(test_q8_experts strix_kernels strix_formats strix_runtime)
-strix_add_exe(test_ngram_cache strix_model strix_formats strix_runtime)
-strix_add_exe(test_ngram_in_ram strix_serve strix_model strix_formats strix_runtime)
-strix_add_exe(test_draft2s strix_model strix_kernels strix_formats strix_runtime)
-strix_add_exe(test_logits_lora strix_model strix_kernels strix_formats strix_runtime)
-strix_add_exe(test_ablit strix_serve_model)
-strix_add_exe(test_kv_page_pool strix_kernels strix_formats strix_runtime)
-strix_add_exe(test_kv_eviction strix_serve)
-strix_add_exe(test_moe_hybrid strix_kernels strix_formats strix_runtime)
-strix_add_exe(bench_moe_small_t strix_kernels strix_formats strix_runtime)
-strix_add_exe(bench_ht4 strix_kernels strix_formats strix_runtime)
+faf_add_exe(fastasfuck_server faf_serve_model)
+faf_add_exe(test_split_invariance faf_serve_model)
+faf_add_exe(test_vision_batchable_edge_cases faf_serve_model)
+faf_add_exe(eval_ppl_kld faf_serve_model)
+faf_add_exe(eval_href_faf faf_serve_model)
+faf_add_exe(test_linear_q6 faf_kernels faf_formats)
+faf_add_exe(test_linear_wmma_packed faf_kernels faf_formats)
+faf_add_exe(bench_wmma_packed faf_kernels faf_formats)
+faf_add_exe(bench_ht4_prefill faf_kernels faf_formats)
+faf_add_exe(bench_dsa_idx faf_kernels faf_formats)
+faf_add_exe(bench_dsa_attn faf_kernels faf_formats)
+faf_add_exe(bench_hc faf_kernels faf_formats)
+faf_add_exe(test_mistral5_kernels faf_kernels faf_formats)
+faf_add_exe(test_mistral5_paged_kv faf_serve_model)
+faf_add_exe(test_mistral5_runtime faf_serve_model)
+faf_add_exe(test_mistral5_serve faf_serve_model)
+faf_add_exe(extract_mistral5_uncensor faf_serve_model)
+faf_add_exe(bench_linear_m faf_kernels faf_formats faf_runtime)
+faf_add_exe(bench_moe_uniq faf_kernels faf_formats faf_runtime)
+faf_add_exe(test_q8_experts faf_kernels faf_formats faf_runtime)
+faf_add_exe(test_ngram_cache faf_model faf_formats faf_runtime)
+faf_add_exe(test_ngram_in_ram faf_serve faf_model faf_formats faf_runtime)
+faf_add_exe(test_draft2s faf_model faf_kernels faf_formats faf_runtime)
+faf_add_exe(test_logits_lora faf_model faf_kernels faf_formats faf_runtime)
+faf_add_exe(test_ablit faf_serve_model)
+faf_add_exe(test_kv_page_pool faf_kernels faf_formats faf_runtime)
+faf_add_exe(test_kv_eviction faf_serve)
+faf_add_exe(test_moe_hybrid faf_kernels faf_formats faf_runtime)
+faf_add_exe(bench_moe_small_t faf_kernels faf_formats faf_runtime)
+faf_add_exe(bench_ht4 faf_kernels faf_formats faf_runtime)
 
 add_custom_target(tools DEPENDS
     convert_qwen4exp

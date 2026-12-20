@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace detail {
 void launch_hc_inv(const void *x, int64_t T, int64_t d, float eps, float *inv, Act act, hipStream_t stream);
@@ -485,18 +485,18 @@ struct QArrays {
 };
 
 void check_common(const char *fn, int64_t T, int64_t H, int64_t d, const QArrays &w, Act act) {
-    STRIX_CHECK(H == kH, fn, ": H = ", H, " streams, only ", kH, " is supported");
-    STRIX_CHECK(T >= 1 && T <= kMaxTokens, fn, ": T = ", T, " tokens, expected 1..", kMaxTokens);
-    STRIX_CHECK(d >= kWmmaKC && d % kWmmaKC == 0 && d <= (1 << 20), fn, ": d = ", d, ", expected a multiple of ",
+    FAF_CHECK(H == kH, fn, ": H = ", H, " streams, only ", kH, " is supported");
+    FAF_CHECK(T >= 1 && T <= kMaxTokens, fn, ": T = ", T, " tokens, expected 1..", kMaxTokens);
+    FAF_CHECK(d >= kWmmaKC && d % kWmmaKC == 0 && d <= (1 << 20), fn, ": d = ", d, ", expected a multiple of ",
                 kWmmaKC, " up to 2^20");
-    STRIX_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
+    FAF_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
                 (const void *)w.q, ", scale=", w.scale, ", min=", w.minv, ")");
-    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(w.K % w.G == 0, fn, ": K = ", w.K, " not a multiple of group size ", w.G);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
+    FAF_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(w.K % w.G == 0, fn, ": K = ", w.K, " not a multiple of group size ", w.G);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
                 " must be 16-byte aligned");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
-    STRIX_CHECK(device_warp_size(kWmmaThreads) == 32, fn, ": needs wave32 (gfx11 WMMA)");
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(device_warp_size(kWmmaThreads) == 32, fn, ": needs wave32 (gfx11 WMMA)");
 }
 
 template <int BITS>
@@ -505,19 +505,19 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
               bool inv_ready) {
     const char *fn = "hc_mix_down_wmma";
     check_common(fn, T, H, d, w, act);
-    STRIX_CHECK(d % w.G == 0, fn, ": d = ", d, " not a multiple of group size ", w.G,
+    FAF_CHECK(d % w.G == 0, fn, ": d = ", d, " not a multiple of group size ", w.G,
                 " (each stream's K range must start a group)");
     const int64_t R = r + (inject ? H : 0);
-    STRIX_CHECK(x != nullptr && h != nullptr && inv != nullptr && ws != nullptr, fn, ": null pointer (x=", x, ", h=",
+    FAF_CHECK(x != nullptr && h != nullptr && inv != nullptr && ws != nullptr, fn, ": null pointer (x=", x, ", h=",
                 (void *)h, ", inv=", (void *)inv, ", ws=", (void *)ws, ")");
-    STRIX_CHECK(inject == (w_in != nullptr), fn, ": w_in must be given exactly when inject (inject=", inject,
+    FAF_CHECK(inject == (w_in != nullptr), fn, ": w_in must be given exactly when inject (inject=", inject,
                 ", w_in=", (void *)w_in, ")");
-    STRIX_CHECK(r >= 1 && r <= 1024, fn, ": r = ", r, ", expected 1..1024");
-    STRIX_CHECK(w.K == H * d && w.N == R, fn, ": weight [", w.N, ", ", w.K, "], expected [r", inject ? " + H" : "",
+    FAF_CHECK(r >= 1 && r <= 1024, fn, ": r = ", r, ", expected 1..1024");
+    FAF_CHECK(w.K == H * d && w.N == R, fn, ": weight [", w.N, ", ", w.K, "], expected [r", inject ? " + H" : "",
                 " = ", R, ", H*d = ", H * d, "]");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned");
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
-    STRIX_CHECK(ws_bytes >= hc_wmma_workspace_bytes(T, H, R), fn, ": workspace of ", ws_bytes, " bytes, needs ",
+    FAF_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned");
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
+    FAF_CHECK(ws_bytes >= hc_wmma_workspace_bytes(T, H, R), fn, ": workspace of ", ws_bytes, " bytes, needs ",
                 hc_wmma_workspace_bytes(T, H, R));
     dim3 grid((unsigned)((R + BN - 1) / BN), (unsigned)((T + BM - 1) / BM), (unsigned)H), block(kWmmaThreads);
     const int64_t total_2d_blocks = (int64_t)((R + BN - 1) / BN) * (int64_t)((T + BM - 1) / BM);
@@ -565,7 +565,7 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     };
     if (act == Act::F32) go(float{});
     else go(uint16_t{});
-    STRIX_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " R=", R, " d=", d, " G=", w.G);
+    FAF_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " R=", R, " d=", d, " G=", w.G);
 }
 
 template <int BITS>
@@ -573,16 +573,16 @@ void mix_up(const float *h, const QArrays &w, const void *x, const float *norm_w
             int64_t H, int64_t d, void *u, Act act, hipStream_t stream) {
     const char *fn = "hc_mix_up_wmma";
     check_common(fn, T, H, d, w, act);
-    STRIX_CHECK(h != nullptr && x != nullptr && norm_w != nullptr && inv != nullptr && u != nullptr, fn,
+    FAF_CHECK(h != nullptr && x != nullptr && norm_w != nullptr && inv != nullptr && u != nullptr, fn,
                 ": null pointer (h=", (const void *)h, ", x=", x, ", norm_w=", (const void *)norm_w, ", inv=",
                 (const void *)inv, ", u=", u, ")");
-    STRIX_CHECK(w.N == H * d, fn, ": W_up has ", w.N, " rows, expected H*d = ", H * d);
-    STRIX_CHECK(w.K >= kWmmaKC && w.K % kWmmaKC == 0 && w.K <= 1024, fn, ": W_up K (the rank r) = ", w.K,
+    FAF_CHECK(w.N == H * d, fn, ": W_up has ", w.N, " rows, expected H*d = ", H * d);
+    FAF_CHECK(w.K >= kWmmaKC && w.K % kWmmaKC == 0 && w.K <= 1024, fn, ": W_up K (the rank r) = ", w.K,
                 ", expected a multiple of ", kWmmaKC, " up to 1024");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(h) % 16 == 0, fn, ": h ", (const void *)h, " must be 16-byte aligned");
+    FAF_CHECK(reinterpret_cast<uintptr_t>(h) % 16 == 0, fn, ": h ", (const void *)h, " must be 16-byte aligned");
     const size_t es = act == Act::F32 ? 4 : 2;
     const auto ub = reinterpret_cast<uintptr_t>(u), xb = reinterpret_cast<uintptr_t>(x);
-    STRIX_CHECK(ub + (uintptr_t)(T * d) * es <= xb || xb + (uintptr_t)(T * H * d) * es <= ub, fn,
+    FAF_CHECK(ub + (uintptr_t)(T * d) * es <= xb || xb + (uintptr_t)(T * H * d) * es <= ub, fn,
                 ": u overlaps the streams x");
     dim3 grid((unsigned)(d / kUpJ), (unsigned)((T + BM - 1) / BM)), block(kWmmaThreads);
     auto run = [&](auto tx) {
@@ -617,10 +617,10 @@ void mix_up(const float *h, const QArrays &w, const void *x, const float *norm_w
     };
     if (act == Act::F32) run(float{});
     else run(uint16_t{});
-    STRIX_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " d=", d, " r=", w.K, " G=", w.G);
+    FAF_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " d=", d, " r=", w.K, " G=", w.G);
 }
 
 }  // namespace
 
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

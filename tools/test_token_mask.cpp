@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <thread>
 
-using namespace strix;
+using namespace faf;
 using grammar::GrammarAutomaton;
 
 // Exercise boundaries shared by alternatives with different continuations. The reference
@@ -27,27 +27,27 @@ static void check_byte_classes() {
         const uint8_t byte = static_cast<uint8_t>(i);
         grammar::GrammarMatcher ref(g);
         const int32_t state = automaton.next(automaton.initial(), byte);
-        STRIX_CHECK(ref.advance(byte) == (state != GrammarAutomaton::kDead), "first byte ", i);
+        FAF_CHECK(ref.advance(byte) == (state != GrammarAutomaton::kDead), "first byte ", i);
         if (state == GrammarAutomaton::kDead) continue;
-        STRIX_CHECK(ref.accepting() == automaton.accepting(state), "accepting after ", i);
+        FAF_CHECK(ref.accepting() == automaton.accepting(state), "accepting after ", i);
         for (uint8_t c : {'a', 'b', 'c'}) {
             auto next = ref;
-            STRIX_CHECK(next.advance(c) == (automaton.next(state, c) != GrammarAutomaton::kDead),
+            FAF_CHECK(next.advance(c) == (automaton.next(state, c) != GrammarAutomaton::kDead),
                         "continuation after ", i);
         }
     }
-    STRIX_CHECK(automaton.transition_count() < 256, "equivalent bytes did not share transitions");
+    FAF_CHECK(automaton.transition_count() < 256, "equivalent bytes did not share transitions");
 }
 
 int main(int argc, char **argv) {
-    STRIX_CHECK(argc == 2, "usage: test_token_mask <tokenizer.json>");
+    FAF_CHECK(argc == 2, "usage: test_token_mask <tokenizer.json>");
     check_byte_classes();
     const Tokenizer tok(argv[1]);
     const TokenMasker masker(tok, tok.size() + 37);  // include padding and a partial final word
     auto check = [&](const std::shared_ptr<const grammar::Grammar> &grammar, std::string_view prefix) {
         GrammarAutomaton ref(grammar), actual(grammar);
         const int32_t start = ref.next(ref.initial(), prefix);
-        STRIX_CHECK(start != GrammarAutomaton::kDead, "invalid test prefix");
+        FAF_CHECK(start != GrammarAutomaton::kDead, "invalid test prefix");
         std::vector<uint32_t> expected(masker.mask_words());
         for (int32_t id = 0; id < tok.size(); ++id) {
             if (tok.is_added(id) || tok.token_bytes(id).empty()) continue;
@@ -55,9 +55,9 @@ int main(int argc, char **argv) {
                 expected[id >> 5] |= 1u << (id & 31);
         }
         const int32_t state = actual.next(actual.initial(), prefix);
-        STRIX_CHECK(masker.compute(actual, state) == expected, "mask mismatch after ", prefix);
+        FAF_CHECK(masker.compute(actual, state) == expected, "mask mismatch after ", prefix);
         const auto cached = masker.mask(actual, state);
-        STRIX_CHECK(*cached == expected && cached == masker.mask(actual, state), "cache mismatch after ", prefix);
+        FAF_CHECK(*cached == expected && cached == masker.mask(actual, state), "cache mismatch after ", prefix);
     };
 
     const auto object = json_schema::compile_any_object();
@@ -76,17 +76,17 @@ int main(int argc, char **argv) {
     StructuredOutput output(std::make_shared<GrammarAutomaton>(object), masker, tok, think, {end}, false);
     const std::vector<int32_t> pending{think, tok.byte_token('{'), tok.byte_token('}')};
     const auto batch = output.masks_for(pending);
-    STRIX_CHECK(batch.rows == 4 && batch.words == masker.mask_words(), "wrong verify mask shape");
+    FAF_CHECK(batch.rows == 4 && batch.words == masker.mask_words(), "wrong verify mask shape");
     auto cursor = output.cursor();
     for (size_t r = 0; r <= pending.size(); ++r) {
         const auto *row = batch.row(r);
         for (int32_t id = 0; id < batch.words * 32; ++id) {
             const bool allowed = (row[id >> 5] >> (id & 31)) & 1u;
-            STRIX_CHECK(allowed == output.allows(cursor, id), "row ", r, " token ", id);
+            FAF_CHECK(allowed == output.allows(cursor, id), "row ", r, " token ", id);
         }
         if (r < pending.size()) cursor = output.after(cursor, pending[r]);
     }
-    STRIX_CHECK(!output.in_content(), "speculation changed the live cursor");
+    FAF_CHECK(!output.in_content(), "speculation changed the live cursor");
 
     // Concurrent misses on a shared automaton. All workers must see the same complete mask.
     GrammarAutomaton shared(object);
@@ -102,6 +102,6 @@ int main(int argc, char **argv) {
     }
     for (auto &worker : workers) worker.join();
     const auto expected = masker.compute(shared, state);
-    for (const auto &result : results) STRIX_CHECK(result == expected, "concurrent mask mismatch");
+    for (const auto &result : results) FAF_CHECK(result == expected, "concurrent mask mismatch");
     std::printf("test_token_mask: all pass (%d ids)\n", tok.size());
 }

@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct Q6Weight {
     int64_t N = 0, K = 0, G = 0;
@@ -40,4 +40,4 @@ void check_q6(const Q6Weight &q, const char *what);
 // Dequantized FP32 [N, K] - the exact values the kernel must use (q*s then +m, no FMA contraction).
 std::vector<float> dequantize_q6(const Q6Weight &q);
 
-}  // namespace strix
+}  // namespace faf

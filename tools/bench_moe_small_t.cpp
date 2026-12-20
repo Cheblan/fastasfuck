@@ -19,15 +19,15 @@
 #include <random>
 #include <vector>
 
-using strix::DeviceBuffer;
-using strix::Q4Device;
-namespace kernels = strix::kernels;
+using faf::DeviceBuffer;
+using faf::Q4Device;
+namespace kernels = faf::kernels;
 
 namespace {
 
 Q4Device synthetic_q4(int64_t N, int64_t K, int64_t G, bool panel16, const std::string &name,
                       hipStream_t stream) {
-    strix::Q4Weight w;
+    faf::Q4Weight w;
     w.N = N, w.K = K, w.G = G;
     w.q.resize((size_t)(N * K / 2));
     w.scale.resize((size_t)(N * (K / G)));
@@ -53,13 +53,13 @@ Q4Device synthetic_q4(int64_t N, int64_t K, int64_t G, bool panel16, const std::
     p.N = N; p.K = K; p.G = G;
     kernels::repack_q4_to_panel16(dev.q.get(), dev.scale.get(), dev.minv.get(),
                                   p.q.get(), p.scale.get(), p.minv.get(), N, K, G, stream);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "repack panel16");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "repack panel16");
     return p;
 }
 
 // Per-token unique routing (each token picks A distinct experts; across T tokens exactly `uniq` distinct experts).
 std::vector<int32_t> routes_per_token_distinct(int64_t T, int64_t A, int64_t E, int uniq, std::mt19937 &rng) {
-    STRIX_CHECK(uniq >= A && uniq <= T * A && uniq <= E, "invalid uniq=", uniq);
+    FAF_CHECK(uniq >= A && uniq <= T * A && uniq <= E, "invalid uniq=", uniq);
     std::vector<int32_t> pool((size_t)E);
     std::iota(pool.begin(), pool.end(), 0);
     std::shuffle(pool.begin(), pool.end(), rng);
@@ -95,7 +95,7 @@ void verify_bit_identity(hipStream_t stream) {
     for (bool p16 : {false, true}) {
         Q4Device w = synthetic_q4(E * 2 * Inter, D, G, p16, "bi_w", stream);
         auto wv = w.view();
-        wv.layout = p16 ? strix::WeightLayout::Panel16 : strix::WeightLayout::RowMajor;
+        wv.layout = p16 ? faf::WeightLayout::Panel16 : faf::WeightLayout::RowMajor;
         for (int64_t T : {2, 3, 4, 5}) {
             std::vector<int32_t> ids = routes_per_token_distinct(T, A, E, (int)(T * A * 2 / 3), rng);
             auto d_ids = DeviceBuffer<int32_t>::from_host(ids, "ids");
@@ -105,7 +105,7 @@ void verify_bit_identity(hipStream_t stream) {
             DeviceBuffer<uint16_t> y_ref((size_t)(T * A * Inter), "y_ref");
             DeviceBuffer<uint16_t> y_ded((size_t)(T * A * Inter), "y_ded");
             DeviceBuffer<uint32_t> err(4, "err");
-            STRIX_HIP_CHECK(hipMemsetAsync(err.get(), 0, 16, stream), "zero err");
+            FAF_HIP_CHECK(hipMemsetAsync(err.get(), 0, 16, stream), "zero err");
             size_t ws_bytes = kernels::moe_dedup_small_bytes(T, A);
             DeviceBuffer<uint8_t> ws(ws_bytes, "ws");
 
@@ -114,12 +114,12 @@ void verify_bit_identity(hipStream_t stream) {
             kernels::moe_dedup_small(d_ids.get(), T, A, E, ws.get(), ws_bytes, err.get(), stream);
             kernels::linear_q4_experts_gather_swiglu_dedup(d_x.get(), wv, E, ws.get(), ws_bytes, T, A,
                                                            y_ded.get(), kernels::Act::BF16, err.get(), stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
             std::vector<uint16_t> hr(y_ref.size()), hd(y_ded.size());
-            STRIX_HIP_CHECK(hipMemcpy(hr.data(), y_ref.get(), hr.size() * 2, hipMemcpyDeviceToHost), "d2h r");
-            STRIX_HIP_CHECK(hipMemcpy(hd.data(), y_ded.get(), hd.size() * 2, hipMemcpyDeviceToHost), "d2h d");
-            STRIX_CHECK(std::memcmp(hr.data(), hd.data(), hr.size() * 2) == 0,
+            FAF_HIP_CHECK(hipMemcpy(hr.data(), y_ref.get(), hr.size() * 2, hipMemcpyDeviceToHost), "d2h r");
+            FAF_HIP_CHECK(hipMemcpy(hd.data(), y_ded.get(), hd.size() * 2, hipMemcpyDeviceToHost), "d2h d");
+            FAF_CHECK(std::memcmp(hr.data(), hd.data(), hr.size() * 2) == 0,
                         "0-ULP mismatch at p16=", p16, " T=", T);
         }
     }
@@ -143,24 +143,24 @@ void bench_down(hipStream_t stream, const auto &time_fn) {
         DeviceBuffer<uint32_t> err(3, "err");
         for (int u : {A, T * A * 2 / 3, T * A}) {
             auto ids = DeviceBuffer<int32_t>::from_host(routes_per_token_distinct(T, A, E, u, rng), "ids");
-            STRIX_HIP_CHECK(hipMemsetAsync(err.get(), 0, 12, stream), "zero err");
+            FAF_HIP_CHECK(hipMemsetAsync(err.get(), 0, 12, stream), "zero err");
             const auto baseline = [&] {
                 kernels::linear_q4_experts_combine(dh.get(), w.view(), E, ids.get(), dc.get(), T, A, ref.get(),
                                                     kernels::Act::BF16, err.get(), stream);
             };
             const auto candidate = [&] {
-                STRIX_CHECK(kernels::try_q4_combine_wave(dh.get(), w.view(), E, ids.get(), dc.get(),
+                FAF_CHECK(kernels::try_q4_combine_wave(dh.get(), w.view(), E, ids.get(), dc.get(),
                                                           T, A, out.get(), kernels::Act::BF16, err.get(), stream),
                             "unexpected combine fallback");
             };
-            STRIX_CHECK(!kernels::try_q4_combine_wave(dh.get(), w.view(), E, ids.get(), dc.get(),
+            FAF_CHECK(!kernels::try_q4_combine_wave(dh.get(), w.view(), E, ids.get(), dc.get(),
                                                        2, A, out.get(), kernels::Act::BF16, err.get(), stream),
                         "T=2 must stay on the baseline");
             baseline();
             candidate();
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "down");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "down");
             kernels::check_expert_error(err.get(), "down");
-            STRIX_CHECK(ref.to_host() == out.to_host(), "down mismatch A=", A, " T=", T, " U=", u);
+            FAF_CHECK(ref.to_host() == out.to_host(), "down mismatch A=", A, " T=", T, " U=", u);
             const float before = time_fn(baseline, 5), after = time_fn(candidate, 5);
             std::printf("A=%d T=%d U=%d exact   %.2f -> %.2f (%+.1f%%)\n", A, T, u, before, after,
                         (after / before - 1) * 100);
@@ -169,12 +169,12 @@ void bench_down(hipStream_t stream, const auto &time_fn) {
             bad.back() = A == 10 ? -1 : E;
             ids.upload(bad);
             baseline();
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "bad route baseline");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "bad route baseline");
             const auto expected = err.to_host();
-            STRIX_HIP_CHECK(hipMemsetAsync(err.get(), 0, 12, stream), "reset err");
+            FAF_HIP_CHECK(hipMemsetAsync(err.get(), 0, 12, stream), "reset err");
             candidate();
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "bad route candidate");
-            STRIX_CHECK(expected[0] && expected == err.to_host() && ref.to_host() == out.to_host(),
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "bad route candidate");
+            FAF_CHECK(expected[0] && expected == err.to_host() && ref.to_host() == out.to_host(),
                         "bad route mismatch A=", A, " T=", T);
         }
     }
@@ -191,24 +191,24 @@ void bench_shape(const char *label, int64_t E, int64_t A, int64_t D, int64_t Int
 
     const Q4Device w = synthetic_q4(E * 2 * Inter, D, G, panel16, "w", stream);
     auto wv = w.view();
-    wv.layout = panel16 ? strix::WeightLayout::Panel16 : strix::WeightLayout::RowMajor;
+    wv.layout = panel16 ? faf::WeightLayout::Panel16 : faf::WeightLayout::RowMajor;
     hipEvent_t start, stop;
-    STRIX_HIP_CHECK(hipEventCreate(&start), "start");
-    STRIX_HIP_CHECK(hipEventCreate(&stop), "stop");
+    FAF_HIP_CHECK(hipEventCreate(&start), "start");
+    FAF_HIP_CHECK(hipEventCreate(&stop), "stop");
 
     auto time_fn = [&](auto fn, int iters = 15) -> float {
         fn();
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
         std::vector<float> times;
         times.reserve((size_t)iters);
         for (int i = 0; i < iters; ++i) {
             kernels::linear_q4(flush_x.get(), flush_w.view(), flush_y.get(), 1, kernels::Act::BF16, stream);
-            STRIX_HIP_CHECK(hipEventRecord(start, stream), "start");
+            FAF_HIP_CHECK(hipEventRecord(start, stream), "start");
             fn();
-            STRIX_HIP_CHECK(hipEventRecord(stop, stream), "stop");
-            STRIX_HIP_CHECK(hipEventSynchronize(stop), "sync");
+            FAF_HIP_CHECK(hipEventRecord(stop, stream), "stop");
+            FAF_HIP_CHECK(hipEventSynchronize(stop), "sync");
             float ms = 0.0f;
-            STRIX_HIP_CHECK(hipEventElapsedTime(&ms, start, stop), "elapsed");
+            FAF_HIP_CHECK(hipEventElapsedTime(&ms, start, stop), "elapsed");
             times.push_back(ms);
         }
         std::sort(times.begin(), times.end());
@@ -221,7 +221,7 @@ void bench_shape(const char *label, int64_t E, int64_t A, int64_t D, int64_t Int
         auto d_x = DeviceBuffer<uint16_t>::from_host(x_host, "x");
         DeviceBuffer<uint16_t> h_swi((size_t)(T * A * Inter), "h");
         DeviceBuffer<uint32_t> err(4, "err");
-        STRIX_HIP_CHECK(hipMemsetAsync(err.get(), 0, 16, stream), "zero err");
+        FAF_HIP_CHECK(hipMemsetAsync(err.get(), 0, 16, stream), "zero err");
         size_t ws_bytes = kernels::moe_dedup_small_bytes(T, A);
         DeviceBuffer<uint8_t> ws(ws_bytes, "ws");
 
@@ -252,15 +252,15 @@ void bench_shape(const char *label, int64_t E, int64_t A, int64_t D, int64_t Int
         }
     }
     if (D == 2560 && !panel16) bench_down(stream, time_fn);
-    STRIX_HIP_CHECK(hipEventDestroy(start), "destroy start");
-    STRIX_HIP_CHECK(hipEventDestroy(stop), "destroy stop");
+    FAF_HIP_CHECK(hipEventDestroy(start), "destroy start");
+    FAF_HIP_CHECK(hipEventDestroy(stop), "destroy stop");
 }
 
 }  // namespace
 
 int main() {
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
+    FAF_HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
     verify_bit_identity(stream);
 
     // 40+ MB read-only Q4 weight buffer to evict MALL cleanly without dirty writebacks.
@@ -289,6 +289,6 @@ int main() {
                  {4, {18, 22, 27, 32}},
                  {5, {22, 28, 34, 40}}},
                 flush_w, flush_x, flush_y, stream);
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy");
     return 0;
 }

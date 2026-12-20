@@ -30,7 +30,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 using Clock = std::chrono::steady_clock;
 
 constexpr int64_t kChunk = 4096, kSharedChunk = 1024;
@@ -213,13 +213,13 @@ int main(int argc, char **argv) {
             g_continue_decoding = true;
             continue;
         }
-        STRIX_CHECK(i + 1 < argc, "unknown option or no value: ", opt);
+        FAF_CHECK(i + 1 < argc, "unknown option or no value: ", opt);
         const char *value = argv[++i];
         if (opt == "--scale") g_scale = std::stod(value);
         else if (opt == "--trials") trials = std::stoi(value);
         else if (opt == "--gap-us") g_gap_us = std::stoi(value);
         else if (opt == "--only") only = value;
-        else STRIX_FAIL("unknown option ", opt);
+        else FAF_FAIL("unknown option ", opt);
     }
     const std::vector<Prompt> late2k = {{"64k", 65536, 0, 0}, {"2k", 2048, 0, 32768}};
     const std::vector<Prompt> late16k = {{"64k", 65536, 0, 0}, {"16k", 16384, 0, 32768}};

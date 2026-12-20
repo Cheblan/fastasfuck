@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Computes top-R orthonormal principal components E [R, K] (BF16) from u_bf16 [N, K].
 // Stride-samples to at most 1024 rows before forming the N x N dual Gram matrix. Thread-parallel across CPU cores.
@@ -24,4 +24,4 @@ void save_act_pca_cache(const std::string &path, const std::string &fingerprint,
 // Russian technical prose, tool call JSON, and <think> reasoning trace).
 std::string default_act_pca_calibration_text();
 
-}  // namespace strix
+}  // namespace faf

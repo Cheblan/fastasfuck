@@ -4,19 +4,19 @@
 
 #include <algorithm>
 
-namespace strix {
+namespace faf {
 
 StructuredOutput::StructuredOutput(std::shared_ptr<grammar::GrammarAutomaton> automaton, const TokenMasker &masker,
                                    const Tokenizer &tokenizer, int32_t think_end, std::vector<int32_t> end_ids,
                                    bool in_content)
     : automaton_(std::move(automaton)), masker_(masker), tokenizer_(tokenizer), think_end_(think_end),
       end_ids_(std::move(end_ids)) {
-    STRIX_CHECK(automaton_ != nullptr, "StructuredOutput: no grammar automaton (null)");
-    STRIX_CHECK(!end_ids_.empty(), "StructuredOutput: no end-of-turn tokens given");
+    FAF_CHECK(automaton_ != nullptr, "StructuredOutput: no grammar automaton (null)");
+    FAF_CHECK(!end_ids_.empty(), "StructuredOutput: no end-of-turn tokens given");
     for (int32_t id : end_ids_)
-        STRIX_CHECK(id >= 0 && id < tokenizer.size() && id < masker.mask_rows(), "StructuredOutput: end-of-turn token ",
+        FAF_CHECK(id >= 0 && id < tokenizer.size() && id < masker.mask_rows(), "StructuredOutput: end-of-turn token ",
                     id, " outside the tokenizer's ", tokenizer.size(), " ids");
-    STRIX_CHECK(think_end >= 0 && think_end < tokenizer.size(), "StructuredOutput: </think> token ", think_end,
+    FAF_CHECK(think_end >= 0 && think_end < tokenizer.size(), "StructuredOutput: </think> token ", think_end,
                 " outside the tokenizer's ", tokenizer.size(), " ids");
     cursor_ = Cursor{in_content, automaton_->initial()};
 }
@@ -34,10 +34,10 @@ StructuredOutput::Cursor StructuredOutput::after(const Cursor &at, int32_t token
         if (token == think_end_) return Cursor{true, automaton_->initial()};
         return at;
     }
-    STRIX_CHECK(token >= 0 && token < tokenizer_.size() && !tokenizer_.is_added(token), "StructuredOutput: token ",
+    FAF_CHECK(token >= 0 && token < tokenizer_.size() && !tokenizer_.is_added(token), "StructuredOutput: token ",
                 token, " in the answer is not grammar text (a special token the mask should have refused)");
     const int32_t next = automaton_->next(at.state, tokenizer_.token_bytes(token));
-    STRIX_CHECK(next != grammar::GrammarAutomaton::kDead, "StructuredOutput: token ", token, " ('",
+    FAF_CHECK(next != grammar::GrammarAutomaton::kDead, "StructuredOutput: token ", token, " ('",
                 tokenizer_.token_bytes(token), "') is not allowed by the response format here (",
                 automaton_->state_count(), " grammar states) - the mask should have refused it");
     return Cursor{true, next};
@@ -70,4 +70,4 @@ LogitMasks StructuredOutput::masks_for(const std::vector<int32_t> &pending) cons
     return masks;
 }
 
-}  // namespace strix
+}  // namespace faf

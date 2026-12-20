@@ -87,7 +87,7 @@
 #include "serve/host_buffer.hpp"
 #include "serve/memory_governor.hpp"
 
-namespace strix {
+namespace faf {
 
 // /proc/meminfo's MemAvailable in bytes; throws if it can't be read (the RAM tier's probe and the startup memory plan).
 uint64_t proc_mem_available();
@@ -410,4 +410,4 @@ private:
 uint64_t write_all_releasing(int fd, HostBuffer &src, size_t n, uint64_t at, const std::string &where,
                              const std::function<void(uint64_t, uint64_t)> &on_progress = {});
 
-}  // namespace strix
+}  // namespace faf

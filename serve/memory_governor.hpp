@@ -28,7 +28,7 @@
 #include <mutex>
 #include <utility>
 
-namespace strix {
+namespace faf {
 
 class MemoryGovernor {
 public:
@@ -47,7 +47,7 @@ public:
     // (rule, reclaim, check) takes this once and passes the value around - never reads again mid-decision (the
     // header note on why).
     uint64_t available() const {
-        STRIX_CHECK(avail_fn_ != nullptr, "MemoryGovernor::available: no MemAvailable function wired");
+        FAF_CHECK(avail_fn_ != nullptr, "MemoryGovernor::available: no MemAvailable function wired");
         const uint64_t raw = avail_fn_(), booked = reserved_.load();
         return raw > booked ? raw - booked : 0;
     }
@@ -55,7 +55,7 @@ public:
     // The rule on a fresh reading and, if it allows `bytes`, those bytes booked - one step, so a second caller's
     // check already sees them. False: nothing booked. The caller releases them once its allocation has landed.
     bool try_reserve(uint64_t bytes) {
-        STRIX_CHECK(bytes < (1ull << 40), "MemoryGovernor::try_reserve: ", bytes, " bytes, expected < 1 TiB");
+        FAF_CHECK(bytes < (1ull << 40), "MemoryGovernor::try_reserve: ", bytes, " bytes, expected < 1 TiB");
         std::lock_guard<std::mutex> lock(reserve_mu_);
         if (!room(available(), bytes)) return false;
         reserved_ += bytes;
@@ -65,7 +65,7 @@ public:
     // Gives back bytes try_reserve booked (their allocation has landed, or won't happen).
     void release(uint64_t bytes) {
         std::lock_guard<std::mutex> lock(reserve_mu_);
-        STRIX_CHECK(bytes <= reserved_.load(), "MemoryGovernor::release: ", bytes, " bytes, but only ", reserved_.load(),
+        FAF_CHECK(bytes <= reserved_.load(), "MemoryGovernor::release: ", bytes, " bytes, but only ", reserved_.load(),
                     " are booked");
         reserved_ -= bytes;
     }
@@ -90,4 +90,4 @@ private:
     std::atomic<uint64_t> reserved_{0};  // booked bytes not yet released
 };
 
-}  // namespace strix
+}  // namespace faf

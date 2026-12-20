@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix::api_json {
+namespace faf::api_json {
 
 [[noreturn]] inline void bad_req(const std::string &param, const std::string &msg, const std::string &code = {}) {
     throw ApiError(400, msg, param, "invalid_request_error", code);
@@ -164,4 +164,4 @@ inline vision::ParsedImage extract_image_data_url(const json::Value &part, const
     }
 }
 
-}  // namespace strix::api_json
+}  // namespace faf::api_json

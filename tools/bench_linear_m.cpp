@@ -49,10 +49,10 @@
 #include <string>
 #include <vector>
 
-using strix::DeviceBuffer;
-using strix::Q4Device;
-using strix::Q6Device;
-namespace kernels = strix::kernels;
+using faf::DeviceBuffer;
+using faf::Q4Device;
+using faf::Q6Device;
+namespace kernels = faf::kernels;
 
 namespace {
 
@@ -61,14 +61,14 @@ constexpr int kM = 12;  // rows the activations buffer holds
 template <typename T>
 std::vector<T> read_back(const T *dev, size_t n, hipStream_t stream) {
     std::vector<T> host(n);
-    STRIX_HIP_CHECK(hipMemcpyAsync(host.data(), dev, n * sizeof(T), hipMemcpyDeviceToHost, stream), "read back");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "read back sync");
+    FAF_HIP_CHECK(hipMemcpyAsync(host.data(), dev, n * sizeof(T), hipMemcpyDeviceToHost, stream), "read back");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "read back sync");
     return host;
 }
 
 double ms_of(hipEvent_t a, hipEvent_t b, int reps) {
     float ms = 0.0f;
-    STRIX_HIP_CHECK(hipEventElapsedTime(&ms, a, b), "elapsed");
+    FAF_HIP_CHECK(hipEventElapsedTime(&ms, a, b), "elapsed");
     return (double)ms / (double)reps;
 }
 
@@ -85,7 +85,7 @@ int main() {
                             {"o_proj   q6", 6, 2560, 6144, 64},
                             {"qkv      q6", 6, 13952, 2560, 64}};
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream create");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "stream create");
     std::mt19937_64 rng(11);
     std::normal_distribution<float> gauss(0.0f, 1.0f);
 
@@ -93,7 +93,7 @@ int main() {
         std::vector<float> w((size_t)(s.N * s.K));
         for (float &v : w) v = 0.02f * gauss(rng);
         std::vector<uint16_t> x_host((size_t)(kM * s.K));
-        for (uint16_t &v : x_host) v = strix::f32_to_bf16_bits(0.5f * gauss(rng));
+        for (uint16_t &v : x_host) v = faf::f32_to_bf16_bits(0.5f * gauss(rng));
         auto d_x = DeviceBuffer<uint16_t>::from_host(x_host, "bench x");
         DeviceBuffer<uint16_t> d_y((size_t)(kM * s.N), "bench y");
 
@@ -108,10 +108,10 @@ int main() {
         std::vector<Q4Device> d4;
         std::vector<Q6Device> d6;
         if (s.bits == 4) {
-            const strix::Q4Weight q = strix::quantize_q4(w.data(), s.N, s.K, s.G);
+            const faf::Q4Weight q = faf::quantize_q4(w.data(), s.N, s.K, s.G);
             for (int i = 0; i < copies; ++i) d4.push_back(Q4Device::upload(q, "w4 " + std::to_string(i)));
         } else {
-            const strix::Q6Weight q = strix::quantize_q6(w.data(), s.N, s.K, s.G);
+            const faf::Q6Weight q = faf::quantize_q6(w.data(), s.N, s.K, s.G);
             for (int i = 0; i < copies; ++i) d6.push_back(Q6Device::upload(q, "w6 " + std::to_string(i)));
         }
 
@@ -124,7 +124,7 @@ int main() {
             else kernels::linear_q6(d_x.get() + r * s.K, d6[0].view(), d_y.get(), 1, kernels::Act::BF16, stream);
             const std::vector<uint16_t> yr = read_back(d_y.get(), (size_t)s.N, stream);
             ref_rows[(size_t)r].resize((size_t)s.N);
-            for (int64_t j = 0; j < s.N; ++j) ref_rows[(size_t)r][(size_t)j] = strix::bf16_bits_to_f32(yr[(size_t)j]);
+            for (int64_t j = 0; j < s.N; ++j) ref_rows[(size_t)r][(size_t)j] = faf::bf16_bits_to_f32(yr[(size_t)j]);
         }
         for (const int64_t M : {(int64_t)1, (int64_t)2, (int64_t)3, (int64_t)4, (int64_t)5, (int64_t)6, (int64_t)7, (int64_t)8, (int64_t)9, (int64_t)10, (int64_t)11, (int64_t)12}) {
             const int reps = 40;
@@ -134,17 +134,17 @@ int main() {
                 else kernels::linear_q6(d_x.get(), d6[(size_t)copy].view(), d_y.get(), M, kernels::Act::BF16, stream);
             };
             run(0);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
             hipEvent_t e0, e1;
-            STRIX_HIP_CHECK(hipEventCreate(&e0), "event");
-            STRIX_HIP_CHECK(hipEventCreate(&e1), "event");
-            STRIX_HIP_CHECK(hipEventRecord(e0, stream), "record");
+            FAF_HIP_CHECK(hipEventCreate(&e0), "event");
+            FAF_HIP_CHECK(hipEventCreate(&e1), "event");
+            FAF_HIP_CHECK(hipEventRecord(e0, stream), "record");
             for (int r = 0; r < reps; ++r) run(r % copies);
-            STRIX_HIP_CHECK(hipEventRecord(e1, stream), "record");
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipEventRecord(e1, stream), "record");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             const double ms = ms_of(e0, e1, reps);
-            STRIX_HIP_CHECK(hipEventDestroy(e0), "destroy");
-            STRIX_HIP_CHECK(hipEventDestroy(e1), "destroy");
+            FAF_HIP_CHECK(hipEventDestroy(e0), "destroy");
+            FAF_HIP_CHECK(hipEventDestroy(e1), "destroy");
 
             const std::vector<uint16_t> y = read_back(d_y.get(), (size_t)(M * s.N), stream);
             // Every row of this launch against that row's own single-row launch.
@@ -152,7 +152,7 @@ int main() {
             {
                 std::vector<float> got((size_t)s.N);
                 for (int64_t r = 0; r < M && same; ++r) {
-                    for (int64_t j = 0; j < s.N; ++j) got[(size_t)j] = strix::bf16_bits_to_f32(y[(size_t)(r * s.N + j)]);
+                    for (int64_t j = 0; j < s.N; ++j) got[(size_t)j] = faf::bf16_bits_to_f32(y[(size_t)(r * s.N + j)]);
                     same = std::memcmp(got.data(), ref_rows[(size_t)r].data(), got.size() * 4) == 0;
                     if (!same) std::printf("      row %lld of M=%lld differs\n", (long long)r, (long long)M);
                 }
@@ -163,6 +163,6 @@ int main() {
                         ms * 1000.0 / (double)M, same ? "bit-exact" : "DIFFERS");
         }
     }
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy");
     return 0;
 }

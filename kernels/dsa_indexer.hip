@@ -7,7 +7,7 @@
 
 #include <cfloat>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -1007,15 +1007,15 @@ void dsa_indexer_scores_topk(const void *q_idx, const void *k_cache, const float
                              int64_t D_idx, int64_t topk, float weights_scale, Act act, hipStream_t stream,
                              void *topk_ws, const int32_t *block_table, int64_t page_stride_bytes) {
     if (T <= 0) return;
-    STRIX_CHECK(H_idx <= 8 && D_idx == 128, "dsa_indexer_scores_topk: expected H_idx<=8, D_idx=128");
+    FAF_CHECK(H_idx <= 8 && D_idx == 128, "dsa_indexer_scores_topk: expected H_idx<=8, D_idx=128");
     const int64_t elem_bytes = (act == Act::BF16) ? 2 : 4;
     if (block_table != nullptr) {
-        STRIX_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
+        FAF_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
                     "dsa_indexer_scores_topk: invalid page_stride_bytes=", page_stride_bytes);
     }
     const int64_t page_stride_elems = block_table ? (page_stride_bytes / elem_bytes) : 0;
     if (pos0 + T > topk && q_idx != nullptr) {
-        STRIX_CHECK(scores_ws != nullptr && scores_ld >= pos0 + T,
+        FAF_CHECK(scores_ws != nullptr && scores_ld >= pos0 + T,
                     "dsa_indexer_scores_topk: scores_ws required when pos0 + T > topk");
         if (act == Act::BF16 && T >= 16) {
             const dim3 grid_sc(static_cast<unsigned>((pos0 + T + 63) / 64), static_cast<unsigned>((T + 63) / 64));
@@ -1084,7 +1084,7 @@ void dsa_indexer_scores_topk(const void *q_idx, const void *k_cache, const float
                                    page_stride_elems);
             }
         }
-        STRIX_HIP_CHECK(hipGetLastError(), "dsa_indexer_scores launch");
+        FAF_HIP_CHECK(hipGetLastError(), "dsa_indexer_scores launch");
     }
 
     const int64_t P_max = pos0 + T;
@@ -1102,7 +1102,7 @@ void dsa_indexer_scores_topk(const void *q_idx, const void *k_cache, const float
         hipLaunchKernelGGL(dsa_topk_row_kernel, dim3(static_cast<unsigned>(T)), dim3(256), 0, stream, scores_ws,
                            scores_ld, topk_out, T, pos0, topk);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "dsa_topk launch");
+    FAF_HIP_CHECK(hipGetLastError(), "dsa_topk launch");
 }
 
 void dsa_indexer_weights_proj(const void *x, const float *w_f32, float *out_f32, int64_t T, int64_t H_idx, int64_t D,
@@ -1116,7 +1116,7 @@ void dsa_indexer_weights_proj(const void *x, const float *w_f32, float *out_f32,
         hipLaunchKernelGGL(dsa_indexer_weights_proj_kernel<float>, grid, dim3(256), 0, stream,
                            static_cast<const float *>(x), w_f32, out_f32, T, H_idx, D, scale);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "dsa_indexer_weights_proj launch");
+    FAF_HIP_CHECK(hipGetLastError(), "dsa_indexer_weights_proj launch");
 }
 
 void copy_k_idx(const void *k_in, void *k_cache, int64_t T, int64_t pos0, int64_t D, Act act, hipStream_t stream,
@@ -1124,7 +1124,7 @@ void copy_k_idx(const void *k_in, void *k_cache, int64_t T, int64_t pos0, int64_
     if (T <= 0) return;
     const int64_t elem_bytes = (act == Act::BF16) ? 2 : 4;
     if (block_table != nullptr) {
-        STRIX_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
+        FAF_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
                     "copy_k_idx: invalid page_stride_bytes=", page_stride_bytes);
     }
     const int64_t page_stride_elems = block_table ? (page_stride_bytes / elem_bytes) : 0;
@@ -1137,17 +1137,17 @@ void copy_k_idx(const void *k_in, void *k_cache, int64_t T, int64_t pos0, int64_
         hipLaunchKernelGGL(copy_k_idx_kernel<float>, grid, dim3(256), 0, stream, static_cast<const float *>(k_in),
                            static_cast<float *>(k_cache), T, pos0, D, block_table, page_stride_elems);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "copy_k_idx launch");
+    FAF_HIP_CHECK(hipGetLastError(), "copy_k_idx launch");
 }
 
 void layernorm_f32_copy_k_idx(const void *k_in, const float *norm_w, const float *norm_b, void *k_cache, int64_t T,
                               int64_t pos0, int64_t D, float eps, Act act, hipStream_t stream,
                               const int32_t *block_table, int64_t page_stride_bytes) {
     if (T <= 0) return;
-    STRIX_CHECK(D == 128, "layernorm_f32_copy_k_idx: expected D=128, got ", D);
+    FAF_CHECK(D == 128, "layernorm_f32_copy_k_idx: expected D=128, got ", D);
     const int64_t elem_bytes = (act == Act::BF16) ? 2 : 4;
     if (block_table != nullptr) {
-        STRIX_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
+        FAF_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
                     "layernorm_f32_copy_k_idx: invalid page_stride_bytes=", page_stride_bytes);
     }
     const int64_t page_stride_elems = block_table ? (page_stride_bytes / elem_bytes) : 0;
@@ -1161,7 +1161,7 @@ void layernorm_f32_copy_k_idx(const void *k_in, const float *norm_w, const float
                            static_cast<const float *>(k_in), norm_w, norm_b, static_cast<float *>(k_cache), T, pos0,
                            eps, block_table, page_stride_elems);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "layernorm_f32_copy_k_idx launch");
+    FAF_HIP_CHECK(hipGetLastError(), "layernorm_f32_copy_k_idx launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

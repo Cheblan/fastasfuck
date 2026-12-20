@@ -20,7 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 struct Ht4ExpertsView {
     const uint8_t *q = nullptr;   // [E, N/16, K/16, 128] bytes, 16-byte aligned
@@ -88,4 +88,4 @@ void linear_ht4_experts_combine_grouped(const void *h, const Ht4ExpertsView &w, 
                                         uint16_t *scratch_x_f16, Act act, hipStream_t stream,
                                         const MoeSharedAdd *shared = nullptr, bool h_is_rot_f16 = false);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

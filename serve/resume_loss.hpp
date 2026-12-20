@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Lost tokens below this aren't reported: a new turn routinely re-renders the previous answer (thinking dropped), a
 // few hundred tokens behind the resume point.
@@ -31,4 +31,4 @@ std::string describe_prompt_position(const std::vector<int32_t> &prompt, int64_t
 std::string resume_loss_text(const std::vector<int32_t> &prompt, int64_t start, int64_t common, int64_t their_n,
                              const std::string &what, int32_t im_start);
 
-}  // namespace strix
+}  // namespace faf

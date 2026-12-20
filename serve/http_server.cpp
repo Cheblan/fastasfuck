@@ -32,7 +32,7 @@
 #include <random>
 #include <sstream>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -329,16 +329,16 @@ struct HttpServer::ResponsesPrep {
 
 HttpServer::HttpServer(Engine &engine, const Tokenizer &tok, ServerConfig cfg)
     : engine_(engine), tok_(tok), cfg_(std::move(cfg)), started_(unix_now()), svr_(std::make_unique<httplib::Server>()) {
-    STRIX_CHECK(cfg_.port >= 0 && cfg_.port <= 65535, "HttpServer: port ", cfg_.port);
-    STRIX_CHECK(cfg_.keepalive_s > 0, "HttpServer: keepalive_s ", cfg_.keepalive_s);
-    STRIX_CHECK(cfg_.request_read_timeout_s >= 1 && cfg_.request_read_timeout_s <= 3600,
+    FAF_CHECK(cfg_.port >= 0 && cfg_.port <= 65535, "HttpServer: port ", cfg_.port);
+    FAF_CHECK(cfg_.keepalive_s > 0, "HttpServer: keepalive_s ", cfg_.keepalive_s);
+    FAF_CHECK(cfg_.request_read_timeout_s >= 1 && cfg_.request_read_timeout_s <= 3600,
                 "HttpServer: request_read_timeout_s ", cfg_.request_read_timeout_s, ", expected 1..3600");
     // The sampling defaults (server config) seed every request that doesn't set them: a bad one fails
     // startup here, naming it, instead of every such request in the Sampler.
     try {
         Sampler probe(cfg_.defaults, 1);
     } catch (const std::exception &e) {
-        STRIX_CHECK(false, "HttpServer: the sampling defaults (temperature ", cfg_.defaults.temperature, ", top_k ",
+        FAF_CHECK(false, "HttpServer: the sampling defaults (temperature ", cfg_.defaults.temperature, ", top_k ",
                     cfg_.defaults.top_k, ", top_p ", cfg_.defaults.top_p, ") are invalid: ", e.what());
     }
     // Pool of 64 base threads, up to 256 dynamic threads
@@ -410,7 +410,7 @@ HttpServer::~HttpServer() { stop(); }
 
 int HttpServer::bind() {
     const int port = cfg_.port == 0 ? svr_->bind_to_any_port(cfg_.host) : (svr_->bind_to_port(cfg_.host, cfg_.port) ? cfg_.port : -1);
-    STRIX_CHECK(port > 0, "HttpServer: can't bind ", cfg_.host, ":", cfg_.port);
+    FAF_CHECK(port > 0, "HttpServer: can't bind ", cfg_.host, ":", cfg_.port);
     return port;
 }
 
@@ -2440,4 +2440,4 @@ void HttpServer::routes() {
     });
 }
 
-}  // namespace strix
+}  // namespace faf

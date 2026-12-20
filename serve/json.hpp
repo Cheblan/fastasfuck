@@ -8,7 +8,7 @@
 //
 // Two printers: dump() - compact, for the server's responses (floats as Python repr, so they re-parse as floats);
 // dump_python() - exactly what Python's json.dumps(x, ensure_ascii=False) prints (", " / ": " separators, repr()
-// floats), which transformers' chat template `tojson` filter uses. Parse errors and type mismatches throw strix::Error
+// floats), which transformers' chat template `tojson` filter uses. Parse errors and type mismatches throw faf::Error
 // naming the path ("messages[2].content") and what was expected vs found.
 
 #include <cstdint>
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix::json {
+namespace faf::json {
 
 enum class Type { Null, Bool, Int, Float, String, Array, Object };
 const char *type_name(Type t);
@@ -85,4 +85,4 @@ std::string python_float_repr(double v);
 // True if s is well-formed UTF-8 (no overlongs, surrogates or code points past U+10FFFF).
 bool valid_utf8(std::string_view s);
 
-}  // namespace strix::json
+}  // namespace faf::json

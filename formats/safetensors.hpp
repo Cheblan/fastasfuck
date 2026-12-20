@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 enum class Dtype {
     F64, F32, F16, BF16,
@@ -58,4 +58,4 @@ private:
     std::vector<TensorInfo> tensors_;
 };
 
-}  // namespace strix
+}  // namespace faf

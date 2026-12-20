@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // One session image's bytes as the client sent them (PNG / JPEG, already compressed). A continuation's prompt
 // carries the stored turn's expanded image_pad runs in its tokens; these bytes are what re-attach the real
@@ -59,4 +59,4 @@ private:
     std::unordered_map<std::string, StoredResponse> entries_;
 };
 
-}  // namespace strix
+}  // namespace faf

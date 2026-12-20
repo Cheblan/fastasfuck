@@ -14,18 +14,18 @@ int main() {
     std::normal_distribution<float> normal(0, 3);
     std::vector<float> data(rows * stride);
     for (float &v : data) v = normal(rng);
-    const auto logits = strix::LogitRows::from_full(std::move(data), stride);
+    const auto logits = faf::LogitRows::from_full(std::move(data), stride);
 
     std::puts("history,top_logprobs,trial,cpu_us_per_row,checksum");
     for (int history : {0, 128, 4096}) {
-        strix::SamplingParams p;
+        faf::SamplingParams p;
         p.temperature = 0;
         if (history) {
             p.repetition_penalty = 1.1;
             p.presence_penalty = 0.5;
             p.frequency_penalty = 0.25;
         }
-        strix::Sampler sampler(p, n);
+        faf::Sampler sampler(p, n);
         for (int i = 0; i < history; ++i) sampler.observe((i * 7919) % n);
         // -1 measures greedy sample alone. 0 and 5 include the server's follow-up logprob call.
         for (int k : {-1, 0, 5}) {

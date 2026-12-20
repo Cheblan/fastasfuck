@@ -7,7 +7,7 @@
 #include "kernels/moe_grouped.hpp"
 #include "kernels/wmma.hpp"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -146,7 +146,7 @@ __device__ __forceinline__ float dot_mxfp4_row_lds_wave32(const uint32_t *__rest
 
 // 8-lane per row (4 rows/Wave32, 16 rows/block) for K % 256 == 0 (e.g. K=768 -> 24 blocks, 3 blocks/lane).
 template <typename T>
-__launch_bounds__(kDedupThreads) STRIX_CUMODE __global__
+__launch_bounds__(kDedupThreads) FAF_CUMODE __global__
 void mxfp4_gather_clamped_relu2_8lane_kernel(const T *__restrict__ x, const uint8_t *__restrict__ w_q,
                                              const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ids,
                                              int64_t M, int64_t A, int64_t I, int64_t K, T *__restrict__ h,
@@ -163,7 +163,7 @@ void mxfp4_gather_clamped_relu2_8lane_kernel(const T *__restrict__ x, const uint
     const int sub_lane = lane & 7;   // 0..7
     const int64_t n = static_cast<int64_t>(blockIdx.x) * 16 + (tid >> 5) * 4 + sub_row;
 
-    const int32_t eid = strix_uniform_i32(ids[ma]);
+    const int32_t eid = faf_uniform_i32(ids[ma]);
     if (eid < 0 || eid >= E) {
         if (n < I && sub_lane == 0) store(h, static_cast<int64_t>(ma) * I + n, 0.0f);
         return;
@@ -204,12 +204,12 @@ void mxfp4_gather_clamped_relu2_8lane_kernel(const T *__restrict__ x, const uint
 
 // Small-T deduplicated gather + clamped_relu2 (uses moe_dedup_small workspace, bit-identical to 8-lane M=1).
 template <typename T, int SlotBatch = 4, int Chunk = 768>
-__launch_bounds__(kDedupThreads) STRIX_CUMODE __global__
+__launch_bounds__(kDedupThreads) FAF_CUMODE __global__
 void mxfp4_gather_clamped_relu2_dedup_kernel(const T *__restrict__ x, const uint8_t *__restrict__ w_q,
                                              const uint8_t *__restrict__ w_sc, int64_t E,
                                              const int32_t *__restrict__ ws, int64_t M, int64_t A, int64_t I, int64_t K,
                                              T *__restrict__ h, float clamp_scale) {
-    const int32_t n_unique = strix_uniform_i32(ws[0]);
+    const int32_t n_unique = faf_uniform_i32(ws[0]);
     const int u = static_cast<int>(blockIdx.y);
     if (u >= n_unique) return;
 
@@ -218,8 +218,8 @@ void mxfp4_gather_clamped_relu2_dedup_kernel(const T *__restrict__ x, const uint
     const int32_t *u_count = u_expert + S;
     const int32_t *u_slots = u_count + S;
 
-    const int32_t eid = strix_uniform_i32(u_expert[u]);
-    const int cnt = strix_uniform_i32(u_count[u]);
+    const int32_t eid = faf_uniform_i32(u_expert[u]);
+    const int cnt = faf_uniform_i32(u_count[u]);
     const int32_t *slots = u_slots + u * 16;
 
     const int tid = threadIdx.x;
@@ -287,7 +287,7 @@ void mxfp4_gather_clamped_relu2_dedup_kernel(const T *__restrict__ x, const uint
 }
 
 template <typename T>
-__launch_bounds__(kDecodeThreads) STRIX_CUMODE __global__
+__launch_bounds__(kDecodeThreads) FAF_CUMODE __global__
 void mxfp4_gather_clamped_relu2_kernel(const T *__restrict__ x, const uint8_t *__restrict__ w_q,
                                        const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ids,
                                        int64_t M, int64_t A, int64_t I, int64_t K, T *__restrict__ h,
@@ -303,7 +303,7 @@ void mxfp4_gather_clamped_relu2_kernel(const T *__restrict__ x, const uint8_t *_
     if (ma >= M * A) return;
 
     const int64_t m = ma / A;
-    const int32_t eid = strix_uniform_i32(ids[ma]);
+    const int32_t eid = faf_uniform_i32(ids[ma]);
     if (eid < 0 || eid >= E) {
         if (n < I && lane == 0) store(h, ma * I + n, 0.0f);
         return;
@@ -333,7 +333,7 @@ void mxfp4_gather_clamped_relu2_kernel(const T *__restrict__ x, const uint8_t *_
 }
 
 template <typename T>
-__launch_bounds__(kDedupThreads) STRIX_CUMODE __global__
+__launch_bounds__(kDedupThreads) FAF_CUMODE __global__
 void mxfp4_combine_partial_kernel(const T *__restrict__ h, const uint8_t *__restrict__ w_q,
                                   const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ids,
                                   int64_t M, int64_t A, int64_t K_out, int64_t I, float *__restrict__ partial) {
@@ -347,7 +347,7 @@ void mxfp4_combine_partial_kernel(const T *__restrict__ h, const uint8_t *__rest
     const int64_t ma = static_cast<int64_t>(blockIdx.y);
     if (ma >= M * A) return;
 
-    const int32_t eid = strix_uniform_i32(ids[ma]);
+    const int32_t eid = faf_uniform_i32(ids[ma]);
     if (eid < 0 || eid >= E) {
         if (n < K_out && lane == 0) partial[ma * K_out + n] = 0.0f;
         return;
@@ -375,12 +375,12 @@ void mxfp4_combine_partial_kernel(const T *__restrict__ h, const uint8_t *__rest
 }
 
 template <typename T, int SlotBatch = 3, int Chunk = kDecodeChunk>
-__launch_bounds__(kDedupThreads) STRIX_CUMODE __global__
+__launch_bounds__(kDedupThreads) FAF_CUMODE __global__
 void mxfp4_combine_partial_dedup_kernel(const T *__restrict__ h, const uint8_t *__restrict__ w_q,
                                         const uint8_t *__restrict__ w_sc, int64_t E,
                                         const int32_t *__restrict__ ws, int64_t M, int64_t A, int64_t K_out,
                                         int64_t I, float *__restrict__ partial) {
-    const int32_t n_unique = strix_uniform_i32(ws[0]);
+    const int32_t n_unique = faf_uniform_i32(ws[0]);
     const int u = static_cast<int>(blockIdx.y);
     if (u >= n_unique) return;
 
@@ -389,8 +389,8 @@ void mxfp4_combine_partial_dedup_kernel(const T *__restrict__ h, const uint8_t *
     const int32_t *u_count = u_expert + S;
     const int32_t *u_slots = u_count + S;
 
-    const int32_t eid = strix_uniform_i32(u_expert[u]);
-    const int cnt = strix_uniform_i32(u_count[u]);
+    const int32_t eid = faf_uniform_i32(u_expert[u]);
+    const int cnt = faf_uniform_i32(u_count[u]);
     const int32_t *slots = u_slots + u * 16;
 
     const int tid = threadIdx.x;
@@ -599,21 +599,21 @@ __device__ __forceinline__ void read_grouped_tile(const int32_t *ws, int64_t S, 
     const int64_t XTmax = S <= 0 ? 0 : (S < S / kMoeWmmaWideRows + E + 2 ? S : S / kMoeWmmaWideRows + E + 2);
     const int32_t *offsets = ws + 4;
     if constexpr (BM == kMoeWmmaTileRows) {
-        n_tiles = strix_uniform_i32(ws[3]);
+        n_tiles = faf_uniform_i32(ws[3]);
         if (tid_y >= n_tiles) return;
         const int32_t *wtile_bucket = ws + 4 + (E + 2) + S + 2 * Tmax;
         const int32_t *wtile_start = wtile_bucket + WTmax;
-        eid = strix_uniform_i32(wtile_bucket[tid_y]);
-        tile_s0 = strix_uniform_i32(wtile_start[tid_y]);
+        eid = faf_uniform_i32(wtile_bucket[tid_y]);
+        tile_s0 = faf_uniform_i32(wtile_start[tid_y]);
     } else {
         const int32_t *xtile_bucket = ws + 4 + (E + 2) + S + 2 * Tmax + 2 * WTmax;
         const int32_t *xtile_start = xtile_bucket + XTmax;
-        n_tiles = strix_uniform_i32(xtile_start[XTmax]);
+        n_tiles = faf_uniform_i32(xtile_start[XTmax]);
         if (tid_y >= n_tiles) return;
-        eid = strix_uniform_i32(xtile_bucket[tid_y]);
-        tile_s0 = strix_uniform_i32(xtile_start[tid_y]);
+        eid = faf_uniform_i32(xtile_bucket[tid_y]);
+        tile_s0 = faf_uniform_i32(xtile_start[tid_y]);
     }
-    const int32_t bucket_end = strix_uniform_i32(offsets[eid + 1]);
+    const int32_t bucket_end = faf_uniform_i32(offsets[eid + 1]);
     const int32_t rem = bucket_end - tile_s0;
     rows_in_tile = rem < BM ? rem : BM;
 }
@@ -711,7 +711,7 @@ __device__ __forceinline__ uint4 load_grouped_a_vec(const T *__restrict__ x, con
 }
 
 template <typename T, bool IsGather, int BM, bool LinearInput>
-__launch_bounds__(BM == 128 ? 256 : 128) STRIX_CUMODE __global__
+__launch_bounds__(BM == 128 ? 256 : 128) FAF_CUMODE __global__
 void mxfp4_wmma_grouped_kernel(const T *__restrict__ x, const uint8_t *__restrict__ w_q,
                                const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ws, int64_t M,
                                int64_t A, int64_t N, int64_t K, void *__restrict__ out, float clamp_scale) {
@@ -942,7 +942,7 @@ __device__ __forceinline__ void mxfp4_swz_store_val(void *__restrict__ out, cons
 // BM=64, BN=64, BK=64, 128 threads (4 waves: 2x2), 16 KiB LDS, 1-thread-per-scale uint4.
 // Optimal for W1 at small batch (S / E < 64, e.g. T = 512..2048).
 template <bool IsGather, typename OutT>
-__launch_bounds__(128) STRIX_CUMODE __global__
+__launch_bounds__(128) FAF_CUMODE __global__
 void mxfp4_swz_64x64_2x2_kernel(const uint16_t *__restrict__ x, const uint8_t *__restrict__ w_q,
                                 const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ws, int64_t M,
                                 int64_t A, int64_t N, int64_t K, void *__restrict__ out, float clamp_scale) {
@@ -1050,7 +1050,7 @@ void mxfp4_swz_64x64_2x2_kernel(const uint16_t *__restrict__ x, const uint8_t *_
 // BM=128, BN=64, BK=64, 256 threads (8 waves: 4x2), 24 KiB LDS, 4-threads-per-row (2 thr/scale uint2).
 // Optimal for W2 around S / E in [32, 64) (e.g. T = 2048) where all 8 waves issuing w_q hide latency.
 template <bool IsGather, typename OutT>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void mxfp4_swz_128x64_bk64_4ts_kernel(const uint16_t *__restrict__ x, const uint8_t *__restrict__ w_q,
                                       const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ws,
                                       int64_t M, int64_t A, int64_t N, int64_t K, void *__restrict__ out,
@@ -1155,7 +1155,7 @@ void mxfp4_swz_128x64_bk64_4ts_kernel(const uint16_t *__restrict__ x, const uint
 // BM=128, BN=64, BK=64, 256 threads (8 waves: 4x2), 24 KiB LDS, 1-thread-per-scale uint4.
 // Optimal for W2 at small/medium batch (S / E < 128, e.g. T = 512..4096).
 template <bool IsGather, typename OutT>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void mxfp4_swz_128x64_bk64_1ts_kernel(const uint16_t *__restrict__ x, const uint8_t *__restrict__ w_q,
                                       const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ws,
                                       int64_t M, int64_t A, int64_t N, int64_t K, void *__restrict__ out,
@@ -1266,7 +1266,7 @@ void mxfp4_swz_128x64_bk64_1ts_kernel(const uint16_t *__restrict__ x, const uint
 // BM=128, BN=128, BK=32, 256 threads (8 waves: 2x4 -> 4x2 tiles/wave), 16 KiB LDS, 1-thread-per-scale uint4.
 // Optimal for W1 at medium/large batch (S / E >= 64, e.g. T = 4096..16384).
 template <bool IsGather, typename OutT>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void mxfp4_swz_128x128_bk32_1ts_kernel(const uint16_t *__restrict__ x, const uint8_t *__restrict__ w_q,
                                        const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ws,
                                        int64_t M, int64_t A, int64_t N, int64_t K, void *__restrict__ out,
@@ -1370,7 +1370,7 @@ void mxfp4_swz_128x128_bk32_1ts_kernel(const uint16_t *__restrict__ x, const uin
 // BM=128, BN=128, BK=64, 256 threads (8 waves: 2x4 -> 4x2 tiles/wave), 32 KiB LDS (2 blocks/WGP), 1-thread-per-scale uint4.
 // Optimal for W2 at large batch (S / E >= 128, e.g. T = 8192..16384; reaches 38 TF @ 16K).
 template <bool IsGather, typename OutT>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void mxfp4_swz_128x128_bk64_kernel(const uint16_t *__restrict__ x, const uint8_t *__restrict__ w_q,
                                    const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ws,
                                    int64_t M, int64_t A, int64_t N, int64_t K, void *__restrict__ out,
@@ -1481,7 +1481,7 @@ void linear_mxfp4_experts_gather_clamped_relu2(const void *x, const Mxfp4DeviceV
                                                const int32_t *ids, int64_t M, int64_t A, void *h,
                                                float clamp_scale, Act act, hipStream_t stream) {
     if (M <= 0 || A <= 0) return;
-    STRIX_CHECK(E >= 1 && w1.G == 32 && w1.K % 32 == 0 && w1.N % E == 0,
+    FAF_CHECK(E >= 1 && w1.G == 32 && w1.K % 32 == 0 && w1.N % E == 0,
                 "linear_mxfp4_experts_gather_clamped_relu2: invalid w1 shape");
     const int64_t I = w1.N / E;
     const int64_t K = w1.K;
@@ -1510,16 +1510,16 @@ void linear_mxfp4_experts_gather_clamped_relu2(const void *x, const Mxfp4DeviceV
                                static_cast<float *>(h), clamp_scale);
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 launch");
 }
 
 void linear_mxfp4_experts_gather_clamped_relu2_dedup(const void *x, const Mxfp4DeviceView &w1, int64_t E,
                                                      const void *ws, size_t ws_bytes, int64_t M, int64_t A, void *h,
                                                      float clamp_scale, Act act, hipStream_t stream) {
     if (M <= 0 || A <= 0) return;
-    STRIX_CHECK(E >= 1 && w1.G == 32 && w1.K % 256 == 0 && w1.N % E == 0,
+    FAF_CHECK(E >= 1 && w1.G == 32 && w1.K % 256 == 0 && w1.N % E == 0,
                 "linear_mxfp4_experts_gather_clamped_relu2_dedup: invalid w1 shape");
-    STRIX_CHECK(ws != nullptr && ws_bytes >= moe_dedup_small_bytes(M, A),
+    FAF_CHECK(ws != nullptr && ws_bytes >= moe_dedup_small_bytes(M, A),
                 "linear_mxfp4_experts_gather_clamped_relu2_dedup: invalid workspace");
     const int64_t I = w1.N / E;
     const int64_t K = w1.K;
@@ -1546,14 +1546,14 @@ void linear_mxfp4_experts_gather_clamped_relu2_dedup(const void *x, const Mxfp4D
                                A, I, K, static_cast<float *>(h), clamp_scale);
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 dedup gather launch");
+    FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 dedup gather launch");
 }
 
 void linear_mxfp4_experts_combine(const void *h, const Mxfp4DeviceView &w2, int64_t E, const int32_t *ids,
                                   const float *coef, int64_t M, int64_t A, void *y, Act act, hipStream_t stream,
                                   float *partial, const float *norm_w, float norm_eps) {
     if (M <= 0 || A <= 0) return;
-    STRIX_CHECK(E >= 1 && w2.G == 32 && w2.K % 32 == 0 && w2.N % E == 0,
+    FAF_CHECK(E >= 1 && w2.G == 32 && w2.K % 32 == 0 && w2.N % E == 0,
                 "linear_mxfp4_experts_combine: invalid w2 shape");
     const int64_t K_out = w2.N / E;
     const int64_t I = w2.K;
@@ -1582,7 +1582,7 @@ void linear_mxfp4_experts_combine(const void *h, const Mxfp4DeviceView &w2, int6
                                static_cast<float *>(y));
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 launch");
 }
 
 void linear_mxfp4_experts_combine_dedup(const void *h, const Mxfp4DeviceView &w2, int64_t E, const int32_t *ids,
@@ -1590,9 +1590,9 @@ void linear_mxfp4_experts_combine_dedup(const void *h, const Mxfp4DeviceView &w2
                                         int64_t A, void *y, Act act, hipStream_t stream, const float *norm_w,
                                         float norm_eps) {
     if (M <= 0 || A <= 0) return;
-    STRIX_CHECK(E >= 1 && w2.G == 32 && w2.K % 32 == 0 && w2.N % E == 0,
+    FAF_CHECK(E >= 1 && w2.G == 32 && w2.K % 32 == 0 && w2.N % E == 0,
                 "linear_mxfp4_experts_combine_dedup: invalid w2 shape");
-    STRIX_CHECK(ws != nullptr && ws_bytes >= moe_dedup_small_bytes(M, A) && partial != nullptr,
+    FAF_CHECK(ws != nullptr && ws_bytes >= moe_dedup_small_bytes(M, A) && partial != nullptr,
                 "linear_mxfp4_experts_combine_dedup: invalid workspace/partial");
     const int64_t K_out = w2.N / E;
     const int64_t I = w2.K;
@@ -1622,7 +1622,7 @@ void linear_mxfp4_experts_combine_dedup(const void *h, const Mxfp4DeviceView &w2
         launch_mxfp4_combine_reduce_t<float>(partial, ids, coef, E, M, A, K_out, static_cast<float *>(y), norm_w,
                                              norm_eps, stream);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 dedup combine launch");
+    FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 dedup combine launch");
 }
 
 void linear_mxfp4_experts_gather_clamped_relu2_grouped(const void *x, const Mxfp4DeviceView &w1, int64_t E,
@@ -1630,9 +1630,9 @@ void linear_mxfp4_experts_gather_clamped_relu2_grouped(const void *x, const Mxfp
                                                        void *h, float clamp_scale, Act act, hipStream_t stream,
                                                        void *x_grouped) {
     if (M <= 0 || A <= 0) return;
-    STRIX_CHECK(E >= 1 && w1.G == 32 && w1.K % 64 == 0 && w1.N % E == 0,
+    FAF_CHECK(E >= 1 && w1.G == 32 && w1.K % 64 == 0 && w1.N % E == 0,
                 "linear_mxfp4_experts_gather_clamped_relu2_grouped: invalid w1 shape");
-    STRIX_CHECK(ws != nullptr && ws_bytes >= moe_route_workspace_bytes(M, A, E),
+    FAF_CHECK(ws != nullptr && ws_bytes >= moe_route_workspace_bytes(M, A, E),
                 "linear_mxfp4_experts_gather_clamped_relu2_grouped: invalid workspace");
     const int64_t I = w1.N / E;
     const int64_t K = w1.K;
@@ -1668,7 +1668,7 @@ void linear_mxfp4_experts_gather_clamped_relu2_grouped(const void *x, const Mxfp
                                static_cast<const uint16_t *>(x_in), w1.q, w1.scale, E,
                                static_cast<const int32_t *>(ws), M, A, I, K, h, clamp_scale);
         }
-        STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped gather launch");
+        FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped gather launch");
         return;
     }
     if (S / E >= 32) {
@@ -1722,7 +1722,7 @@ void linear_mxfp4_experts_gather_clamped_relu2_grouped(const void *x, const Mxfp
             }
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped gather launch");
+    FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped gather launch");
 }
 
 void linear_mxfp4_experts_combine_grouped(const void *h, const Mxfp4DeviceView &w2, int64_t E, const int32_t *ids,
@@ -1730,9 +1730,9 @@ void linear_mxfp4_experts_combine_grouped(const void *h, const Mxfp4DeviceView &
                                           int64_t M, int64_t A, void *y, Act act, hipStream_t stream,
                                           const float *norm_w, float norm_eps) {
     if (M <= 0 || A <= 0) return;
-    STRIX_CHECK(E >= 1 && w2.G == 32 && w2.K % 64 == 0 && w2.N % E == 0,
+    FAF_CHECK(E >= 1 && w2.G == 32 && w2.K % 64 == 0 && w2.N % E == 0,
                 "linear_mxfp4_experts_combine_grouped: invalid w2 shape");
-    STRIX_CHECK(ws != nullptr && ws_bytes >= moe_route_workspace_bytes(M, A, E) && partial != nullptr,
+    FAF_CHECK(ws != nullptr && ws_bytes >= moe_route_workspace_bytes(M, A, E) && partial != nullptr,
                 "linear_mxfp4_experts_combine_grouped: invalid workspace/partial");
     const int64_t K_out = w2.N / E;
     const int64_t I = w2.K;
@@ -1759,7 +1759,7 @@ void linear_mxfp4_experts_combine_grouped(const void *h, const Mxfp4DeviceView &
         }
         launch_mxfp4_combine_reduce_t<uint16_t>(partial, ids, coef, E, M, A, K_out, static_cast<uint16_t *>(y),
                                                 norm_w, norm_eps, stream);
-        STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped combine launch");
+        FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped combine launch");
         return;
     }
     if (S / E >= 32) {
@@ -1795,7 +1795,7 @@ void linear_mxfp4_experts_combine_grouped(const void *h, const Mxfp4DeviceView &
                                                  norm_eps, stream);
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped combine launch");
+    FAF_HIP_CHECK(hipGetLastError(), "moe_mxfp4 grouped combine launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

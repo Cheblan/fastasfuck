@@ -29,7 +29,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 using test_support::ScriptedBackend;
 using test_support::SseEvent;
 using test_support::parse_sse;
@@ -40,7 +40,7 @@ std::string write_synthetic_tokenizer() {
 
 const json::Value &get(const json::Value &o, const char *key) {
     const json::Value *v = o.find(key);
-    STRIX_CHECK(v != nullptr, "no '", key, "' in ", o.dump());
+    FAF_CHECK(v != nullptr, "no '", key, "' in ", o.dump());
     return *v;
 }
 std::string str(const json::Value &o, const char *key) { return get(o, key).as_string(key); }
@@ -48,7 +48,7 @@ std::string str(const json::Value &o, const char *key) { return get(o, key).as_s
 // Every usage field a number (opencode's schema), and the prompt they bill: input + cache read + cache creation.
 int64_t billed(const json::Value &usage) {
     for (const char *k : {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"})
-        STRIX_CHECK(get(usage, k).is_int(), "usage.", k, " is not a number: ", usage.dump());
+        FAF_CHECK(get(usage, k).is_int(), "usage.", k, " is not a number: ", usage.dump());
     return get(usage, "input_tokens").as_int("in") + get(usage, "cache_read_input_tokens").as_int("cr") +
            get(usage, "cache_creation_input_tokens").as_int("cc");
 }
@@ -80,26 +80,26 @@ void streamed_and_message(httplib::Client &cli, ScriptedBackend *be, const Token
     int64_t stream_prompt = 0;
     be->set_script(tok.encode(kToolAnswer));
     auto res = cli.Post("/v1/messages", request(true).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200, "stream: HTTP status ", res ? res->status : -1);
-    STRIX_CHECK(res->get_header_value("Content-Type").rfind("text/event-stream", 0) == 0, "stream: content type");
+    FAF_CHECK(res && res->status == 200, "stream: HTTP status ", res ? res->status : -1);
+    FAF_CHECK(res->get_header_value("Content-Type").rfind("text/event-stream", 0) == 0, "stream: content type");
     std::string seq, partial_json, thinking, text;
     for (const SseEvent &e : parse_sse(res->body)) {
         const std::string type = str(e.data, "type");
-        STRIX_CHECK(e.event == type, "stream: event '", e.event, "' carries data.type '", type, "'");
+        FAF_CHECK(e.event == type, "stream: event '", e.event, "' carries data.type '", type, "'");
         if (type == "ping") continue;
         std::string label = type;
         if (type == "message_start") {
             const json::Value &m = get(e.data, "message");
-            STRIX_CHECK(get(m, "content").dump() == "[]", "message_start content: ", m.dump());
+            FAF_CHECK(get(m, "content").dump() == "[]", "message_start content: ", m.dump());
             stream_prompt = billed(get(m, "usage"));
         } else if (type == "content_block_start") {
             const json::Value &b = get(e.data, "content_block");
             label += ":" + str(b, "type");
             if (str(b, "type") == "thinking")
-                STRIX_CHECK(str(b, "thinking").empty() && str(b, "signature").empty(), "thinking start: ", b.dump());
-            if (str(b, "type") == "text") STRIX_CHECK(str(b, "text").empty(), "text start: ", b.dump());
+                FAF_CHECK(str(b, "thinking").empty() && str(b, "signature").empty(), "thinking start: ", b.dump());
+            if (str(b, "type") == "text") FAF_CHECK(str(b, "text").empty(), "text start: ", b.dump());
             if (str(b, "type") == "tool_use")
-                STRIX_CHECK(get(b, "input").dump() == "{}" && str(b, "name") == "ask" && tool_id_ok(str(b, "id")),
+                FAF_CHECK(get(b, "input").dump() == "{}" && str(b, "name") == "ask" && tool_id_ok(str(b, "id")),
                             "tool_use start: ", b.dump());
         } else if (type == "content_block_delta") {
             const json::Value &d = get(e.data, "delta");
@@ -107,37 +107,37 @@ void streamed_and_message(httplib::Client &cli, ScriptedBackend *be, const Token
             if (label == "thinking_delta") thinking += str(d, "thinking");
             if (label == "text_delta") text += str(d, "text");
             if (label == "input_json_delta") partial_json += str(d, "partial_json");
-            if (label == "signature_delta") STRIX_CHECK(!str(d, "signature").empty(), "empty signature_delta");
+            if (label == "signature_delta") FAF_CHECK(!str(d, "signature").empty(), "empty signature_delta");
         } else if (type == "message_delta") {
-            STRIX_CHECK(str(get(e.data, "delta"), "stop_reason") == "tool_use", "stop_reason: ", e.data.dump());
-            STRIX_CHECK(get(get(e.data, "usage"), "output_tokens").as_int("out") > 0, "output_tokens");
+            FAF_CHECK(str(get(e.data, "delta"), "stop_reason") == "tool_use", "stop_reason: ", e.data.dump());
+            FAF_CHECK(get(get(e.data, "usage"), "output_tokens").as_int("out") > 0, "output_tokens");
             billed(get(e.data, "usage"));
         }
         if (seq.size() < label.size() || seq.compare(seq.size() - label.size(), label.size(), label) != 0)
             seq += (seq.empty() ? "" : " ") + label;  // a run of one delta type counts once
     }
-    STRIX_CHECK(seq == "message_start content_block_start:thinking thinking_delta signature_delta content_block_stop "
+    FAF_CHECK(seq == "message_start content_block_start:thinking thinking_delta signature_delta content_block_stop "
                        "content_block_start:text text_delta content_block_stop content_block_start:tool_use "
                        "input_json_delta content_block_stop message_delta message_stop",
                 "stream: event sequence: ", seq);
-    STRIX_CHECK(thinking.find("plan") != std::string::npos && text == "Let me ask.", "stream: thinking '", thinking,
+    FAF_CHECK(thinking.find("plan") != std::string::npos && text == "Let me ask.", "stream: thinking '", thinking,
                 "' text '", text, "'");
-    STRIX_CHECK(json::Value::parse(partial_json).dump() == R"({"q":"hello"})", "stream: input ", partial_json);
+    FAF_CHECK(json::Value::parse(partial_json).dump() == R"({"q":"hello"})", "stream: input ", partial_json);
 
     be->set_script(tok.encode(kToolAnswer));
     res = cli.Post("/v1/messages", request(false).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200, "message: HTTP status ", res ? res->status : -1);
+    FAF_CHECK(res && res->status == 200, "message: HTTP status ", res ? res->status : -1);
     const json::Value m = json::Value::parse(res->body);
-    STRIX_CHECK(str(m, "type") == "message" && str(m, "stop_reason") == "tool_use" && get(m, "stop_sequence").is_null(),
+    FAF_CHECK(str(m, "type") == "message" && str(m, "stop_reason") == "tool_use" && get(m, "stop_sequence").is_null(),
                 "message: ", m.dump());
     const auto &blocks = get(m, "content").as_array("content");
-    STRIX_CHECK(blocks.size() == 3 && str(blocks[0], "type") == "thinking" && !str(blocks[0], "signature").empty() &&
+    FAF_CHECK(blocks.size() == 3 && str(blocks[0], "type") == "thinking" && !str(blocks[0], "signature").empty() &&
                     str(blocks[1], "type") == "text" && str(blocks[1], "text") == "Let me ask." &&
                     str(blocks[2], "type") == "tool_use" && get(blocks[2], "input").dump() == R"({"q":"hello"})" &&
                     tool_id_ok(str(blocks[2], "id")),
                 "message content: ", m.dump());
     billed_prompt = billed(get(m, "usage"));
-    STRIX_CHECK(billed_prompt == stream_prompt, "the same prompt billed ", billed_prompt, " vs ", stream_prompt);
+    FAF_CHECK(billed_prompt == stream_prompt, "the same prompt billed ", billed_prompt, " vs ", stream_prompt);
     first_content = get(m, "content");
     std::printf("[PASS] 1. /v1/messages streamed event sequence and message body (thinking, text, tool_use)\n");
 }
@@ -150,10 +150,10 @@ void next_turn(httplib::Client &cli, ScriptedBackend *be, const Tokenizer &tok, 
                                 first_content.dump() + R"(},{"role":"user","content":[{"type":"tool_result",)"
                                 R"("tool_use_id":")" + id + R"(","content":"42"}]}])";
     auto res = cli.Post("/v1/messages", request(false, history).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200, "next turn: HTTP status ", res ? res->status : -1, " ", res ? res->body : "");
+    FAF_CHECK(res && res->status == 200, "next turn: HTTP status ", res ? res->status : -1, " ", res ? res->body : "");
     const json::Value m = json::Value::parse(res->body);
     const auto &blocks = get(m, "content").as_array("content");
-    STRIX_CHECK(str(m, "stop_reason") == "end_turn" && !blocks.empty() && str(blocks.back(), "type") == "text" &&
+    FAF_CHECK(str(m, "stop_reason") == "end_turn" && !blocks.empty() && str(blocks.back(), "type") == "text" &&
                     str(blocks.back(), "text") == "The answer is 42.",
                 "next turn: ", m.dump());
     std::printf("[PASS] 2. tool_use / tool_result history -> end_turn\n");
@@ -163,29 +163,29 @@ void next_turn(httplib::Client &cli, ScriptedBackend *be, const Tokenizer &tok, 
 void beta_query(httplib::Client &cli, ScriptedBackend *be, const Tokenizer &tok) {
     be->set_script(tok.encode("ok\n</think>\n\nfine"));
     auto res = cli.Post("/v1/messages?beta=true", request(false).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200 && str(json::Value::parse(res->body), "stop_reason") == "end_turn",
+    FAF_CHECK(res && res->status == 200 && str(json::Value::parse(res->body), "stop_reason") == "end_turn",
                 "?beta=true: ", res ? res->body : "no response");
     res = cli.Post("/v1/messages/count_tokens?beta=true", request(false).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200, "count_tokens ?beta=true: ", res ? res->body : "no response");
+    FAF_CHECK(res && res->status == 200, "count_tokens ?beta=true: ", res ? res->body : "no response");
     std::printf("[PASS] 3. ?beta=true\n");
 }
 
 // 4. count_tokens: the prompt the messages route bills for the same request.
 void count_tokens(httplib::Client &cli, int64_t billed_prompt) {
     auto res = cli.Post("/v1/messages/count_tokens", request(false).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200, "count_tokens: HTTP status ", res ? res->status : -1);
+    FAF_CHECK(res && res->status == 200, "count_tokens: HTTP status ", res ? res->status : -1);
     const json::Value c = json::Value::parse(res->body);
-    STRIX_CHECK(c.as_object("count").size() == 1 && get(c, "input_tokens").as_int("n") == billed_prompt,
+    FAF_CHECK(c.as_object("count").size() == 1 && get(c, "input_tokens").as_int("n") == billed_prompt,
                 "count_tokens: ", c.dump(), " vs billed ", billed_prompt);
 
     // Low max_tokens without explicit thinking triggers thinking_left_out identically on both endpoints.
     json::Value low = json::Value::parse(
         R"({"model":"test-model","max_tokens":128,"stream":false,"system":[{"type":"text","text":"You are helpful."}],"tools":[{"name":"ask","description":"Ask a question","input_schema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}],"messages":[{"role":"user","content":"hi"}]})");
     auto res_low_cnt = cli.Post("/v1/messages/count_tokens", low.dump(), "application/json");
-    STRIX_CHECK(res_low_cnt && res_low_cnt->status == 200, "count_tokens low: ",
+    FAF_CHECK(res_low_cnt && res_low_cnt->status == 200, "count_tokens low: ",
                 res_low_cnt ? res_low_cnt->status : -1);
     const int64_t low_cnt = get(json::Value::parse(res_low_cnt->body), "input_tokens").as_int("n");
-    STRIX_CHECK(low_cnt < billed_prompt, "expected thinking_left_out shrink: ", low_cnt, " vs ", billed_prompt);
+    FAF_CHECK(low_cnt < billed_prompt, "expected thinking_left_out shrink: ", low_cnt, " vs ", billed_prompt);
     std::printf("[PASS] 4. count_tokens == billed prompt (%lld tokens, low-budget %lld)\n", (long long)billed_prompt,
                 (long long)low_cnt);
 }
@@ -196,18 +196,18 @@ void api_key(Engine &engine, const Tokenizer &tok, const ServerConfig &scfg, int
     kcfg.api_key = "sekret";
     HttpServer keyed(engine, tok, kcfg);
     const int kport = keyed.bind();
-    STRIX_CHECK(kport > 0, "failed to bind the keyed server");
+    FAF_CHECK(kport > 0, "failed to bind the keyed server");
     std::thread kthread([&]() { keyed.serve(); });
     httplib::Client kcli("127.0.0.1", kport);
     auto res = kcli.Post("/v1/messages", request(false).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 401, "no key: status ", res ? res->status : -1);
+    FAF_CHECK(res && res->status == 401, "no key: status ", res ? res->status : -1);
     const json::Value e = json::Value::parse(res->body);
-    STRIX_CHECK(e.as_object("e").size() == 2 && str(e, "type") == "error" &&
+    FAF_CHECK(e.as_object("e").size() == 2 && str(e, "type") == "error" &&
                     get(e, "error").as_object("error").size() == 2 &&
                     str(get(e, "error"), "type") == "authentication_error" && !str(get(e, "error"), "message").empty(),
                 "401 body: ", res->body);
     res = kcli.Post("/v1/messages/count_tokens", httplib::Headers{{"x-api-key", "sekret"}}, request(false).dump(), "application/json");
-    STRIX_CHECK(res && res->status == 200 && get(json::Value::parse(res->body), "input_tokens").as_int("n") == billed_prompt,
+    FAF_CHECK(res && res->status == 200 && get(json::Value::parse(res->body), "input_tokens").as_int("n") == billed_prompt,
                 "x-api-key: ", res ? res->body : "no response");
     keyed.stop();
     kthread.join();
@@ -226,10 +226,10 @@ void too_long(httplib::Client &cli) {
     msgs.push(std::move(user));
     req.set("messages", std::move(msgs));
     auto res = cli.Post("/v1/messages", req.dump(), "application/json");
-    STRIX_CHECK(res && res->status == 400, "too long: status ", res ? res->status : -1, " ", res ? res->body : "");
+    FAF_CHECK(res && res->status == 400, "too long: status ", res ? res->status : -1, " ", res ? res->body : "");
     const json::Value e = get(json::Value::parse(res->body), "error");
     long long n = 0, max = 0;
-    STRIX_CHECK(str(e, "type") == "invalid_request_error" &&
+    FAF_CHECK(str(e, "type") == "invalid_request_error" &&
                     std::sscanf(str(e, "message").c_str(), "prompt is too long: %lld tokens > %lld maximum", &n, &max) == 2 &&
                     n > 4096 && max == 4095,
                 "too long: ", res->body);
@@ -256,7 +256,7 @@ int main() {
     scfg.defaults.top_p = 1.0;
     HttpServer server(engine, tok, scfg);
     const int port = server.bind();
-    STRIX_CHECK(port > 0, "failed to bind server");
+    FAF_CHECK(port > 0, "failed to bind server");
     std::thread srv_thread([&]() { server.serve(); });
     httplib::Client cli("127.0.0.1", port);
 

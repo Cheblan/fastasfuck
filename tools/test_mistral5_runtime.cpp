@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 int main(int argc, char **argv) {
     try {
@@ -32,8 +32,8 @@ int main(int argc, char **argv) {
 
         // 1. Tekken v15 Tokenizer test
         Tokenizer tok(tekken_path);
-        STRIX_CHECK(tok.is_tekken(), "expected Tekken tokenizer");
-        STRIX_CHECK(tok.size() == 262144, "expected vocab 262144, got ", tok.size());
+        FAF_CHECK(tok.is_tekken(), "expected Tekken tokenizer");
+        FAF_CHECK(tok.size() == 262144, "expected vocab 262144, got ", tok.size());
         const std::vector<std::string> samples = {
             "The capital of France is",
             "2 + 2 =",
@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
         for (const auto &s : samples) {
             auto ids = tok.encode(s);
             auto dec = tok.decode(ids);
-            STRIX_CHECK(dec == s, "Tekken roundtrip mismatch for '", s, "' -> '", dec, "'");
+            FAF_CHECK(dec == s, "Tekken roundtrip mismatch for '", s, "' -> '", dec, "'");
             std::printf("[TEKKEN] '%s' -> %zu tokens:", s.substr(0, 32).c_str(), ids.size());
             for (int32_t id : ids) std::printf(" %d", id);
             std::printf("\n");
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
 
         // Prefill all tokens at once
         auto logits_pf = sess.forward(prompt, /*n_logits=*/1, /*seq=*/0);
-        STRIX_CHECK(logits_pf.size() == static_cast<size_t>(model.dims().vocab), "bad logits size");
+        FAF_CHECK(logits_pf.size() == static_cast<size_t>(model.dims().vocab), "bad logits size");
 
         // Save snapshot after prompt[:-1] and test 1-by-1 incremental decode + snapshot restore
         sess.reset(0);
@@ -92,8 +92,8 @@ int main(int argc, char **argv) {
         std::printf("[4BLK] prefill top1=%d ('%s'), decode top1=%d, replay top1=%d, cos(pf,dec)=%.6f, "
                     "max|dec-replay|=%.3e\n",
                     t_pf, tok.token_bytes(t_pf).c_str(), t_dec, t_rep, cos_pf_dec, max_replay);
-        STRIX_CHECK(cos_pf_dec > 0.999, "prefill vs decode cosine too low: ", cos_pf_dec);
-        STRIX_CHECK(max_replay == 0.0f, "snapshot replay not bit-identical: ", max_replay);
+        FAF_CHECK(cos_pf_dec > 0.999, "prefill vs decode cosine too low: ", cos_pf_dec);
+        FAF_CHECK(max_replay == 0.0f, "snapshot replay not bit-identical: ", max_replay);
 
         if (!dump_path.empty()) {
             std::ofstream ofs(dump_path, std::ios::binary);

@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Workspace bytes for Split-K DSA MQA decode attention.
 size_t dsa_mqa_split_workspace_bytes(int64_t max_T, int64_t Hq, int64_t D);
@@ -40,4 +40,4 @@ void split_dsa_qkv_and_cache(const void *qkv, void *q_out, void *k_cache, void *
 void split_dsa_q_kv8(const void *qkv, void *q_out, void *verify_kv_out, int64_t T, int64_t q_dim, int64_t kv_dim,
                      Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

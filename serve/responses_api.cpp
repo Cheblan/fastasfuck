@@ -10,7 +10,7 @@
 #include <random>
 #include <sstream>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -1041,4 +1041,4 @@ bool ResponsesStreamEmitter::finish(const GenerationResult &res, const std::stri
                                             incomplete));
 }
 
-}  // namespace strix
+}  // namespace faf

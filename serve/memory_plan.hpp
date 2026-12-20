@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 constexpr uint64_t kLowMemoryFloor = 4ull << 30;
 
@@ -69,4 +69,4 @@ MemoryPlan plan_memory(const MemoryPlanInput &in);
 // "fail" / "adapt" -> adapt; anything else throws, naming the choices.
 bool parse_low_memory(const std::string &value);
 
-}  // namespace strix
+}  // namespace faf

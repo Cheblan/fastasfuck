@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -808,7 +808,7 @@ void launch_decode_mr(const uint16_t *x_rot_f16, const uint32_t *q_u32, float *y
     const dim3 grid((unsigned int)n_tiles, (unsigned int)((M + MR - 1) / MR));
     hipLaunchKernelGGL((linear_ht4_decode_kernel<MR, kKS, ExactM, DualTile>), grid, dim3(kKS * 32), 0, stream,
                        x_rot_f16, q_u32, y_rot, M, N, K);
-    STRIX_HIP_CHECK_LAUNCH("linear_ht4_decode M=", M, " N=", N, " K=", K);
+    FAF_HIP_CHECK_LAUNCH("linear_ht4_decode M=", M, " N=", N, " K=", K);
 }
 
 template <bool DualTile>
@@ -827,14 +827,14 @@ void launch_raw_decode_rows(const uint16_t *x_rot_f16, const uint32_t *q_u32, fl
         const int64_t n_tiles = DualTile ? (N / 32) : (N / 16);
         hipLaunchKernelGGL((linear_ht4_decode_lds_kernel<kKS, DualTile>), dim3((unsigned int)n_tiles, 1),
                            dim3(kKS * 32), 0, stream, x_rot_f16, q_u32, y_rot, M, N, K);
-        STRIX_HIP_CHECK_LAUNCH("linear_ht4_decode_lds M=", M, " N=", N, " K=", K);
+        FAF_HIP_CHECK_LAUNCH("linear_ht4_decode_lds M=", M, " N=", N, " K=", K);
     } else if ((M % 8) == 0) launch_decode_mr<8, true, DualTile>(x_rot_f16, q_u32, y_rot, M, N, K, stream);
     else launch_decode_mr<8, false, DualTile>(x_rot_f16, q_u32, y_rot, M, N, K, stream);
 }
 
 void check_ht4_view(const char *fn, const Ht4DeviceView &w) {
-    STRIX_CHECK(w.N > 0 && (w.N % 128) == 0, fn, ": N (", w.N, ") must be a positive multiple of 128");
-    STRIX_CHECK(w.K > 0 && (w.K % 128) == 0, fn, ": K (", w.K, ") must be a positive multiple of 128");
+    FAF_CHECK(w.N > 0 && (w.N % 128) == 0, fn, ": N (", w.N, ") must be a positive multiple of 128");
+    FAF_CHECK(w.K > 0 && (w.K % 128) == 0, fn, ": K (", w.K, ") must be a positive multiple of 128");
     ht4_check_aligned16(fn, "w.q", w.q);
     if (w.su != nullptr) ht4_check_aligned16(fn, "w.su", w.su);
     if (w.sv != nullptr) ht4_check_aligned16(fn, "w.sv", w.sv);
@@ -843,9 +843,9 @@ void check_ht4_view(const char *fn, const Ht4DeviceView &w) {
 }  // namespace
 
 void ht4_dump_codebook_f16(uint16_t *out65536, hipStream_t stream) {
-    STRIX_CHECK(out65536 != nullptr, "ht4_dump_codebook_f16: null out65536");
+    FAF_CHECK(out65536 != nullptr, "ht4_dump_codebook_f16: null out65536");
     hipLaunchKernelGGL(ht4_dump_codebook_kernel, dim3(256), dim3(256), 0, stream, out65536);
-    STRIX_HIP_CHECK_LAUNCH("ht4_dump_codebook_f16");
+    FAF_HIP_CHECK_LAUNCH("ht4_dump_codebook_f16");
 }
 
 void linear_ht4_raw_decode(const uint16_t *x_rot_f16, const Ht4DeviceView &w, float *y_rot, int64_t M,
@@ -886,7 +886,7 @@ void linear_ht4_raw_wmma(const uint16_t *x_rot_f16, const Ht4DeviceView &w, floa
         hipLaunchKernelGGL((linear_ht4_wmma_large_kernel<128, 32, false, float>), grid, dim3(256), 0, stream,
                            x_rot_f16, q_u32, nullptr, y_rot, M, w.N, w.K);
     }
-    STRIX_HIP_CHECK_LAUNCH("linear_ht4_raw_wmma M=", M, " N=", w.N, " K=", w.K);
+    FAF_HIP_CHECK_LAUNCH("linear_ht4_raw_wmma M=", M, " N=", w.N, " K=", w.K);
 }
 
 void linear_ht4_raw(const uint16_t *x_rot_f16, const Ht4DeviceView &w, float *y_rot, int64_t M, hipStream_t stream) {
@@ -900,7 +900,7 @@ void linear_ht4_raw(const uint16_t *x_rot_f16, const Ht4DeviceView &w, float *y_
 void linear_ht4_from_rot(const uint16_t *x_rot_f16, const Ht4DeviceView &w, void *y, float *scratch_y_f32, int64_t M,
                          Act out_act, hipStream_t stream) {
     check_ht4_view("linear_ht4_from_rot", w);
-    STRIX_CHECK(out_act == Act::BF16 || out_act == Act::F32, "linear_ht4_from_rot: unsupported out_act ",
+    FAF_CHECK(out_act == Act::BF16 || out_act == Act::F32, "linear_ht4_from_rot: unsupported out_act ",
                 (int)out_act);
     if (M <= 0) return;
     ht4_check_aligned16("linear_ht4_from_rot", "x_rot_f16", x_rot_f16);
@@ -934,7 +934,7 @@ void linear_ht4_from_rot(const uint16_t *x_rot_f16, const Ht4DeviceView &w, void
     } else {
         launch_fused(std::integral_constant<int, 128>{});
     }
-    STRIX_HIP_CHECK_LAUNCH("linear_ht4_from_rot ", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K);
+    FAF_HIP_CHECK_LAUNCH("linear_ht4_from_rot ", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K);
 }
 
 void linear_ht4(const void *x, const Ht4DeviceView &w, void *y, uint16_t *scratch_x_f16, float *scratch_y_f32,
@@ -959,13 +959,13 @@ void linear_ht4(const void *x, const Ht4DeviceView &w, void *y, uint16_t *scratc
 void Ht4Scratch::ensure_x(int64_t n) {
     if (n <= x_cap) return;
     free_all();  // the y plane is sized per call too; freeing both keeps the caps honest
-    STRIX_HIP_CHECK(hipMalloc(&x_f16, (size_t)n * 2), "Ht4Scratch: hipMalloc ", n, " uint16");
+    FAF_HIP_CHECK(hipMalloc(&x_f16, (size_t)n * 2), "Ht4Scratch: hipMalloc ", n, " uint16");
     x_cap = n;
 }
 void Ht4Scratch::ensure_y(int64_t n) {
     if (n <= y_cap && y_f32) return;
     if (y_f32) { (void)hipFree(y_f32); y_f32 = nullptr; y_cap = 0; }
-    STRIX_HIP_CHECK(hipMalloc(&y_f32, (size_t)n * 4), "Ht4Scratch: hipMalloc ", n, " float");
+    FAF_HIP_CHECK(hipMalloc(&y_f32, (size_t)n * 4), "Ht4Scratch: hipMalloc ", n, " float");
     y_cap = n;
 }
 void Ht4Scratch::free_all() {
@@ -978,12 +978,12 @@ void linear_ht4_swiglu_from_rot(const uint16_t *x_rot_f16, const Ht4DeviceView &
                                 float *scratch_y_f32, int64_t M, Act out_act, hipStream_t stream,
                                 const float *down_su, bool force_down_rot_f16) {
     check_ht4_view("linear_ht4_swiglu_from_rot", w_gate_up);
-    STRIX_CHECK(out_act == Act::BF16 || out_act == Act::F32, "linear_ht4_swiglu_from_rot: unsupported out_act ",
+    FAF_CHECK(out_act == Act::BF16 || out_act == Act::F32, "linear_ht4_swiglu_from_rot: unsupported out_act ",
                 (int)out_act);
-    STRIX_CHECK((w_gate_up.N % 256) == 0, "linear_ht4_swiglu_from_rot: N (", w_gate_up.N,
+    FAF_CHECK((w_gate_up.N % 256) == 0, "linear_ht4_swiglu_from_rot: N (", w_gate_up.N,
                 ") must be a multiple of 256 so I = N/2 is a multiple of 128");
     const bool out_rot = force_down_rot_f16 || (down_su != nullptr);
-    STRIX_CHECK(!out_rot || out_act == Act::BF16,
+    FAF_CHECK(!out_rot || out_act == Act::BF16,
                 "linear_ht4_swiglu_from_rot: downstream FWHT F16 output requires BF16 out_act");
     if (M <= 0) return;
 
@@ -1021,7 +1021,7 @@ void linear_ht4_swiglu_from_rot(const uint16_t *x_rot_f16, const Ht4DeviceView &
         hipLaunchKernelGGL((linear_ht4_wmma_swiglu_kernel<float, false>), grid, dim3(256), 0, stream, x_rot_f16, q_u32,
                            w_gate_up.sv, nullptr, static_cast<float *>(h), M, I, w_gate_up.K);
     }
-    STRIX_HIP_CHECK_LAUNCH("linear_ht4_swiglu_from_rot ", act_name(out_act), out_rot ? " +rot_f16" : "", " M=", M,
+    FAF_HIP_CHECK_LAUNCH("linear_ht4_swiglu_from_rot ", act_name(out_act), out_rot ? " +rot_f16" : "", " M=", M,
                            " I=", I, " K=", w_gate_up.K);
 }
 
@@ -1045,9 +1045,9 @@ void linear_ht4_swiglu(const void *x, const Ht4DeviceView &w_gate_up, void *h, u
 void linear_ht4_clamped_relu2_rot_from_rot(const uint16_t *x_rot_f16, const Ht4DeviceView &w, const float *down_su,
                                            void *h_rot_f16, int64_t M, float clamp_scale, Act act, hipStream_t stream) {
     check_ht4_view("linear_ht4_clamped_relu2_rot_from_rot", w);
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, "linear_ht4_clamped_relu2_rot_from_rot: unsupported act ",
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, "linear_ht4_clamped_relu2_rot_from_rot: unsupported act ",
                 (int)act);
-    STRIX_CHECK(M > 16, "linear_ht4_clamped_relu2_rot_from_rot: requires M > 16, got ", M);
+    FAF_CHECK(M > 16, "linear_ht4_clamped_relu2_rot_from_rot: requires M > 16, got ", M);
     ht4_check_aligned16("linear_ht4_clamped_relu2_rot_from_rot", "x_rot_f16", x_rot_f16);
     ht4_check_aligned16("linear_ht4_clamped_relu2_rot_from_rot", "h_rot_f16", h_rot_f16);
     if (down_su != nullptr) ht4_check_aligned16("linear_ht4_clamped_relu2_rot_from_rot", "down_su", down_su);
@@ -1073,7 +1073,7 @@ void linear_ht4_clamped_relu2_rot_from_rot(const uint16_t *x_rot_f16, const Ht4D
     } else {
         launch(std::integral_constant<int, 128>{});
     }
-    STRIX_HIP_CHECK_LAUNCH("linear_ht4_clamped_relu2_rot_from_rot M=", M, " N=", w.N, " K=", w.K);
+    FAF_HIP_CHECK_LAUNCH("linear_ht4_clamped_relu2_rot_from_rot M=", M, " N=", w.N, " K=", w.K);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

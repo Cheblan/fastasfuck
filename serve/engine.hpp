@@ -41,7 +41,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Size+frequency-aware slot eviction LRU: evicts smaller/colder idle slots before large/hot ones without LFU stickiness.
 inline constexpr double kSlotLruSizeBonusPerDoublingS = 45.0;  // +45 s per 2x context length above 4096
@@ -142,7 +142,7 @@ public:
     // a backend may reduce them where they are (Qwen4ExpSession::forward_mtp_top2).
     virtual Top2 forward_mtp_top2(int32_t token_id, int64_t step, float inv_T = 1.0f) {
         const std::vector<float> ml = forward_mtp(token_id, step);
-        STRIX_CHECK(!ml.empty(), "LmBackend::forward_mtp_top2: the backend's MTP draft (step ", step, ") returned no logits");
+        FAF_CHECK(!ml.empty(), "LmBackend::forward_mtp_top2: the backend's MTP draft (step ", step, ") returned no logits");
         Top2 t = top2(ml.data(), (int64_t)ml.size());
         if (!t.nan) {
             const float eff_inv_T = (inv_T > 0.0f && std::isfinite(inv_T)) ? inv_T : 1.0f;
@@ -193,7 +193,7 @@ public:
                                             const std::vector<int64_t> &pos3, int64_t n_logits, bool cands,
                                             int64_t n_valid, const LogitMasks *masks = nullptr) {
         (void)ids, (void)image, (void)pos3, (void)n_logits, (void)cands, (void)n_valid, (void)masks;
-        STRIX_FAIL("the backend ", describe(), " has no vision tower - the image prompt is refused");
+        FAF_FAIL("the backend ", describe(), " has no vision tower - the image prompt is refused");
     }
 
     virtual BackendStats backend_stats() const { return {}; }
@@ -278,7 +278,7 @@ public:
     virtual bool supports_shortlist() const { return false; }
     virtual MtpDraftCands forward_mtp_cands(int32_t token_id, int64_t step, float inv_T = 1.0f, int64_t n_valid = 0) {
         (void)token_id, (void)step, (void)inv_T, (void)n_valid;
-        STRIX_CHECK(false, "LmBackend::forward_mtp_cands: this backend does not return draft candidate rows");
+        FAF_CHECK(false, "LmBackend::forward_mtp_cands: this backend does not return draft candidate rows");
         return {};
     }
     virtual MtpDraftCands forward_mtp_cands(int seq, int32_t token_id, int64_t step, float inv_T = 1.0f,
@@ -308,7 +308,7 @@ public:
     // The runs' logits rows, one LogitRows per run in the runs' order. Distinct seqs; the backend's row budget
     // (max_verify_rows()) holds all of them - the caller packs.
     virtual std::vector<LogitRows> verify_batch(const std::vector<VerifyRun> &runs, bool cands, int64_t n_valid) {
-        STRIX_CHECK(runs.size() == 1, "LmBackend::verify_batch: ", runs.size(), " runs on a one-conversation backend (",
+        FAF_CHECK(runs.size() == 1, "LmBackend::verify_batch: ", runs.size(), " runs on a one-conversation backend (",
                     describe(), "), expected 1");
         check_seq(runs[0].seq, "verify_batch");
         verify_ids_ = runs[0].ids;
@@ -327,7 +327,7 @@ public:
     virtual void keep_verify(int seq, int64_t rows, int32_t carry) {
         check_seq(seq, "keep_verify");
         (void)carry;
-        STRIX_CHECK(rows >= 1 && rows <= (int64_t)verify_ids_.size(), "LmBackend::keep_verify: keep ", rows,
+        FAF_CHECK(rows >= 1 && rows <= (int64_t)verify_ids_.size(), "LmBackend::keep_verify: keep ", rows,
                     " rows of a ", verify_ids_.size(), "-row verify, expected 1..", verify_ids_.size());
         if (rows == (int64_t)verify_ids_.size()) keep_verify();
         else keep_verify_prefix(verify_ids_, rows);
@@ -446,7 +446,7 @@ public:
 
 protected:
     void check_seq(int seq, const char *what) const {
-        STRIX_CHECK(seq >= 0 && seq < n_seqs(), "LmBackend::", what, ": seq ", seq, ", expected 0..", n_seqs() - 1,
+        FAF_CHECK(seq >= 0 && seq < n_seqs(), "LmBackend::", what, ": seq ", seq, ", expected 0..", n_seqs() - 1,
                     " (", describe(), ")");
     }
 
@@ -1078,4 +1078,4 @@ private:
     int64_t held_logged_ = 0;  // the request whose wait for its conversation's busy slot was logged; under mu_
 };
 
-}  // namespace strix
+}  // namespace faf

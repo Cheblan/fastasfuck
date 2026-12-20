@@ -10,7 +10,7 @@
 #include <string>
 #include <thread>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -25,7 +25,7 @@ int run(int argc, char **argv) {
         const std::string a = argv[i];
         if (a == "--verify") verify = true;
         else if (a == "--threads" && i + 1 < argc) threads = (int)parse_int(argv[++i], "--threads", 1, 1024);
-        else STRIX_CHECK(false, "unknown argument '", a, "'");
+        else FAF_CHECK(false, "unknown argument '", a, "'");
     }
     const FafFile f(argv[1]);
     std::printf("%s: faf v%u, %llu bytes, data at %llu\n", f.path().c_str(), kFafVersion,

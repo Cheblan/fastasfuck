@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 #if defined(__HIP_DEVICE_COMPILE__) || defined(__HIPCC__)
 typedef __bf16 wmma_bf16x16 __attribute__((ext_vector_type(16)));
@@ -72,4 +72,4 @@ __device__ inline void lds_barrier() {
 }
 #endif
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

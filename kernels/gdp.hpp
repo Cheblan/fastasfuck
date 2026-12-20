@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int64_t kGdpConvWidth = 4;
 
@@ -72,4 +72,4 @@ void gdp_gated_rmsnorm_fwht128_in_f16(const void *out_in, const void *gate, int6
                                       const float *o_norm_w, const float *wo_su, uint16_t *out_rot_f16, int64_t T,
                                       int64_t Hv, int64_t Dv, float eps, Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

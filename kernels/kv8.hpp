@@ -35,7 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int64_t kKv8Group = 32;  // K rows sharing one (scale, zero) per channel
 constexpr int64_t kKv8Block = 32;  // V channels of one row sharing one (scale, zero)
@@ -87,4 +87,4 @@ void kv8_dequant(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, 
                  Act act, bool k_f16, hipStream_t stream, const int32_t *block_table = nullptr,
                  int64_t page_stride = 0);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

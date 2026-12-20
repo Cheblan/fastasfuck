@@ -22,7 +22,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // What the engine feeds (model-specific: Qwen3.8-Flash-Next's thinking voice, first person, no </think>).
 constexpr const char *kThinkNudge1 =
@@ -82,4 +82,4 @@ private:
     bool is_unsafe_tail() const;
 };
 
-}  // namespace strix
+}  // namespace faf

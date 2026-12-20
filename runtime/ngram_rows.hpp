@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class NgramRowsFromShards : public NgramRowSource {
 public:
@@ -42,4 +42,4 @@ private:
     PleHashParams params_;
 };
 
-}  // namespace strix
+}  // namespace faf

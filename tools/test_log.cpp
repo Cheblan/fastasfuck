@@ -31,7 +31,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 using Clock = std::chrono::system_clock;
 
 // 2026-12-06 14:03:11.123 UTC (TZ=UTC is set in main).
@@ -42,11 +42,11 @@ struct CaptureStderr {
     std::string path;
     int saved = -1;
     CaptureStderr() {
-        path = "/tmp/strix_test_log_" + std::to_string((long long)::getpid()) + ".txt";
+        path = "/tmp/faf_test_log_" + std::to_string((long long)::getpid()) + ".txt";
         std::fflush(stderr);
         saved = ::dup(2);
         const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        STRIX_CHECK(saved >= 0 && fd >= 0, "CaptureStderr: dup/open failed");
+        FAF_CHECK(saved >= 0 && fd >= 0, "CaptureStderr: dup/open failed");
         ::dup2(fd, 2);
         ::close(fd);
     }
@@ -75,7 +75,7 @@ std::vector<std::string> lines_of(const std::string &s) {
 bool starts_with(const std::string &s, const std::string &p) { return s.rfind(p, 0) == 0; }
 
 void expect_eq(const std::string &got, const std::string &want, const char *what) {
-    STRIX_CHECK(got == want, what, ":\n  got  [", got, "]\n  want [", want, "]");
+    FAF_CHECK(got == want, what, ":\n  got  [", got, "]\n  want [", want, "]");
 }
 
 const LogStyle kText{LogFormat::Text, false, false};
@@ -85,22 +85,22 @@ const LogStyle kJson{LogFormat::Json, false, false};
 const LogStyle kJsonJournal{LogFormat::Json, true, false};
 
 void test_parse_names() {
-    STRIX_CHECK(parse_log_level("debug") == LogLevel::Debug && parse_log_level("warn") == LogLevel::Warning, "levels");
-    STRIX_CHECK(parse_log_format("text") == LogFormat::Text && parse_log_format("json") == LogFormat::Json, "formats");
+    FAF_CHECK(parse_log_level("debug") == LogLevel::Debug && parse_log_level("warn") == LogLevel::Warning, "levels");
+    FAF_CHECK(parse_log_format("text") == LogFormat::Text && parse_log_format("json") == LogFormat::Json, "formats");
     bool threw = false;
     try {
         parse_log_format("xml");
     } catch (const std::exception &e) {
         threw = std::string(e.what()).find("expected text or json") != std::string::npos;
     }
-    STRIX_CHECK(threw, "parse_log_format must reject 'xml' naming the choices");
+    FAF_CHECK(threw, "parse_log_format must reject 'xml' naming the choices");
     threw = false;
     try {
         parse_log_level("verbose");
     } catch (const std::exception &) {
         threw = true;
     }
-    STRIX_CHECK(threw, "parse_log_level must reject 'verbose'");
+    FAF_CHECK(threw, "parse_log_level must reject 'verbose'");
     std::printf("  [PASS] test_parse_names\n");
 }
 
@@ -122,10 +122,10 @@ void test_text_prefixes() {
     // Colour: a dim timestamp and a coloured tag; nothing else changes.
     expect_eq(detail::render_message(kTextColor, LogLevel::Info, none, nullptr, "m", kT),
               "\x1b[2m2026-12-06 14:03:11.123\x1b[0m \x1b[32mINF\x1b[0m m\n", "colour info");
-    STRIX_CHECK(detail::render_message(kTextColor, LogLevel::Error, none, nullptr, "m", kT).find("\x1b[1;31mERR\x1b[0m") !=
+    FAF_CHECK(detail::render_message(kTextColor, LogLevel::Error, none, nullptr, "m", kT).find("\x1b[1;31mERR\x1b[0m") !=
                     std::string::npos,
                 "colour error tag");
-    STRIX_CHECK(detail::render_message(kText, LogLevel::Error, none, nullptr, "m", kT).find('\x1b') == std::string::npos,
+    FAF_CHECK(detail::render_message(kText, LogLevel::Error, none, nullptr, "m", kT).find('\x1b') == std::string::npos,
                 "no colour: no escape codes");
     // A newline or control character inside a message stays on its line.
     expect_eq(detail::render_message(kJournal, LogLevel::Info, none, nullptr, "a\nb\rc\x1b[31m", kT),
@@ -137,18 +137,18 @@ void test_text_prefixes() {
 }
 
 void test_log_scope() {
-    STRIX_CHECK(log_context().req == 0 && log_context().slot == -1, "fresh thread: no context");
+    FAF_CHECK(log_context().req == 0 && log_context().slot == -1, "fresh thread: no context");
     log_context().slot = 4;
     {
         const LogScope scope(77, 4);
-        STRIX_CHECK(log_context().req == 77 && log_context().slot == 4, "scope sets req and slot");
+        FAF_CHECK(log_context().req == 77 && log_context().slot == 4, "scope sets req and slot");
         {
             const LogScope inner(78, -1);
-            STRIX_CHECK(log_context().req == 78 && log_context().slot == -1, "inner scope");
+            FAF_CHECK(log_context().req == 78 && log_context().slot == -1, "inner scope");
         }
-        STRIX_CHECK(log_context().req == 77, "inner scope restores");
+        FAF_CHECK(log_context().req == 77, "inner scope restores");
     }
-    STRIX_CHECK(log_context().req == 0 && log_context().slot == 4, "scope restores the worker's slot-only context");
+    FAF_CHECK(log_context().req == 0 && log_context().slot == 4, "scope restores the worker's slot-only context");
     log_context() = {};
     std::printf("  [PASS] test_log_scope\n");
 }
@@ -189,21 +189,21 @@ void test_event_text() {
     set_log_level(LogLevel::Warning);
     LogEvent off(LogLevel::Info, "start", 1, 0);
     off.num("prompt", 5LL);
-    STRIX_CHECK(!off.on(), "an info event under warn is off");
+    FAF_CHECK(!off.on(), "an info event under warn is off");
     set_log_level(LogLevel::Info);
     std::printf("  [PASS] test_event_text\n");
 }
 
 json::Value parse_json_line(const std::string &line, bool journal) {
-    STRIX_CHECK(!line.empty() && line.back() == '\n', "a json line ends with a newline: [", line, "]");
+    FAF_CHECK(!line.empty() && line.back() == '\n', "a json line ends with a newline: [", line, "]");
     std::string body = line.substr(0, line.size() - 1);
     if (journal) {
-        STRIX_CHECK(starts_with(body, "<6>") || starts_with(body, "<4>") || starts_with(body, "<3>") ||
+        FAF_CHECK(starts_with(body, "<6>") || starts_with(body, "<4>") || starts_with(body, "<3>") ||
                         starts_with(body, "<7>"),
                     "json under the journal keeps the <N> prefix: [", body, "]");
         body = body.substr(3);
     }
-    STRIX_CHECK(body.find('\n') == std::string::npos, "one object per line");
+    FAF_CHECK(body.find('\n') == std::string::npos, "one object per line");
     return json::Value::parse(body);
 }
 
@@ -214,52 +214,52 @@ void test_json() {
     done.flag("stream", false).str("err", "quote \" backslash \\ tab \t ctl \x01 bad \xff\xfe utf8 Привет");
     const std::string line = done.render(kJson, kT);
     const json::Value v = parse_json_line(line, false);
-    STRIX_CHECK(starts_with(line, "{\"ts\":\"2026-12-06T14:03:11.123+00:00\",\"level\":\"info\",\"req\":12,\"slot\":1,"
+    FAF_CHECK(starts_with(line, "{\"ts\":\"2026-12-06T14:03:11.123+00:00\",\"level\":\"info\",\"req\":12,\"slot\":1,"
                                   "\"event\":\"done\","),
                 "json fixed members first, in order: ", line);
-    STRIX_CHECK(v.find("ts")->as_string("ts") == "2026-12-06T14:03:11.123+00:00", "ts");
-    STRIX_CHECK(v.find("level")->as_string("level") == "info", "level");
-    STRIX_CHECK(v.find("req")->as_int("req") == 12 && v.find("slot")->as_int("slot") == 1, "req / slot");
-    STRIX_CHECK(v.find("event")->as_string("event") == "done", "event");
-    STRIX_CHECK(v.find("finish")->as_string("finish") == "stop", "a bare word is a string member");
-    STRIX_CHECK(std::abs(v.find("total_s")->as_double("total_s") - 6.68) < 1e-9, "total_s: the unit in the key");
-    STRIX_CHECK(v.find("gen_tok")->as_int("gen_tok") == 464, "gen_tok");
-    STRIX_CHECK(std::abs(v.find("gen_tps")->as_double("gen_tps") - 85.5) < 1e-9, "gen_tps");
-    STRIX_CHECK(std::abs(v.find("mtp_pct")->as_double("mtp_pct") - 78.4) < 1e-9, "mtp_pct");
-    STRIX_CHECK(v.find("calls")->as_int("calls") == 2, "calls");
-    STRIX_CHECK(v.find("stream")->is_bool() && !v.find("stream")->as_bool("stream"), "a flag is a bool");
-    STRIX_CHECK(v.find("err")->as_string("err") ==
+    FAF_CHECK(v.find("ts")->as_string("ts") == "2026-12-06T14:03:11.123+00:00", "ts");
+    FAF_CHECK(v.find("level")->as_string("level") == "info", "level");
+    FAF_CHECK(v.find("req")->as_int("req") == 12 && v.find("slot")->as_int("slot") == 1, "req / slot");
+    FAF_CHECK(v.find("event")->as_string("event") == "done", "event");
+    FAF_CHECK(v.find("finish")->as_string("finish") == "stop", "a bare word is a string member");
+    FAF_CHECK(std::abs(v.find("total_s")->as_double("total_s") - 6.68) < 1e-9, "total_s: the unit in the key");
+    FAF_CHECK(v.find("gen_tok")->as_int("gen_tok") == 464, "gen_tok");
+    FAF_CHECK(std::abs(v.find("gen_tps")->as_double("gen_tps") - 85.5) < 1e-9, "gen_tps");
+    FAF_CHECK(std::abs(v.find("mtp_pct")->as_double("mtp_pct") - 78.4) < 1e-9, "mtp_pct");
+    FAF_CHECK(v.find("calls")->as_int("calls") == 2, "calls");
+    FAF_CHECK(v.find("stream")->is_bool() && !v.find("stream")->as_bool("stream"), "a flag is a bool");
+    FAF_CHECK(v.find("err")->as_string("err") ==
                     "quote \" backslash \\ tab \t ctl \x01 bad \xef\xbf\xbd\xef\xbf\xbd utf8 Привет",
                 "escapes round-trip; bytes that aren't UTF-8 become U+FFFD");
     // No slot yet: "slot":null. No request: neither member.
     const json::Value q = parse_json_line(LogEvent(LogLevel::Info, "queued", 13, -1).num("ahead", 3LL).render(kJson, kT), false);
-    STRIX_CHECK(q.find("req")->as_int("req") == 13 && q.find("slot")->is_null(), "slot null before a slot");
+    FAF_CHECK(q.find("req")->as_int("req") == 13 && q.find("slot")->is_null(), "slot null before a slot");
     const json::Value plain = parse_json_line(detail::render_message(kJsonJournal, LogLevel::Warning, LogContext{}, nullptr,
                                                                      "prompt cache: \"x\"\nmore", kT),
                                               true);
-    STRIX_CHECK(plain.find("req") == nullptr && plain.find("slot") == nullptr && plain.find("event") == nullptr,
+    FAF_CHECK(plain.find("req") == nullptr && plain.find("slot") == nullptr && plain.find("event") == nullptr,
                 "a plain line has no req / slot / event");
-    STRIX_CHECK(plain.find("level")->as_string("level") == "warn", "warn level name");
-    STRIX_CHECK(plain.find("msg")->as_string("msg") == "prompt cache: \"x\"\nmore", "msg round-trips");
+    FAF_CHECK(plain.find("level")->as_string("level") == "warn", "warn level name");
+    FAF_CHECK(plain.find("msg")->as_string("msg") == "prompt cache: \"x\"\nmore", "msg round-trips");
     const json::Value ev = parse_json_line(
         detail::render_message(kJson, LogLevel::Debug, LogContext{5, 0}, "resume", "1,000 of 2,000 tokens", kT), false);
-    STRIX_CHECK(ev.find("event")->as_string("event") == "resume" && ev.find("slot")->as_int("slot") == 0 &&
+    FAF_CHECK(ev.find("event")->as_string("event") == "resume" && ev.find("slot")->as_int("slot") == 0 &&
                     ev.find("msg")->as_string("msg") == "1,000 of 2,000 tokens",
                 "a named prose line");
     // A non-finite number never breaks the object.
     const json::Value nan = parse_json_line(
         LogEvent(LogLevel::Info, "x", 1, 0).num("rate", std::nan(""), 1, "t/s").render(kJson, kT), false);
-    STRIX_CHECK(nan.find("rate_tps")->is_null(), "NaN is null");
+    FAF_CHECK(nan.find("rate_tps")->is_null(), "NaN is null");
     const json::Value one = parse_json_line(
         LogEvent(LogLevel::Info, "done", 1, 0).rate("gen", 1, std::nan(""), 1).render(kJson, kT), false);
-    STRIX_CHECK(one.find("gen_tok")->as_int("gen_tok") == 1 && one.find("gen_tps")->is_null(), "unknown rate is null");
+    FAF_CHECK(one.find("gen_tok")->as_int("gen_tok") == 1 && one.find("gen_tps")->is_null(), "unknown rate is null");
     // Truncated UTF-8 at the end of a string.
     std::string out;
     detail::json_escape(out, std::string("ab\xd0", 3));
     expect_eq(out, "ab\\ufffd", "truncated sequence");
     out.clear();
     detail::json_escape(out, "\xed\xa0\x80\xf4\x90\x80\x80\xc0\xaf");  // a surrogate, past U+10FFFF, an overlong
-    STRIX_CHECK(out.find("\\ufffd") != std::string::npos && out.find('\xed') == std::string::npos &&
+    FAF_CHECK(out.find("\\ufffd") != std::string::npos && out.find('\xed') == std::string::npos &&
                     out.find('\xf4') == std::string::npos && out.find('\xc0') == std::string::npos,
                 "ill-formed sequences are replaced: ", out);
     std::printf("  [PASS] test_json\n");
@@ -288,17 +288,17 @@ void test_emit_and_filter() {
     set_log_format(LogFormat::Text);
     set_log_level(LogLevel::Info);
     const std::vector<std::string> l = lines_of(cap.text());
-    STRIX_CHECK(l.size() == 5, "5 lines expected, got ", l.size(), ":\n", cap.text());
+    FAF_CHECK(l.size() == 5, "5 lines expected, got ", l.size(), ":\n", cap.text());
     // "2026-12-06 14:03:11.123 INF " - 24 characters of timestamp and a space, then the tag.
     for (size_t i = 0; i < 4; ++i)
-        STRIX_CHECK(l[i].size() > 28 && l[i][4] == '-' && l[i][10] == ' ' && l[i][19] == '.' && l[i][23] == ' ',
+        FAF_CHECK(l[i].size() > 28 && l[i][4] == '-' && l[i][10] == ' ' && l[i][19] == '.' && l[i][23] == ' ',
                     "a text line starts with the timestamp: [", l[i], "]");
-    STRIX_CHECK(l[0].substr(24) == "INF shown 2", "plain info: [", l[0], "]");
-    STRIX_CHECK(l[1].substr(24) == "WRN req=42 slot=3 resume  lost 1,234 tokens", "event in scope: [", l[1], "]");
-    STRIX_CHECK(l[2].substr(24) == "INF req=42 slot=3 done    length total=1.50s", "LogEvent in scope: [", l[2], "]");
-    STRIX_CHECK(l[3].substr(24) == "ERR an error", "after the scope: no context: [", l[3], "]");
+    FAF_CHECK(l[0].substr(24) == "INF shown 2", "plain info: [", l[0], "]");
+    FAF_CHECK(l[1].substr(24) == "WRN req=42 slot=3 resume  lost 1,234 tokens", "event in scope: [", l[1], "]");
+    FAF_CHECK(l[2].substr(24) == "INF req=42 slot=3 done    length total=1.50s", "LogEvent in scope: [", l[2], "]");
+    FAF_CHECK(l[3].substr(24) == "ERR an error", "after the scope: no context: [", l[3], "]");
     const json::Value j = json::Value::parse(l[4]);
-    STRIX_CHECK(j.find("event")->as_string("event") == "cache" && j.find("level")->as_string("level") == "debug",
+    FAF_CHECK(j.find("event")->as_string("event") == "cache" && j.find("level")->as_string("level") == "debug",
                 "the json switch applies to the next line");
     std::printf("  [PASS] test_emit_and_filter\n");
 }
@@ -320,14 +320,14 @@ void test_concurrent_lines() {
     for (auto &x : th) x.join();
     set_log_format(LogFormat::Text);
     const std::vector<std::string> l = lines_of(cap.text());
-    STRIX_CHECK(l.size() == (size_t)kThreads * kLines, "every line written: ", l.size());
+    FAF_CHECK(l.size() == (size_t)kThreads * kLines, "every line written: ", l.size());
     std::vector<int> next(kThreads, 0);
     for (const std::string &s : l) {
         const json::Value v = json::Value::parse(s);  // a torn line would not parse
         const int t = (int)v.find("slot")->as_int("slot");
-        STRIX_CHECK(t >= 0 && t < kThreads && v.find("req")->as_int("req") == 1000 + t, "context per thread");
-        STRIX_CHECK(v.find("pad")->as_string("pad") == std::string(150 + 37 * t, (char)('a' + t)), "pad intact");
-        STRIX_CHECK(v.find("i")->as_int("i") == next[(size_t)t]++, "a thread's lines in its order");
+        FAF_CHECK(t >= 0 && t < kThreads && v.find("req")->as_int("req") == 1000 + t, "context per thread");
+        FAF_CHECK(v.find("pad")->as_string("pad") == std::string(150 + 37 * t, (char)('a' + t)), "pad intact");
+        FAF_CHECK(v.find("i")->as_int("i") == next[(size_t)t]++, "a thread's lines in its order");
     }
     std::printf("  [PASS] test_concurrent_lines\n");
 }
@@ -338,56 +338,56 @@ void test_peer_overlap_formatting() {
     record_peer(peers, 0, 0, true, false);
     record_peer(peers, -5, 1, false, true);
     record_peer(peers, 10, 0, false, false);
-    STRIX_CHECK(peers.empty(), "invalid/empty peers ignored");
+    FAF_CHECK(peers.empty(), "invalid/empty peers ignored");
 
     record_peer(peers, 10, 0, true, false);
     record_peer(peers, 11, 1, false, true);
     record_peer(peers, 12, 2, true, false);
     record_peer(peers, 12, 99, false, true);  // merges decode into existing req=12, keeps slot=2
-    STRIX_CHECK(peers.size() == 3, "merged duplicate peer: ", peers.size());
-    STRIX_CHECK(peers[0].req == 10 && peers[0].slot == 0 && peers[0].prefill && !peers[0].decode, "peer 0");
-    STRIX_CHECK(peers[1].req == 11 && peers[1].slot == 1 && !peers[1].prefill && peers[1].decode, "peer 1");
-    STRIX_CHECK(peers[2].req == 12 && peers[2].slot == 2 && peers[2].prefill && peers[2].decode, "peer 2 merged");
+    FAF_CHECK(peers.size() == 3, "merged duplicate peer: ", peers.size());
+    FAF_CHECK(peers[0].req == 10 && peers[0].slot == 0 && peers[0].prefill && !peers[0].decode, "peer 0");
+    FAF_CHECK(peers[1].req == 11 && peers[1].slot == 1 && !peers[1].prefill && peers[1].decode, "peer 1");
+    FAF_CHECK(peers[2].req == 12 && peers[2].slot == 2 && peers[2].prefill && peers[2].decode, "peer 2 merged");
 
     // 2. Empty peers produce an empty LogField, omitted cleanly in both text and json.
     const LogField empty_f = log_peers_field({});
-    STRIX_CHECK(empty_f.text.empty() && empty_f.json.empty(), "empty peers field is empty");
+    FAF_CHECK(empty_f.text.empty() && empty_f.json.empty(), "empty peers field is empty");
     {
         const LogScope scope(5, 0);
         LogEvent ev(LogLevel::Info, "done");
         ev.word("finish", "stop").add(empty_f);
         const std::string t = ev.render({LogFormat::Text, false, false}, kT);
-        STRIX_CHECK(t == "2026-12-06 14:03:11.123 INF req=5 slot=0 done    stop\n", "empty peers text: [", t, "]");
+        FAF_CHECK(t == "2026-12-06 14:03:11.123 INF req=5 slot=0 done    stop\n", "empty peers text: [", t, "]");
         const std::string j = ev.render({LogFormat::Json, false, false}, kT);
         const json::Value v = json::Value::parse(j);
-        STRIX_CHECK(v.find("peers") == nullptr && v.find("req")->as_int("req") == 5, "empty peers json: [", j, "]");
+        FAF_CHECK(v.find("peers") == nullptr && v.find("req")->as_int("req") == 5, "empty peers json: [", j, "]");
     }
 
     // 3. Single and multi-peer formatting in text and json, plus reqlog.sh prefix isolation.
     const LogField one_p = log_peers_field({{10, 0, true, false}});
     const LogField one_d = log_peers_field({{11, 1, false, true}});
     const LogField one_pd = log_peers_field({{12, 2, true, true}});
-    STRIX_CHECK(one_p.text == "with=req10(p)", "one p: ", one_p.text);
-    STRIX_CHECK(one_d.text == "with=req11(d)", "one d: ", one_d.text);
-    STRIX_CHECK(one_pd.text == "with=req12(p+d)", "one p+d: ", one_pd.text);
+    FAF_CHECK(one_p.text == "with=req10(p)", "one p: ", one_p.text);
+    FAF_CHECK(one_d.text == "with=req11(d)", "one d: ", one_d.text);
+    FAF_CHECK(one_pd.text == "with=req12(p+d)", "one p+d: ", one_pd.text);
 
     {
         const LogScope scope(11, 1);
         LogEvent ev(LogLevel::Info, "done");
         ev.word("finish", "stop").add(log_peers_field(peers));
         const std::string t = ev.render({LogFormat::Text, false, false}, kT);
-        STRIX_CHECK(t == "2026-12-06 14:03:11.123 INF req=11 slot=1 done    stop with=req10(p),req11(d),req12(p+d)\n",
+        FAF_CHECK(t == "2026-12-06 14:03:11.123 INF req=11 slot=1 done    stop with=req10(p),req11(d),req12(p+d)\n",
                     "multi peer text: [", t, "]");
         const std::string j = ev.render({LogFormat::Json, false, false}, kT);
         const json::Value v = json::Value::parse(j);
-        STRIX_CHECK(v.find("req")->as_int("req") == 11 && v.find("slot")->as_int("slot") == 1, "req/slot");
+        FAF_CHECK(v.find("req")->as_int("req") == 11 && v.find("slot")->as_int("slot") == 1, "req/slot");
         const auto &arr = v.find("peers")->as_array("peers");
-        STRIX_CHECK(arr.size() == 3, "3 peers in json");
-        STRIX_CHECK(arr[0].find("req")->as_int("req") == 10 && arr[0].find("slot")->as_int("slot") == 0 &&
+        FAF_CHECK(arr.size() == 3, "3 peers in json");
+        FAF_CHECK(arr[0].find("req")->as_int("req") == 10 && arr[0].find("slot")->as_int("slot") == 0 &&
                         arr[0].find("phase")->as_string("phase") == "prefill", "json peer 0");
-        STRIX_CHECK(arr[1].find("req")->as_int("req") == 11 && arr[1].find("slot")->as_int("slot") == 1 &&
+        FAF_CHECK(arr[1].find("req")->as_int("req") == 11 && arr[1].find("slot")->as_int("slot") == 1 &&
                         arr[1].find("phase")->as_string("phase") == "decode", "json peer 1");
-        STRIX_CHECK(arr[2].find("req")->as_int("req") == 12 && arr[2].find("slot")->as_int("slot") == 2 &&
+        FAF_CHECK(arr[2].find("req")->as_int("req") == 12 && arr[2].find("slot")->as_int("slot") == 2 &&
                         arr[2].find("phase")->as_string("phase") == "prefill+decode", "json peer 2");
     }
     std::printf("  [PASS] test_peer_overlap_formatting\n");
@@ -397,7 +397,7 @@ void test_peer_overlap_formatting() {
 struct TempTokenizerFile {
     std::string path;
     TempTokenizerFile() {
-        path = "/tmp/strix_test_tok_" + std::to_string((long long)::getpid()) + ".json";
+        path = "/tmp/faf_test_tok_" + std::to_string((long long)::getpid()) + ".json";
         // GPT-2 byte -> Unicode code point mapping (same as serve/tokenizer.cpp).
         std::vector<uint32_t> b2c(256);
         uint32_t next = 256;
@@ -430,7 +430,7 @@ struct TempTokenizerFile {
             return out;
         };
         std::ofstream f(path);
-        STRIX_CHECK(f.good(), "TempTokenizerFile open failed");
+        FAF_CHECK(f.good(), "TempTokenizerFile open failed");
         f << "{\n"
           << "  \"model\": {\"type\": \"BPE\", \"unk_token\": null, \"byte_fallback\": false, "
              "\"ignore_merges\": false, \"continuing_subword_prefix\": \"\", \"end_of_word_suffix\": \"\", "
@@ -550,8 +550,8 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         ctx_[(size_t)seq] = snaps_[(size_t)seq].at(slot);
     }
-    void export_snapshot(int, HostBuffer &, int64_t) override { STRIX_FAIL("no export"); }
-    void import_state(const HostBuffer &, int64_t, int64_t) override { STRIX_FAIL("no import"); }
+    void export_snapshot(int, HostBuffer &, int64_t) override { FAF_FAIL("no export"); }
+    void import_state(const HostBuffer &, int64_t, int64_t) override { FAF_FAIL("no import"); }
     std::string state_fingerprint() const override { return "fake-multi"; }
     std::string describe() const override { return "fake 2-slot backend"; }
 
@@ -630,9 +630,9 @@ void test_engine_concurrent_peers_and_shared_chunks() {
                 auto fut = sink->done.get_future();
                 engine.submit(req, sink);
                 res_solo = fut.get();
-                STRIX_CHECK(res_solo.error.empty(), "solo error: ", res_solo.error);
-                STRIX_CHECK(res_solo.concurrent_peers.empty(), "solo has no concurrent peers");
-                STRIX_CHECK(res_solo.shared_prefill_chunks == 0, "solo has 0 shared chunks");
+                FAF_CHECK(res_solo.error.empty(), "solo error: ", res_solo.error);
+                FAF_CHECK(res_solo.concurrent_peers.empty(), "solo has no concurrent peers");
+                FAF_CHECK(res_solo.shared_prefill_chunks == 0, "solo has 0 shared chunks");
             }
 
             // Subcase B: Req 201 decodes on slot 0 while Req 202 prefills 600 tokens on slot 1.
@@ -676,25 +676,25 @@ void test_engine_concurrent_peers_and_shared_chunks() {
             res_b = fut_b.get();
         }
 
-        STRIX_CHECK(res_a.error.empty() && res_b.error.empty(), "concurrent errors: ", res_a.error, " / ", res_b.error);
-        STRIX_CHECK(res_b.shared_prefill_chunks >= 2, "expected shared_prefill_chunks >= 2, got ",
+        FAF_CHECK(res_a.error.empty() && res_b.error.empty(), "concurrent errors: ", res_a.error, " / ", res_b.error);
+        FAF_CHECK(res_b.shared_prefill_chunks >= 2, "expected shared_prefill_chunks >= 2, got ",
                     res_b.shared_prefill_chunks);
         bool b_saw_a_dec = false;
         for (const PeerOverlap &p : res_b.concurrent_peers)
             if (p.req == 201 && p.decode) b_saw_a_dec = true;
-        STRIX_CHECK(b_saw_a_dec, "req 202 should record req 201 decoding");
+        FAF_CHECK(b_saw_a_dec, "req 202 should record req 201 decoding");
         bool a_saw_b_pre = false;
         for (const PeerOverlap &p : res_a.concurrent_peers)
             if (p.req == 202 && p.prefill) a_saw_b_pre = true;
-        STRIX_CHECK(a_saw_b_pre, "req 201 should record req 202 prefilling");
+        FAF_CHECK(a_saw_b_pre, "req 201 should record req 202 prefilling");
 
         const std::vector<std::string> lines = lines_of(cap.text());
         if (fmt == LogFormat::Text) {
             bool saw_solo_done = false, saw_b_start = false, saw_b_prefill = false, saw_b_done = false, saw_a_done = false;
             for (const std::string &ln : lines) {
                 if (ln.find("req=101 ") != std::string::npos) {
-                    STRIX_CHECK(ln.find("with=") == std::string::npos, "solo text must not have with=: ", ln);
-                    STRIX_CHECK(ln.find("shared_chunks=") == std::string::npos, "solo text must not have shared_chunks: ", ln);
+                    FAF_CHECK(ln.find("with=") == std::string::npos, "solo text must not have with=: ", ln);
+                    FAF_CHECK(ln.find("shared_chunks=") == std::string::npos, "solo text must not have shared_chunks: ", ln);
                     if (ln.find("done ") != std::string::npos) saw_solo_done = true;
                 }
                 if (ln.find("req=202 ") != std::string::npos) {
@@ -710,7 +710,7 @@ void test_engine_concurrent_peers_and_shared_chunks() {
                     saw_a_done = true;
                 }
             }
-            STRIX_CHECK(saw_solo_done && saw_b_start && saw_b_prefill && saw_b_done && saw_a_done,
+            FAF_CHECK(saw_solo_done && saw_b_start && saw_b_prefill && saw_b_done && saw_a_done,
                         "missing expected text log lines");
         } else {
             bool saw_solo_done = false, saw_b_start = false, saw_b_prefill = false, saw_b_done = false, saw_a_done = false;
@@ -721,7 +721,7 @@ void test_engine_concurrent_peers_and_shared_chunks() {
                 const int64_t r = req_v->as_int("req");
                 const std::string ev = v.find("event") ? v.find("event")->as_string("event") : "";
                 if (r == 101) {
-                    STRIX_CHECK(v.find("peers") == nullptr && v.find("shared_chunks") == nullptr,
+                    FAF_CHECK(v.find("peers") == nullptr && v.find("shared_chunks") == nullptr,
                                 "solo json must not have peers/shared_chunks: ", ln);
                     if (ev == "done") saw_solo_done = true;
                 } else if (r == 202) {
@@ -750,7 +750,7 @@ void test_engine_concurrent_peers_and_shared_chunks() {
                     }
                 }
             }
-            STRIX_CHECK(saw_solo_done && saw_b_start && saw_b_prefill && saw_b_done && saw_a_done,
+            FAF_CHECK(saw_solo_done && saw_b_start && saw_b_prefill && saw_b_done && saw_a_done,
                         "missing expected json log lines");
         }
     };
@@ -769,7 +769,7 @@ void test_ar_multislot_batching_and_drr() {
     const int32_t tok_b = tok.encode("b").at(0);
 
     FakeMultiSlotBackend be(tok.size(), tok_a, tok_b);
-    STRIX_CHECK(!be.has_mtp(), "FakeMultiSlotBackend must have has_mtp() == false for AR test");
+    FAF_CHECK(!be.has_mtp(), "FakeMultiSlotBackend must have has_mtp() == false for AR test");
     Engine::Options opts;
     opts.shared_chunk = 256;  // > 128 so prefill chunks run as GpuArbiter::Kind::Prefill and exercise DRR yield
     opts.think_nudge = false;
@@ -808,10 +808,10 @@ void test_ar_multislot_batching_and_drr() {
 
     const GenerationResult res_a = fut_a.get();
     const GenerationResult res_b = fut_b.get();
-    STRIX_CHECK(res_a.error.empty() && res_b.error.empty(), "AR multislot errors: ", res_a.error, " / ", res_b.error);
-    STRIX_CHECK(res_b.shared_prefill_chunks >= 2, "expected shared_prefill_chunks >= 2, got ",
+    FAF_CHECK(res_a.error.empty() && res_b.error.empty(), "AR multislot errors: ", res_a.error, " / ", res_b.error);
+    FAF_CHECK(res_b.shared_prefill_chunks >= 2, "expected shared_prefill_chunks >= 2, got ",
                 res_b.shared_prefill_chunks);
-    STRIX_CHECK(be.max_verify_batch() == 2, "expected batched 2-slot AR verify (overlap=2), got ",
+    FAF_CHECK(be.max_verify_batch() == 2, "expected batched 2-slot AR verify (overlap=2), got ",
                 be.max_verify_batch());
     std::printf("  [PASS] test_ar_multislot_batching_and_drr\n");
 }

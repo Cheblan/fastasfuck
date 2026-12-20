@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 Q6Weight slice_q6_rows(const char *fn, const Q6DeviceView &v, const std::vector<int32_t> &selected_rows);
 Q8Weight slice_q8_rows(const char *fn, const Q8DeviceView &v, const std::vector<int32_t> &selected_rows);
@@ -22,4 +22,4 @@ void build_head_2s_impl(const char *fn, const Q8DeviceView &w_q8, int64_t vocab,
                         const char *tag, DeviceBuffer<uint16_t> &out_E, Q4Device &out_P,
                         DeviceBuffer<int32_t> &out_map, size_t &out_bytes);
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

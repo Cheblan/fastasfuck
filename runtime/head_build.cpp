@@ -10,7 +10,7 @@
 #include <cstring>
 #include <thread>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 namespace {
 
@@ -18,7 +18,7 @@ template <typename WeightT, typename ViewT>
 WeightT slice_q_rows_impl(const char *fn, const ViewT &v, int64_t rb, const char *tag,
                           const std::vector<int32_t> &selected_rows) {
     const int64_t N = v.N, K = v.K;
-    STRIX_CHECK(v.q && v.scale && v.minv && v.G >= 1 && K % v.G == 0, fn, ": the ", tag, " LM head view is incomplete");
+    FAF_CHECK(v.q && v.scale && v.minv && v.G >= 1 && K % v.G == 0, fn, ": the ", tag, " LM head view is incomplete");
     const int64_t rows = (int64_t)selected_rows.size();
     const int64_t groups_per_row = K / v.G;
 
@@ -31,13 +31,13 @@ WeightT slice_q_rows_impl(const char *fn, const ViewT &v, int64_t rb, const char
     std::vector<uint8_t> full_q((size_t)(N * rb));
     std::vector<uint16_t> full_scale((size_t)(N * groups_per_row));
     std::vector<uint16_t> full_minv(full_scale.size());
-    STRIX_HIP_CHECK(hipMemcpy(full_q.data(), v.q, full_q.size(), hipMemcpyDeviceToHost), fn, ": read back full ", tag, " codes");
-    STRIX_HIP_CHECK(hipMemcpy(full_scale.data(), v.scale, full_scale.size() * 2, hipMemcpyDeviceToHost), fn, ": read back full ", tag, " scales");
-    STRIX_HIP_CHECK(hipMemcpy(full_minv.data(), v.minv, full_minv.size() * 2, hipMemcpyDeviceToHost), fn, ": read back full ", tag, " mins");
+    FAF_HIP_CHECK(hipMemcpy(full_q.data(), v.q, full_q.size(), hipMemcpyDeviceToHost), fn, ": read back full ", tag, " codes");
+    FAF_HIP_CHECK(hipMemcpy(full_scale.data(), v.scale, full_scale.size() * 2, hipMemcpyDeviceToHost), fn, ": read back full ", tag, " scales");
+    FAF_HIP_CHECK(hipMemcpy(full_minv.data(), v.minv, full_minv.size() * 2, hipMemcpyDeviceToHost), fn, ": read back full ", tag, " mins");
 
     for (int64_t i = 0; i < rows; ++i) {
         const int64_t src = selected_rows[(size_t)i];
-        STRIX_CHECK(src >= 0 && src < N, fn, ": selected row ", src, " out of range [0, ", N, ")");
+        FAF_CHECK(src >= 0 && src < N, fn, ": selected row ", src, " out of range [0, ", N, ")");
         std::memcpy(out.q.data() + i * rb, full_q.data() + src * rb, (size_t)rb);
         std::memcpy(out.scale.data() + i * groups_per_row, full_scale.data() + src * groups_per_row,
                     (size_t)(groups_per_row * sizeof(uint16_t)));
@@ -63,17 +63,17 @@ void build_head_2s_impl(const char *fn, const Q8DeviceView &w_q8, int64_t vocab,
                         const char *tag, DeviceBuffer<uint16_t> &out_E, Q4Device &out_P,
                         DeviceBuffer<int32_t> &out_map, size_t &out_bytes) {
     const int64_t N_full = w_q8.N, K = w_q8.K;
-    STRIX_CHECK(N_full == vocab, fn, ": LM head rows ", N_full, " != vocab ", vocab);
-    STRIX_CHECK(R >= 64 && R <= K && R % 64 == 0, fn, ": invalid rank R=", R, " (expected multiple of 64 <= ", K, ")");
-    STRIX_CHECK((int64_t)e_bf16.size() == R * K, fn, ": E size ", e_bf16.size(), " != R*K ", R * K);
-    STRIX_CHECK(M_cand >= 1 && cap >= M_cand && cap <= kernels::kDraft2SMaxCap, fn, ": invalid M_cand/cap ", M_cand,
+    FAF_CHECK(N_full == vocab, fn, ": LM head rows ", N_full, " != vocab ", vocab);
+    FAF_CHECK(R >= 64 && R <= K && R % 64 == 0, fn, ": invalid rank R=", R, " (expected multiple of 64 <= ", K, ")");
+    FAF_CHECK((int64_t)e_bf16.size() == R * K, fn, ": E size ", e_bf16.size(), " != R*K ", R * K);
+    FAF_CHECK(M_cand >= 1 && cap >= M_cand && cap <= kernels::kDraft2SMaxCap, fn, ": invalid M_cand/cap ", M_cand,
                 "/", cap);
-    STRIX_CHECK(threads >= 1 && threads <= 64, fn, ": invalid threads ", threads);
+    FAF_CHECK(threads >= 1 && threads <= 64, fn, ": invalid threads ", threads);
 
     const int64_t V = selected_rows.empty() ? N_full : (int64_t)selected_rows.size();
-    STRIX_CHECK(V >= 1 && V <= N_full, fn, ": V=", V, " out of range");
+    FAF_CHECK(V >= 1 && V <= N_full, fn, ": V=", V, " out of range");
     for (int32_t r : selected_rows) {
-        STRIX_CHECK(r >= 0 && r < N_full, fn, ": selected_row ", r, " out of range [0, ", N_full, ")");
+        FAF_CHECK(r >= 0 && r < N_full, fn, ": selected_row ", r, " out of range [0, ", N_full, ")");
     }
 
     DeviceBuffer<uint16_t> d_E = DeviceBuffer<uint16_t>::from_host(e_bf16, std::string(tag) + ".E");
@@ -83,16 +83,16 @@ void build_head_2s_impl(const char *fn, const Q8DeviceView &w_q8, int64_t vocab,
     std::vector<float> P_host((size_t)(V * R));
 
     hipStream_t build_stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreateWithFlags(&build_stream, hipStreamNonBlocking), fn, ": stream");
+    FAF_HIP_CHECK(hipStreamCreateWithFlags(&build_stream, hipStreamNonBlocking), fn, ": stream");
     try {
         for (int64_t r0 = 0; r0 < R; r0 += chunk_R) {
             const int64_t cr = std::min(chunk_R, R - r0);
             kernels::linear_q8(d_E.get() + (size_t)r0 * K, w_q8, d_dot.get(), cr, kernels::Act::BF16, kernels::Act::F32,
                                build_stream);
-            STRIX_HIP_CHECK(hipMemcpyAsync(dot_host.data(), d_dot.get(), (size_t)(cr * N_full) * sizeof(float),
+            FAF_HIP_CHECK(hipMemcpyAsync(dot_host.data(), d_dot.get(), (size_t)(cr * N_full) * sizeof(float),
                                            hipMemcpyDeviceToHost, build_stream),
                             fn, ": readback preview dots");
-            STRIX_HIP_CHECK(hipStreamSynchronize(build_stream), fn, ": sync preview dots");
+            FAF_HIP_CHECK(hipStreamSynchronize(build_stream), fn, ": sync preview dots");
 
             std::vector<std::thread> workers;
             const int n_t = std::min<int>(threads, (int)V);
@@ -113,7 +113,7 @@ void build_head_2s_impl(const char *fn, const Q8DeviceView &w_q8, int64_t vocab,
         (void)hipStreamDestroy(build_stream);
         throw;
     }
-    STRIX_HIP_CHECK(hipStreamDestroy(build_stream), fn, ": destroy stream");
+    FAF_HIP_CHECK(hipStreamDestroy(build_stream), fn, ": destroy stream");
 
     constexpr int64_t kQ4G = 64;
     Q4Weight P_q4;
@@ -146,4 +146,4 @@ void build_head_2s_impl(const char *fn, const Q8DeviceView &w_q8, int64_t vocab,
     out_bytes = (size_t)(R * K) * sizeof(uint16_t) + P_q4.bytes() + selected_rows.size() * sizeof(int32_t);
 }
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

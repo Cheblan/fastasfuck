@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct ResponsesInputItem {
     enum class Kind { Message, FunctionCall, FunctionCallOutput };
@@ -173,4 +173,4 @@ private:
     json::Value completed_output_items_ = json::Value::array();
 };
 
-}  // namespace strix
+}  // namespace faf

@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <chrono>
 
-namespace strix {
+namespace faf {
 
 namespace {
 double now_s() {
@@ -34,15 +34,15 @@ GpuArbiter::GpuArbiter(LmBackend &be)
       concurrent_((size_t)be.n_seqs(), 0),
       slot_draft_ms_((size_t)be.n_seqs(), 0.0),
       last_verify_bucket_((size_t)be.n_seqs(), 1) {
-    STRIX_CHECK(be.n_seqs() >= 1, "GpuArbiter: the backend holds ", be.n_seqs(), " conversations, expected >= 1");
+    FAF_CHECK(be.n_seqs() >= 1, "GpuArbiter: the backend holds ", be.n_seqs(), " conversations, expected >= 1");
     for (int b = 1; b <= kMaxBuckets; ++b) {
         buckets_[(size_t)b].ema_round_gpu_ms = 25.0f + 20.0f * (float)b;
     }
 }
 
 void GpuArbiter::check_ok_locked(int seq) const {
-    STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter: seq ", seq, ", expected 0..", epoch_.size() - 1);
-    STRIX_CHECK(!failed_ && epoch_[(size_t)seq] == failures_, "GpuArbiter: seq ", seq,
+    FAF_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter: seq ", seq, ", expected 0..", epoch_.size() - 1);
+    FAF_CHECK(!failed_ && epoch_[(size_t)seq] == failures_, "GpuArbiter: seq ", seq,
                 ": a call on the shared GPU state failed (on this or another slot) since this slot's last reset - "
                 "reset it first");
 }
@@ -183,7 +183,7 @@ bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f, int64_t
     }
     if (kind == Kind::Hint && poisoned_locked(seq)) return false;  // poisoned while waiting: same skip
     check_ok_locked(seq);
-    STRIX_CHECK(kind != Kind::Resolve || resolving_.count(seq), "GpuArbiter: seq ", seq,
+    FAF_CHECK(kind != Kind::Resolve || resolving_.count(seq), "GpuArbiter: seq ", seq,
                 " resolves a verify it has no pending run of");
     busy_ = true;
     lock.unlock();
@@ -213,7 +213,7 @@ bool GpuArbiter::run(int seq, Kind kind, const std::function<void()> &f, int64_t
 
 bool GpuArbiter::run_concurrent(int seq, bool advisory, const std::function<void()> &f) {
     std::unique_lock<std::mutex> lock(mu_);
-    STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::run_concurrent: seq ", seq, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::run_concurrent: seq ", seq, ", expected 0..",
                 epoch_.size() - 1);
     if (advisory && poisoned_locked(seq)) return false;
     check_ok_locked(seq);
@@ -311,7 +311,7 @@ void GpuArbiter::run_batch(std::unique_lock<std::mutex> &lock) {
     const double t0 = now_s();
     try {
         out = be_.verify_batch(runs, cands, n_valid);
-        STRIX_CHECK(out.size() == runs.size(), "GpuArbiter: verify_batch returned ", out.size(), " results for ",
+        FAF_CHECK(out.size() == runs.size(), "GpuArbiter: verify_batch returned ", out.size(), " results for ",
                     runs.size(), " runs");
     } catch (...) {
         err = std::current_exception();
@@ -416,7 +416,7 @@ void GpuArbiter::run_draft_batch(std::unique_lock<std::mutex> &lock) {
         if (any_cands) {
             // Leviathan: every row gets its candidate window (the greedy members just ignore it).
             cands_results = be_.forward_mtp_cands_batch(runs);
-            STRIX_CHECK(cands_results.size() == runs.size(), "GpuArbiter: forward_mtp_cands_batch returned ",
+            FAF_CHECK(cands_results.size() == runs.size(), "GpuArbiter: forward_mtp_cands_batch returned ",
                         cands_results.size(), " results for ", runs.size(), " runs");
             results.reserve(cands_results.size());
             for (const auto &c : cands_results) {
@@ -427,7 +427,7 @@ void GpuArbiter::run_draft_batch(std::unique_lock<std::mutex> &lock) {
         } else {
             results = be_.forward_mtp_top2_batch(runs);
         }
-        STRIX_CHECK(results.size() == runs.size(), "GpuArbiter: the batched draft returned ",
+        FAF_CHECK(results.size() == runs.size(), "GpuArbiter: the batched draft returned ",
                     results.size(), " results for ", runs.size(), " runs");
     } catch (...) {
         err = std::current_exception();
@@ -482,7 +482,7 @@ void GpuArbiter::run_draft_batch(std::unique_lock<std::mutex> &lock) {
 GpuArbiter::PendingDraft GpuArbiter::draft_wait_locked(std::unique_lock<std::mutex> &lock,
                                                        LmBackend::MtpDraftRun run, bool want_cands) {
     const int seq = run.seq;
-    STRIX_CHECK(!pending_drafts_.count(seq), "GpuArbiter: seq ", seq, " drafts again before previous draft finished");
+    FAF_CHECK(!pending_drafts_.count(seq), "GpuArbiter: seq ", seq, " drafts again before previous draft finished");
     PendingDraft &me = pending_drafts_[seq];
     me.run = run;
     me.want_cands = want_cands;
@@ -527,9 +527,9 @@ LmBackend::MtpDraftCands GpuArbiter::draft_cands(int seq, int32_t token_id, int6
 LogitRows GpuArbiter::verify(int seq, const LmBackend::VerifyRun &run, bool cands, int64_t n_valid) {
     std::unique_lock<std::mutex> lock(mu_);
     check_ok_locked(seq);
-    STRIX_CHECK(!pending_.count(seq) && !resolving_.count(seq), "GpuArbiter: seq ", seq,
+    FAF_CHECK(!pending_.count(seq) && !resolving_.count(seq), "GpuArbiter: seq ", seq,
                 " verifies again before its last verify was resolved");
-    STRIX_CHECK(run.seq == seq, "GpuArbiter: seq ", seq, " sends a run of seq ", run.seq);
+    FAF_CHECK(run.seq == seq, "GpuArbiter: seq ", seq, " sends a run of seq ", run.seq);
     Pending &me = pending_[seq];
     me.run = run, me.cands = cands, me.n_valid = n_valid, me.since = now_s();
     me.batchable = be_.batchable(seq);  // read here: this seq's own state, between its own calls
@@ -550,7 +550,7 @@ LogitRows GpuArbiter::verify(int seq, const LmBackend::VerifyRun &run, bool cand
 
 void GpuArbiter::reset(int seq) {
     std::unique_lock<std::mutex> lock(mu_);
-    STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::reset: seq ", seq, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::reset: seq ", seq, ", expected 0..",
                 epoch_.size() - 1);
     cv_.wait(lock, [&] { return !busy_ && (failed_ ? concurrent_total_ == 0 : concurrent_[(size_t)seq] == 0); });
     busy_ = true;
@@ -594,7 +594,7 @@ void GpuArbiter::reset(int seq) {
 void GpuArbiter::resolve_verify(int seq, int64_t rows, int32_t carry, bool drop) {
     std::unique_lock<std::mutex> lock(mu_);
     check_ok_locked(seq);
-    STRIX_CHECK(resolving_.count(seq), "GpuArbiter: seq ", seq, " resolves a verify it has no pending run of");
+    FAF_CHECK(resolving_.count(seq), "GpuArbiter: seq ", seq, " resolves a verify it has no pending run of");
     if (resolving_.size() <= 1 && !busy_) {
         busy_ = true;
         lock.unlock();
@@ -675,7 +675,7 @@ void GpuArbiter::resolve_verify(int seq, int64_t rows, int32_t carry, bool drop)
 void GpuArbiter::begin_request(int seq) {
     {
         std::lock_guard<std::mutex> lock(mu_);
-        STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::begin_request: seq ", seq, ", expected 0..",
+        FAF_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::begin_request: seq ", seq, ", expected 0..",
                     epoch_.size() - 1);
         prefill_rows_[(size_t)seq] = 0;  // seq isn't waiting, nobody compares against it: only a hold for it can end
         if (hold_seq_ == seq) hold_seq_ = -1;
@@ -700,7 +700,7 @@ void GpuArbiter::set_decoding(int seq, bool on) {
 
 bool GpuArbiter::stale(int seq) const {
     std::lock_guard<std::mutex> lock(mu_);
-    STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::stale: seq ", seq, ", expected 0..", epoch_.size() - 1);
+    FAF_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::stale: seq ", seq, ", expected 0..", epoch_.size() - 1);
     return failed_ || epoch_[(size_t)seq] != failures_;
 }
 
@@ -731,7 +731,7 @@ int GpuArbiter::active_drafting_count() const {
 }
 
 void GpuArbiter::set_prefill_yield_batches(int64_t n) {
-    STRIX_CHECK(n >= 1 && n <= 16, "GpuArbiter::set_prefill_yield_batches: ", n, ", expected 1..16");
+    FAF_CHECK(n >= 1 && n <= 16, "GpuArbiter::set_prefill_yield_batches: ", n, ", expected 1..16");
     std::lock_guard<std::mutex> lock(mu_);
     prefill_yield_batches_ = n;
     last_prefill_batch_ = stats_.verify_batches - n;
@@ -829,7 +829,7 @@ void GpuArbiter::report_slot_acceptance(int seq, int accepted) {
 
 bool GpuArbiter::others_decoding(int seq) const {
     std::lock_guard<std::mutex> lock(mu_);
-    STRIX_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::others_decoding: seq ", seq, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < (int)epoch_.size(), "GpuArbiter::others_decoding: seq ", seq, ", expected 0..",
                 epoch_.size() - 1);
     return others_decoding_locked(seq);
 }
@@ -842,7 +842,7 @@ GpuArbiter::Stats GpuArbiter::stats() const {
 // ---------------------------------------------------------------- SeqBackend
 
 SeqBackend::SeqBackend(GpuArbiter &arb, int seq) : arb_(arb), seq_(seq) {
-    STRIX_CHECK(seq >= 0 && seq < arb.backend().n_seqs(), "SeqBackend: seq ", seq, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < arb.backend().n_seqs(), "SeqBackend: seq ", seq, ", expected 0..",
                 arb.backend().n_seqs() - 1);
 }
 
@@ -898,7 +898,7 @@ bool SeqBackend::try_prefill(const std::vector<int32_t> &ids, int64_t n_logits, 
 
 LogitRows SeqBackend::forward_verify_rows(const std::vector<int32_t> &ids, int64_t n_logits, bool cands,
                                           int64_t n_valid, const LogitMasks *masks) {
-    STRIX_CHECK(n_logits == (int64_t)ids.size(), "SeqBackend::forward_verify_rows: ", n_logits, " logits rows for ",
+    FAF_CHECK(n_logits == (int64_t)ids.size(), "SeqBackend::forward_verify_rows: ", n_logits, " logits rows for ",
                 ids.size(), " ids - a batched verify returns every row");
     LogitRows l = arb_.verify(seq_, {seq_, ids, masks}, cands, n_valid);
     verify_rows_ = (int64_t)ids.size();
@@ -920,7 +920,7 @@ void SeqBackend::prefetch_ple(const std::vector<int32_t> &ids, int64_t first) {
 }
 
 void SeqBackend::keep_verify() {
-    STRIX_CHECK(verify_rows_ >= 1, "SeqBackend::keep_verify: slot ", seq_, " has no verify to keep");
+    FAF_CHECK(verify_rows_ >= 1, "SeqBackend::keep_verify: slot ", seq_, " has no verify to keep");
     const int64_t rows = verify_rows_;
     arb_.resolve_verify(seq_, rows, -1, false);
     verify_rows_ = 0;
@@ -932,7 +932,7 @@ void SeqBackend::drop_verify() {
 }
 
 void SeqBackend::keep_verify_prefix(const std::vector<int32_t> &ids, int64_t rows) {
-    STRIX_CHECK(verify_rows_ >= 1 && (int64_t)ids.size() == verify_rows_ && rows >= 1 && rows < verify_rows_,
+    FAF_CHECK(verify_rows_ >= 1 && (int64_t)ids.size() == verify_rows_ && rows >= 1 && rows < verify_rows_,
                 "SeqBackend::keep_verify_prefix: keep ", rows, " of ", ids.size(), " ids, the pending verify has ",
                 verify_rows_, " rows");
     arb_.resolve_verify(seq_, rows, -1, false);
@@ -997,4 +997,4 @@ void SeqBackend::import_state(const HostBuffer &state, int64_t n, int64_t from) 
     arb_.run(seq_, GpuArbiter::Kind::Call, [&] { arb_.backend().import_state(seq_, state, n, from); });
 }
 
-}  // namespace strix
+}  // namespace faf

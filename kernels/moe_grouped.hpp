@@ -25,7 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // How the grouped GEMMs compute: FP32 on the vector units (the engine's default semantics), or on the matrix units
 // with x rounded to BF16, the weights exact (scaled codes) and FP32 accumulation (kernels/wmma_gemm.hpp - a
@@ -128,4 +128,4 @@ void linear_q8_experts_combine_grouped(const void *h, const Q8DeviceView &w, int
 void repack_q5_to_panel16(const uint8_t *src_q, const uint16_t *src_s, const uint16_t *src_m, uint8_t *dst_q,
                           uint16_t *dst_s, uint16_t *dst_m, int64_t N, int64_t K, int64_t G, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -12,7 +12,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // LayerNorm (mean-centred, unlike the trunk's RMSNorms): out = (x - mean) / sqrt(var + eps) * g + beta,
 // over rows of d. g/beta FP32 [d]. out == x is allowed (one block per row, reads finish before writes).
@@ -89,4 +89,4 @@ void pixtral_vision_attn(const void *q, const void *k, const void *v, void *out,
 void pixtral_patch_merger_unfold(const void *in, void *out, int64_t grid_h, int64_t grid_w, int64_t d, int64_t merge,
                                  Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

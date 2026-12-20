@@ -8,9 +8,9 @@
 #include "runtime/q6_device.hpp"
 #include "common/hip_runtime.hpp"
 #include <cstdint>
-namespace strix::kernels {
+namespace faf::kernels {
 // Requires: q 16-byte aligned; K % 64 == 0 (the format's: every row's planes stay 16-byte aligned); x 16-byte
 // aligned; y must not overlap x. out_act == act, or BF16 x -> F32 y (the accumulator stored unrounded).
 void linear_q6(const void *x, const Q6DeviceView &w, void *y, int64_t M, Act act, hipStream_t stream);
 void linear_q6(const void *x, const Q6DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream);
-}  // namespace strix::kernels
+}  // namespace faf::kernels

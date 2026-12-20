@@ -48,7 +48,7 @@
 
 #include "common/check.hpp"
 
-namespace strix {
+namespace faf {
 
 enum class LogLevel { Error = 3, Warning = 4, Info = 6, Debug = 7 };  // the values are the syslog priorities
 enum class LogFormat { Text = 0, Json = 1 };
@@ -60,7 +60,7 @@ inline std::atomic<int> &log_threshold() {
 }
 inline bool log_enabled(LogLevel level) { return (int)level <= log_threshold().load(std::memory_order_relaxed); }
 inline void set_log_level(LogLevel level) {
-    STRIX_CHECK(level == LogLevel::Error || level == LogLevel::Warning || level == LogLevel::Info || level == LogLevel::Debug,
+    FAF_CHECK(level == LogLevel::Error || level == LogLevel::Warning || level == LogLevel::Info || level == LogLevel::Debug,
                 "set_log_level: level ", (int)level, " is not one of 3 / 4 / 6 / 7");
     log_threshold().store((int)level, std::memory_order_relaxed);
 }
@@ -71,7 +71,7 @@ inline LogLevel parse_log_level(const std::string &name) {
     if (name == "warn") return LogLevel::Warning;
     if (name == "info") return LogLevel::Info;
     if (name == "debug") return LogLevel::Debug;
-    STRIX_FAIL("parse_log_level: log-level '", name, "', expected error, warn, info or debug");
+    FAF_FAIL("parse_log_level: log-level '", name, "', expected error, warn, info or debug");
 }
 inline const char *log_level_name(LogLevel level) {
     switch (level) {
@@ -80,7 +80,7 @@ inline const char *log_level_name(LogLevel level) {
     case LogLevel::Info: return "info";
     case LogLevel::Debug: return "debug";
     }
-    STRIX_FAIL("log_level_name: level ", (int)level, " is not one of 3 / 4 / 6 / 7");
+    FAF_FAIL("log_level_name: level ", (int)level, " is not one of 3 / 4 / 6 / 7");
 }
 
 // The line format (log-format; default text). Set once at startup, before the first line.
@@ -90,7 +90,7 @@ inline std::atomic<int> &log_format_setting() {
 }
 inline LogFormat log_format() { return (LogFormat)log_format_setting().load(std::memory_order_relaxed); }
 inline void set_log_format(LogFormat format) {
-    STRIX_CHECK(format == LogFormat::Text || format == LogFormat::Json, "set_log_format: format ", (int)format,
+    FAF_CHECK(format == LogFormat::Text || format == LogFormat::Json, "set_log_format: format ", (int)format,
                 " is not text (0) or json (1)");
     log_format_setting().store((int)format, std::memory_order_relaxed);
 }
@@ -98,7 +98,7 @@ inline void set_log_format(LogFormat format) {
 inline LogFormat parse_log_format(const std::string &name) {
     if (name == "text") return LogFormat::Text;
     if (name == "json") return LogFormat::Json;
-    STRIX_FAIL("parse_log_format: log-format '", name, "', expected text or json");
+    FAF_FAIL("parse_log_format: log-format '", name, "', expected text or json");
 }
 inline const char *log_format_name(LogFormat format) { return format == LogFormat::Json ? "json" : "text"; }
 
@@ -473,4 +473,4 @@ private:
     std::vector<LogField> fields_;
 };
 
-}  // namespace strix
+}  // namespace faf

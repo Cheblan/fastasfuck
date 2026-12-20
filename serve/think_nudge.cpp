@@ -4,17 +4,17 @@
 
 #include <algorithm>
 
-namespace strix {
+namespace faf {
 
 const char *think_nudge1_text(const std::string &wording) {
     if (wording == "commit") return kThinkNudge1;
     if (wording == "decide") return kThinkNudgeDecide;
-    STRIX_CHECK(false, "think_nudge1_text: think-nudge-wording '", wording, "' is not one of: commit, decide");
+    FAF_CHECK(false, "think_nudge1_text: think-nudge-wording '", wording, "' is not one of: commit, decide");
     return nullptr;
 }
 
 ThinkWatch::ThinkWatch(Policy p) : p_(p) {
-    STRIX_CHECK(p_.min_tokens >= 0 && p_.window >= 16 && p_.rate > 0 && p_.rate <= 1 &&
+    FAF_CHECK(p_.min_tokens >= 0 && p_.window >= 16 && p_.rate > 0 && p_.rate <= 1 &&
                     p_.min_gap >= 0 && p_.boundary_wait >= 0 && p_.ngram >= 2 && p_.ngram <= 32 && p_.max_nudges >= 0 &&
                     p_.max_nudges <= 2,
                 "ThinkWatch: policy min_tokens ", p_.min_tokens, ", window ", p_.window, ", rate ", p_.rate, ", min_gap ", p_.min_gap, ", boundary_wait ", p_.boundary_wait, ", ngram ", p_.ngram,
@@ -85,11 +85,11 @@ int ThinkWatch::due() const {
 }
 
 void ThinkWatch::fired() {
-    STRIX_CHECK(armed_at_ >= 0, "ThinkWatch::fired: no nudge was due");
+    FAF_CHECK(armed_at_ >= 0, "ThinkWatch::fired: no nudge was due");
     if (nudges_ == 0) first_at_ = n_;
     ++nudges_;
     armed_at_ = -1;
     para_ = true, tail_ = '\n', utf8_rem_ = 0;  // the nudge text ends with a paragraph break
 }
 
-}  // namespace strix
+}  // namespace faf

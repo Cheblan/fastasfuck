@@ -7,7 +7,7 @@
 #include <climits>
 #include <cmath>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -48,20 +48,20 @@ __global__ void __launch_bounds__(kThreads)
 
 void logits_lora(float *logits, int64_t rows, int64_t ld, int64_t n, const LogitsLora &l, hipStream_t stream) {
     const char *fn = "kernels::logits_lora";
-    STRIX_CHECK(logits != nullptr && l.b != nullptr && l.b_t != nullptr && l.z != nullptr, fn, ": logits ",
+    FAF_CHECK(logits != nullptr && l.b != nullptr && l.b_t != nullptr && l.z != nullptr, fn, ": logits ",
                 (const void *)logits, ", B ", (const void *)l.b, ", B^T ", (const void *)l.b_t, ", z ", (const void *)l.z,
                 ", expected all non-null");
-    STRIX_CHECK(rows >= 1 && rows <= INT32_MAX, fn, ": rows = ", rows, ", expected 1..", INT32_MAX);
-    STRIX_CHECK(ld >= 1 && ld <= INT32_MAX, fn, ": ld = ", ld, ", expected 1..", INT32_MAX);
-    STRIX_CHECK(n >= 1 && n <= ld, fn, ": n = ", n, " ids, expected 1..ld = ", ld);
-    STRIX_CHECK(l.b_t_ld >= n, fn, ": B^T stride ", l.b_t_ld, " < ", n, " ids");
-    STRIX_CHECK(l.rank >= 1 && l.rank <= kLogitsLoraMaxRank, fn, ": rank = ", l.rank, ", expected 1..",
+    FAF_CHECK(rows >= 1 && rows <= INT32_MAX, fn, ": rows = ", rows, ", expected 1..", INT32_MAX);
+    FAF_CHECK(ld >= 1 && ld <= INT32_MAX, fn, ": ld = ", ld, ", expected 1..", INT32_MAX);
+    FAF_CHECK(n >= 1 && n <= ld, fn, ": n = ", n, " ids, expected 1..ld = ", ld);
+    FAF_CHECK(l.b_t_ld >= n, fn, ": B^T stride ", l.b_t_ld, " < ", n, " ids");
+    FAF_CHECK(l.rank >= 1 && l.rank <= kLogitsLoraMaxRank, fn, ": rank = ", l.rank, ", expected 1..",
                 kLogitsLoraMaxRank);
-    STRIX_CHECK(std::isfinite(l.scale), fn, ": non-finite scale ", l.scale);
+    FAF_CHECK(std::isfinite(l.scale), fn, ": non-finite scale ", l.scale);
     const int64_t blocks = (n + kThreads - 1) / kThreads;
     lora_kernel<<<(unsigned)blocks, kThreads, 0, stream>>>(logits, ld, n, l.b_t, l.b_t_ld, l.z, rows, (int)l.rank,
                                                           l.scale);
-    STRIX_HIP_CHECK_LAUNCH("logits_lora rows=", rows, " n=", n, " rank=", l.rank);
+    FAF_HIP_CHECK_LAUNCH("logits_lora rows=", rows, " n=", n, " rank=", l.rank);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

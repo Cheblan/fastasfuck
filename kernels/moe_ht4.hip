@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -41,20 +41,20 @@ __host__ __device__ inline Ht4RouteLayout ht4_route_layout(int64_t S, int64_t E)
 }
 
 void check_ht4_experts_view(const char *fn, const Ht4ExpertsView &w) {
-    STRIX_CHECK(w.E > 0, fn, ": E (", w.E, ") must be > 0");
-    STRIX_CHECK(w.N > 0 && (w.N % 128) == 0, fn, ": N (", w.N, ") must be a positive multiple of 128");
-    STRIX_CHECK(w.K > 0 && (w.K % 128) == 0, fn, ": K (", w.K, ") must be a positive multiple of 128");
+    FAF_CHECK(w.E > 0, fn, ": E (", w.E, ") must be > 0");
+    FAF_CHECK(w.N > 0 && (w.N % 128) == 0, fn, ": N (", w.N, ") must be a positive multiple of 128");
+    FAF_CHECK(w.K > 0 && (w.K % 128) == 0, fn, ": K (", w.K, ") must be a positive multiple of 128");
     ht4_check_aligned16(fn, "w.q", w.q);
     if (w.su != nullptr) ht4_check_aligned16(fn, "w.su", w.su);
     if (w.sv != nullptr) ht4_check_aligned16(fn, "w.sv", w.sv);
 }
 
 void check_ws(const char *fn, const void *ws, size_t ws_bytes, int64_t M, int64_t A, int64_t E) {
-    STRIX_CHECK(ws != nullptr, fn, ": null ws");
-    STRIX_CHECK(E <= kMoeMaxExperts, fn, ": E (", E, ") exceeds kMoeMaxExperts (", kMoeMaxExperts, ")");
-    STRIX_CHECK(M * A <= kMoeMaxSlots, fn, ": M * A (", M * A, ") exceeds kMoeMaxSlots (", kMoeMaxSlots, ")");
+    FAF_CHECK(ws != nullptr, fn, ": null ws");
+    FAF_CHECK(E <= kMoeMaxExperts, fn, ": E (", E, ") exceeds kMoeMaxExperts (", kMoeMaxExperts, ")");
+    FAF_CHECK(M * A <= kMoeMaxSlots, fn, ": M * A (", M * A, ") exceeds kMoeMaxSlots (", kMoeMaxSlots, ")");
     const size_t need = (size_t)ht4_route_layout(M * A, E).ints() * sizeof(int32_t);
-    STRIX_CHECK(ws_bytes >= need, fn, ": ws_bytes (", ws_bytes, ") < required (", need, ")");
+    FAF_CHECK(ws_bytes >= need, fn, ": ws_bytes (", ws_bytes, ") < required (", need, ")");
 }
 
 // ============================================================================
@@ -1040,7 +1040,7 @@ void fwht128_in_f16_ws(const void *x, const float *su, const void *ws, int64_t M
         hipLaunchKernelGGL(ht4_fwht128_in_f16_ws_kernel<float>, grid, dim3(128), 0, stream,
                            static_cast<const float *>(x), su, static_cast<const int32_t *>(ws), A, K, x_rot_f16);
     }
-    STRIX_HIP_CHECK_LAUNCH("ht4_fwht128_in_f16_ws ", act_name(act), " M=", M, " A=", A, " E=", E, " K=", K);
+    FAF_HIP_CHECK_LAUNCH("ht4_fwht128_in_f16_ws ", act_name(act), " M=", M, " A=", A, " E=", E, " K=", K);
 }
 
 template <bool XStrideSlot, bool DualSwi>
@@ -1059,7 +1059,7 @@ void launch_experts_raw_decode(const uint16_t *x_rot_f16, const Ht4ExpertsView &
         hipLaunchKernelGGL((ht4_experts_raw_decode_kernel<kKS, XStrideSlot, true>), grid, dim3(kKS * 32), 0, stream,
                            x_rot_f16, q_u32, ids, y_rot, w.E, A, w.N, w.K, err);
     }
-    STRIX_HIP_CHECK_LAUNCH("ht4_experts_raw_decode M=", M, " A=", A, " N=", w.N, " K=", w.K);
+    FAF_HIP_CHECK_LAUNCH("ht4_experts_raw_decode M=", M, " A=", A, " N=", w.N, " K=", w.K);
 }
 
 void fwht128_out_experts(const float *y_rot, const float *sv, bool sv_per_expert, const int32_t *ids, int64_t E,
@@ -1077,7 +1077,7 @@ void fwht128_out_experts(const float *y_rot, const float *sv, bool sv_per_expert
         hipLaunchKernelGGL(ht4_fwht128_out_experts_kernel<float>, grid, dim3(128), 0, stream, y_rot, sv, ids, E,
                            static_cast<float *>(y), S, N, err);
     }
-    STRIX_HIP_CHECK_LAUNCH("ht4_fwht128_out_experts ", act_name(out_act), " S=", S, " N=", N);
+    FAF_HIP_CHECK_LAUNCH("ht4_fwht128_out_experts ", act_name(out_act), " S=", S, " N=", N);
 }
 
 }  // namespace
@@ -1091,9 +1091,9 @@ void linear_ht4_experts_gather(const void *x, const Ht4ExpertsView &w, const int
                                hipStream_t stream) {
     const char *fn = "linear_ht4_experts_gather";
     check_ht4_experts_view(fn, w);
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
-    STRIX_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
-    STRIX_CHECK(ids != nullptr && err != nullptr, fn, ": null ids/err");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
+    FAF_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
+    FAF_CHECK(ids != nullptr && err != nullptr, fn, ": null ids/err");
     ht4_check_aligned16(fn, "x", x);
     ht4_check_aligned16(fn, "y", y);
     ht4_check_aligned16(fn, "scratch_x_f16", scratch_x_f16);
@@ -1118,12 +1118,12 @@ void linear_ht4_experts_gather_swiglu(const void *x, const Ht4ExpertsView &w, co
                                       bool force_down_rot_f16) {
     const char *fn = "linear_ht4_experts_gather_swiglu";
     check_ht4_experts_view(fn, w);
-    STRIX_CHECK((w.N % 256) == 0, fn, ": N (", w.N, ") must be a multiple of 256 (I = N/2 multiple of 128)");
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
-    STRIX_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
-    STRIX_CHECK(ids != nullptr && err != nullptr, fn, ": null ids/err");
+    FAF_CHECK((w.N % 256) == 0, fn, ": N (", w.N, ") must be a multiple of 256 (I = N/2 multiple of 128)");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
+    FAF_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
+    FAF_CHECK(ids != nullptr && err != nullptr, fn, ": null ids/err");
     const bool out_rot = force_down_rot_f16 || (down_su != nullptr);
-    STRIX_CHECK(!out_rot || act == Act::BF16, fn, ": downstream FWHT F16 output requires BF16 act");
+    FAF_CHECK(!out_rot || act == Act::BF16, fn, ": downstream FWHT F16 output requires BF16 act");
     const int64_t I = w.N / 2;
     ht4_check_aligned16(fn, "x", x);
     ht4_check_aligned16(fn, "h", h);
@@ -1150,10 +1150,10 @@ void linear_ht4_experts_combine(const void *h, const Ht4ExpertsView &w, const in
                                 uint32_t *err, hipStream_t stream, bool h_is_rot_f16) {
     const char *fn = "linear_ht4_experts_combine";
     check_ht4_experts_view(fn, w);
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
-    STRIX_CHECK(!h_is_rot_f16 || act == Act::BF16, fn, ": h_is_rot_f16 requires BF16 act");
-    STRIX_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
-    STRIX_CHECK(ids != nullptr && coef != nullptr && err != nullptr, fn, ": null ids/coef/err");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
+    FAF_CHECK(!h_is_rot_f16 || act == Act::BF16, fn, ": h_is_rot_f16 requires BF16 act");
+    FAF_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
+    FAF_CHECK(ids != nullptr && coef != nullptr && err != nullptr, fn, ": null ids/coef/err");
     ht4_check_aligned16(fn, "h", h);
     ht4_check_aligned16(fn, "y", y);
     ht4_check_aligned16(fn, "scratch_y_f32", scratch_y_f32);
@@ -1182,8 +1182,8 @@ void linear_ht4_experts_gather_grouped(const void *x, const Ht4ExpertsView &w, c
                                        hipStream_t stream) {
     const char *fn = "linear_ht4_experts_gather_grouped";
     check_ht4_experts_view(fn, w);
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
-    STRIX_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
+    FAF_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
     check_ws(fn, ws, ws_bytes, M, A, w.E);
     ht4_check_aligned16(fn, "x", x);
     ht4_check_aligned16(fn, "y", y);
@@ -1200,7 +1200,7 @@ void linear_ht4_experts_gather_grouped(const void *x, const Ht4ExpertsView &w, c
 
     const auto *q_u32 = reinterpret_cast<const uint32_t *>(w.q);
     const auto *ws_i32 = static_cast<const int32_t *>(ws);
-    STRIX_CHECK(L.WTmax <= 65535, fn, ": WTmax (", L.WTmax, ") exceeds grid.y limit 65535");
+    FAF_CHECK(L.WTmax <= 65535, fn, ": WTmax (", L.WTmax, ") exceeds grid.y limit 65535");
     const dim3 grid((unsigned int)(w.N / 128), (unsigned int)L.WTmax);
     auto launch = [&](auto xslot_c) {
         constexpr bool kXS = decltype(xslot_c)::value;
@@ -1216,7 +1216,7 @@ void linear_ht4_experts_gather_grouped(const void *x, const Ht4ExpertsView &w, c
     };
     if (w.su_per_expert) launch(std::true_type{});
     else launch(std::false_type{});
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", w.E, " N=", w.N, " K=", w.K);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", w.E, " N=", w.N, " K=", w.K);
 }
 
 void linear_ht4_experts_gather_grouped_swiglu(const void *x, const Ht4ExpertsView &w, const void *ws, size_t ws_bytes,
@@ -1225,11 +1225,11 @@ void linear_ht4_experts_gather_grouped_swiglu(const void *x, const Ht4ExpertsVie
                                               bool force_down_rot_f16) {
     const char *fn = "linear_ht4_experts_gather_grouped_swiglu";
     check_ht4_experts_view(fn, w);
-    STRIX_CHECK((w.N % 256) == 0, fn, ": N (", w.N, ") must be a multiple of 256");
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
-    STRIX_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
+    FAF_CHECK((w.N % 256) == 0, fn, ": N (", w.N, ") must be a multiple of 256");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
+    FAF_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
     const bool out_rot = force_down_rot_f16 || (down_su != nullptr);
-    STRIX_CHECK(!out_rot || act == Act::BF16, fn, ": downstream FWHT F16 output requires BF16 act");
+    FAF_CHECK(!out_rot || act == Act::BF16, fn, ": downstream FWHT F16 output requires BF16 act");
     check_ws(fn, ws, ws_bytes, M, A, w.E);
     const int64_t I = w.N / 2;
     ht4_check_aligned16(fn, "x", x);
@@ -1268,7 +1268,7 @@ void linear_ht4_experts_gather_grouped_swiglu(const void *x, const Ht4ExpertsVie
     };
     if (w.su_per_expert) launch(std::true_type{});
     else launch(std::false_type{});
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), out_rot ? " +rot_f16" : "", " M=", M, " A=", A, " E=", w.E,
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), out_rot ? " +rot_f16" : "", " M=", M, " A=", A, " E=", w.E,
                            " I=", I, " K=", w.K);
 }
 
@@ -1278,10 +1278,10 @@ void linear_ht4_experts_combine_grouped(const void *h, const Ht4ExpertsView &w, 
                                         const MoeSharedAdd *shared, bool h_is_rot_f16) {
     const char *fn = "linear_ht4_experts_combine_grouped";
     check_ht4_experts_view(fn, w);
-    STRIX_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
-    STRIX_CHECK(!h_is_rot_f16 || act == Act::BF16, fn, ": h_is_rot_f16 requires BF16 act");
-    STRIX_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
-    STRIX_CHECK(ids != nullptr && coef != nullptr && partial != nullptr, fn, ": null ids/coef/partial");
+    FAF_CHECK(act == Act::BF16 || act == Act::F32, fn, ": unsupported act ", (int)act);
+    FAF_CHECK(!h_is_rot_f16 || act == Act::BF16, fn, ": h_is_rot_f16 requires BF16 act");
+    FAF_CHECK(M >= 1 && A >= 1, fn, ": M=", M, " A=", A, " must be >= 1");
+    FAF_CHECK(ids != nullptr && coef != nullptr && partial != nullptr, fn, ": null ids/coef/partial");
     check_ws(fn, ws, ws_bytes, M, A, w.E);
     ht4_check_aligned16(fn, "h", h);
     ht4_check_aligned16(fn, "y", y);
@@ -1291,9 +1291,9 @@ void linear_ht4_experts_combine_grouped(const void *h, const Ht4ExpertsView &w, 
     ht4_check_no_overlap(fn, "y", y, M * w.N * es, "partial", partial, M * A * w.N * 4);
     ht4_check_no_overlap(fn, "partial", partial, M * A * w.N * 4, "h", h, M * A * w.K * es);
     if (shared != nullptr) {
-        STRIX_CHECK(shared->s != nullptr && shared->gate_logit != nullptr && shared->err != nullptr, fn,
+        FAF_CHECK(shared->s != nullptr && shared->gate_logit != nullptr && shared->err != nullptr, fn,
                     ": shared add null pointer");
-        STRIX_CHECK(shared->gate_ld >= 1, fn, ": shared gate_ld must be >= 1");
+        FAF_CHECK(shared->gate_ld >= 1, fn, ": shared gate_ld must be >= 1");
         ht4_check_aligned16(fn, "shared->s", shared->s);
         ht4_check_no_overlap(fn, "y", y, M * w.N * es, "shared->s", shared->s, M * w.N * es);
         ht4_check_no_overlap(fn, "partial", partial, M * A * w.N * 4, "shared->s", shared->s, M * w.N * es);
@@ -1312,7 +1312,7 @@ void linear_ht4_experts_combine_grouped(const void *h, const Ht4ExpertsView &w, 
     const Ht4RouteLayout L = ht4_route_layout(M * A, w.E);
     const auto *q_u32 = reinterpret_cast<const uint32_t *>(w.q);
     const auto *ws_i32 = static_cast<const int32_t *>(ws);
-    STRIX_CHECK(L.WTmax <= 65535, fn, ": WTmax (", L.WTmax, ") exceeds grid.y limit 65535");
+    FAF_CHECK(L.WTmax <= 65535, fn, ": WTmax (", L.WTmax, ") exceeds grid.y limit 65535");
     const dim3 wmma_grid((unsigned int)(w.N / 128), (unsigned int)L.WTmax);
     if (w.sv_per_expert) {
         // Each slot runs FWHT-128 * sv[bucket] in epilogue and stores BF16 partials in partial buffer.
@@ -1323,7 +1323,7 @@ void linear_ht4_experts_combine_grouped(const void *h, const Ht4ExpertsView &w, 
         hipLaunchKernelGGL((grouped_ht4_wmma_kernel<false, true, true, float>), wmma_grid, dim3(256), 0, stream,
                            h_rot, q_u32, nullptr, false, ws_i32, A, w.N, w.K, partial);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " wmma M=", M, " A=", A, " E=", w.E, " N=", w.N, " K=", w.K);
+    FAF_HIP_CHECK_LAUNCH(fn, " wmma M=", M, " A=", A, " E=", w.E, " N=", w.N, " K=", w.K);
 
     const int64_t blocks = w.N / kFwhtBlockElems;
     const dim3 red_grid((unsigned int)((blocks + 3) / 4), (unsigned int)(M < 65535 ? M : 65535));
@@ -1348,8 +1348,8 @@ void linear_ht4_experts_combine_grouped(const void *h, const Ht4ExpertsView &w, 
     };
     if (act == Act::BF16) dispatch_flags(static_cast<uint16_t *>(y));
     else dispatch_flags(static_cast<float *>(y));
-    STRIX_HIP_CHECK_LAUNCH(fn, " reduce ", act_name(act), w.sv_per_expert ? " sv_exp" : " sv_shared",
+    FAF_HIP_CHECK_LAUNCH(fn, " reduce ", act_name(act), w.sv_per_expert ? " sv_exp" : " sv_shared",
                            shared ? " +shared" : "", " M=", M, " A=", A, " N=", w.N);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

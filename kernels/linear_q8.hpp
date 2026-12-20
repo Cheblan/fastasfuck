@@ -7,7 +7,7 @@
 #include "runtime/q8_device.hpp"
 #include "common/hip_runtime.hpp"
 #include <cstdint>
-namespace strix::kernels {
+namespace faf::kernels {
 // Requires: q 16-byte aligned (so K % 16 == 0 rows stay aligned: implied by K % G == 0); x 16-byte aligned;
 // y must not overlap x. out_act == act, or BF16 x -> F32 y (the accumulator stored unrounded).
 void linear_q8(const void *x, const Q8DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream);
@@ -22,4 +22,4 @@ void linear_q8_experts_gather_swiglu(const void *x, const Q8DeviceView &w, int64
 void linear_q8_experts_combine(const void *h, const Q8DeviceView &w, int64_t E, const int32_t *ids,
                                const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err,
                                hipStream_t stream);
-}  // namespace strix::kernels
+}  // namespace faf::kernels

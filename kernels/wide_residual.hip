@@ -6,7 +6,7 @@
 #include "kernels/fwht_device.hpp"
 #include "kernels/math_utils.hpp"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -34,7 +34,7 @@ __device__ __forceinline__ float block_sum_256(float v, float *smem) {
 }
 
 template <typename T, bool kDual>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void wide_residual_read_rmsnorm_kernel(const T *__restrict__ streams, const float *__restrict__ read_logit,
                                        const float *__restrict__ norm_w, T *__restrict__ out, int64_t T_len, int64_t S,
                                        int64_t D, float eps, const float *__restrict__ read_logit2,
@@ -298,7 +298,7 @@ void wide_residual_write_kernel(T *__restrict__ streams, const T *__restrict__ u
 }
 
 template <typename T, bool kDual>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void wide_residual_read_rmsnorm_fwht128_in_f16_kernel(const T *__restrict__ streams,
                                                       const float *__restrict__ read_logit,
                                                       const float *__restrict__ norm_w, const float *__restrict__ su,
@@ -396,7 +396,7 @@ void wide_residual_read_rmsnorm_fwht128_in_f16_kernel(const T *__restrict__ stre
 }
 
 template <typename T>
-__launch_bounds__(32) STRIX_CUMODE __global__
+__launch_bounds__(32) FAF_CUMODE __global__
 void fwht128_out_wide_residual_write_kernel(T *__restrict__ streams, const float *__restrict__ y_rot,
                                             const float *__restrict__ sv, const T *__restrict__ extra_update,
                                             const float *__restrict__ write_logit,
@@ -448,7 +448,7 @@ void fwht128_out_wide_residual_write_kernel(T *__restrict__ streams, const float
 }
 
 template <typename T, bool kFwhtOut>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void wide_residual_write_ablit_kernel(T *__restrict__ streams, const float *__restrict__ y_rot,
                                       const float *__restrict__ sv, const T *__restrict__ update,
                                       const T *__restrict__ extra_update, const float *__restrict__ write_logit,
@@ -545,9 +545,9 @@ void wide_residual_read_rmsnorm(const void *streams, const float *read_logit, co
                                 int64_t T, int64_t S, int64_t D, float eps, Act act, hipStream_t stream,
                                 const float *read_logit2, const float *norm_w2, void *out2) {
     if (T <= 0) return;
-    STRIX_CHECK(S >= 1 && D >= 1, "wide_residual_read_rmsnorm: invalid S/D");
+    FAF_CHECK(S >= 1 && D >= 1, "wide_residual_read_rmsnorm: invalid S/D");
     const bool dual = (out2 != nullptr);
-    if (dual) STRIX_CHECK(read_logit2 != nullptr && norm_w2 != nullptr, "wide_residual_read_rmsnorm: dual null ptr");
+    if (dual) FAF_CHECK(read_logit2 != nullptr && norm_w2 != nullptr, "wide_residual_read_rmsnorm: dual null ptr");
     if (act == Act::BF16) {
         if (dual) {
             hipLaunchKernelGGL((wide_residual_read_rmsnorm_kernel<uint16_t, true>), dim3((unsigned)T), dim3(256), 0,
@@ -571,7 +571,7 @@ void wide_residual_read_rmsnorm(const void *streams, const float *read_logit, co
                                static_cast<float *>(out), T, S, D, eps, nullptr, nullptr, nullptr);
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "wide_residual_read_rmsnorm launch");
+    FAF_HIP_CHECK(hipGetLastError(), "wide_residual_read_rmsnorm launch");
 }
 
 void wide_residual_read_rmsnorm_fwht128_in_f16(const void *streams, const float *read_logit, const float *norm_w,
@@ -579,10 +579,10 @@ void wide_residual_read_rmsnorm_fwht128_in_f16(const void *streams, const float 
                                                int64_t S, int64_t D, float eps, Act act, hipStream_t stream,
                                                const float *read_logit2, const float *norm_w2, void *out_act2) {
     if (T <= 0) return;
-    STRIX_CHECK(S >= 1 && D >= 1, "wide_residual_read_rmsnorm_fwht128_in_f16: invalid S/D");
+    FAF_CHECK(S >= 1 && D >= 1, "wide_residual_read_rmsnorm_fwht128_in_f16: invalid S/D");
     const bool dual = (out_act2 != nullptr);
     if (dual) {
-        STRIX_CHECK(read_logit2 != nullptr && norm_w2 != nullptr,
+        FAF_CHECK(read_logit2 != nullptr && norm_w2 != nullptr,
                     "wide_residual_read_rmsnorm_fwht128_in_f16: dual null ptr");
     }
     if (S <= 4 && (D % 128) == 0 && D <= 4096) {
@@ -610,9 +610,9 @@ void wide_residual_read_rmsnorm_fwht128_in_f16(const void *streams, const float 
                                    static_cast<float *>(out_act), out_rot_f16, T, S, D, eps, nullptr, nullptr, nullptr);
             }
         }
-        STRIX_HIP_CHECK(hipGetLastError(), "wide_residual_read_rmsnorm_fwht128_in_f16 launch");
+        FAF_HIP_CHECK(hipGetLastError(), "wide_residual_read_rmsnorm_fwht128_in_f16 launch");
     } else {
-        STRIX_CHECK(out_act != nullptr, "wide_residual_read_rmsnorm_fwht128_in_f16: fallback needs out_act");
+        FAF_CHECK(out_act != nullptr, "wide_residual_read_rmsnorm_fwht128_in_f16: fallback needs out_act");
         wide_residual_read_rmsnorm(streams, read_logit, norm_w, out_act, T, S, D, eps, act, stream, read_logit2,
                                    norm_w2, out_act2);
         fwht128_in_f16(out_act, su, out_rot_f16, T, D, act, stream);
@@ -620,7 +620,7 @@ void wide_residual_read_rmsnorm_fwht128_in_f16(const void *streams, const float 
 }
 
 template <typename T, bool kFwhtOut>
-__launch_bounds__(256) STRIX_CUMODE __global__
+__launch_bounds__(256) FAF_CUMODE __global__
 void wide_residual_write_ablit_r3_kernel(T *__restrict__ streams, const float *__restrict__ y_rot,
                                          const float *__restrict__ sv, const T *__restrict__ update,
                                          const T *__restrict__ extra_update, const float *__restrict__ write_logit,
@@ -773,7 +773,7 @@ void wide_residual_write(void *streams, const void *update, const void *extra_up
                                static_cast<const float *>(update), static_cast<const float *>(extra_update),
                                write_logit, retention_logit, max_forget, T, S, D, ablit_r, ablit_w, ablit_pos_only);
         }
-        STRIX_HIP_CHECK(hipGetLastError(), "wide_residual_write_ablit launch");
+        FAF_HIP_CHECK(hipGetLastError(), "wide_residual_write_ablit launch");
         return;
     }
     if (act == Act::BF16) {
@@ -790,7 +790,7 @@ void wide_residual_write(void *streams, const void *update, const void *extra_up
                            static_cast<float *>(streams), static_cast<const float *>(update),
                            static_cast<const float *>(extra_update), write_logit, retention_logit, max_forget, T, S, D);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "wide_residual_write launch");
+    FAF_HIP_CHECK(hipGetLastError(), "wide_residual_write launch");
 }
 
 void fwht128_out_wide_residual_write(void *streams, const float *y_rot, const float *sv, const void *extra_update,
@@ -798,7 +798,7 @@ void fwht128_out_wide_residual_write(void *streams, const float *y_rot, const fl
                                      int64_t T, int64_t S, int64_t D, Act act, hipStream_t stream,
                                      const float *ablit_r, float ablit_w, bool ablit_pos_only, int ablit_rank) {
     if (T <= 0) return;
-    STRIX_CHECK((D % 128) == 0 && S >= 1, "fwht128_out_wide_residual_write: invalid S/D");
+    FAF_CHECK((D % 128) == 0 && S >= 1, "fwht128_out_wide_residual_write: invalid S/D");
     if (ablit_r != nullptr && ablit_w != 0.0f && S <= 4 && D <= 4096) {
         if (ablit_rank == 3) {
             if (act == Act::BF16) {
@@ -823,7 +823,7 @@ void fwht128_out_wide_residual_write(void *streams, const float *y_rot, const fl
                                static_cast<const float *>(extra_update), write_logit, retention_logit, max_forget, T,
                                S, D, ablit_r, ablit_w, ablit_pos_only);
         }
-        STRIX_HIP_CHECK(hipGetLastError(), "fwht128_out_wide_residual_write_ablit launch");
+        FAF_HIP_CHECK(hipGetLastError(), "fwht128_out_wide_residual_write_ablit launch");
         return;
     }
     const dim3 grid(static_cast<unsigned>(D / 128), static_cast<unsigned>(T));
@@ -836,7 +836,7 @@ void fwht128_out_wide_residual_write(void *streams, const float *y_rot, const fl
                            static_cast<float *>(streams), y_rot, sv, static_cast<const float *>(extra_update),
                            write_logit, retention_logit, max_forget, T, S, D);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "fwht128_out_wide_residual_write launch");
+    FAF_HIP_CHECK(hipGetLastError(), "fwht128_out_wide_residual_write launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

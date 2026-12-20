@@ -33,7 +33,7 @@
 #include <string_view>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Strip line-number prefixes (e.g. `00042| `, `   42\t`, `   42→`, `42: `) from tool outputs (read_file, grep -n,
 // nl -ba) so SuffixIndex can match multi-line code spans without line numbers breaking every newline.
@@ -330,4 +330,4 @@ private:
     int64_t rounds_ = 0;
 };
 
-}  // namespace strix
+}  // namespace faf

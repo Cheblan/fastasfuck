@@ -20,8 +20,8 @@
 #include <random>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 namespace {
 
@@ -64,33 +64,33 @@ std::vector<float> make_rand_f32(size_t n, std::mt19937 &rng, float scale = 0.5f
 
 void check_close(const char *tag, const std::vector<float> &got, const std::vector<float> &ref, float max_abs,
                  float max_rel) {
-    STRIX_CHECK(got.size() == ref.size(), tag, ": size mismatch ", got.size(), " vs ", ref.size());
+    FAF_CHECK(got.size() == ref.size(), tag, ": size mismatch ", got.size(), " vs ", ref.size());
     double worst_abs = 0.0, worst_rel = 0.0;
     for (size_t i = 0; i < got.size(); ++i) {
-        STRIX_CHECK(std::isfinite(got[i]), tag, ": non-finite output at ", i);
+        FAF_CHECK(std::isfinite(got[i]), tag, ": non-finite output at ", i);
         const double diff = std::abs((double)got[i] - (double)ref[i]);
         const double denom = std::max(1e-2, std::abs((double)ref[i]));
         worst_abs = std::max(worst_abs, diff);
         worst_rel = std::max(worst_rel, diff / denom);
     }
-    STRIX_CHECK(worst_abs <= max_abs || worst_rel <= max_rel, tag, ": error too high (max_abs=", worst_abs,
+    FAF_CHECK(worst_abs <= max_abs || worst_rel <= max_rel, tag, ": error too high (max_abs=", worst_abs,
                 ", max_rel=", worst_rel, ")");
 }
 
 void check_bit_exact(const char *tag, const std::vector<uint16_t> &a, const std::vector<uint16_t> &b) {
-    STRIX_CHECK(a.size() == b.size(), tag, ": bit-exact size mismatch");
+    FAF_CHECK(a.size() == b.size(), tag, ": bit-exact size mismatch");
     for (size_t i = 0; i < a.size(); ++i) {
-        STRIX_CHECK(a[i] == b[i], tag, ": mismatch at ", i, " (", a[i], " vs ", b[i], ")");
+        FAF_CHECK(a[i] == b[i], tag, ": mismatch at ", i, " (", a[i], " vs ", b[i], ")");
     }
 }
 
 std::vector<float> download_act_as_f32(const void *ptr, size_t n, Act act) {
     std::vector<float> out(n);
     if (act == Act::F32) {
-        STRIX_HIP_CHECK(hipMemcpy(out.data(), ptr, n * 4, hipMemcpyDeviceToHost), "d2h f32");
+        FAF_HIP_CHECK(hipMemcpy(out.data(), ptr, n * 4, hipMemcpyDeviceToHost), "d2h f32");
     } else {
         std::vector<uint16_t> tmp(n);
-        STRIX_HIP_CHECK(hipMemcpy(tmp.data(), ptr, n * 2, hipMemcpyDeviceToHost), "d2h bf16");
+        FAF_HIP_CHECK(hipMemcpy(tmp.data(), ptr, n * 2, hipMemcpyDeviceToHost), "d2h bf16");
         for (size_t i = 0; i < n; ++i) out[i] = bf16_to_f32(tmp[i]);
     }
     return out;
@@ -181,7 +181,7 @@ void test_decode_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t 
     DeviceBuffer<int32_t> d_ids = DeviceBuffer<int32_t>::from_host(ids, "ids");
     DeviceBuffer<float> d_coef = DeviceBuffer<float>::from_host(coef, "coef");
     DeviceBuffer<uint32_t> d_err(3, "err");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset err");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset err");
 
     const size_t es = (act == Act::BF16) ? 2 : 4;
     DeviceBuffer<uint8_t> d_gather_rm((size_t)(M * A * N_gu) * es, "g_rm");
@@ -209,7 +209,7 @@ void test_decode_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t 
     linear_q8_experts_combine(d_h_p16.get(), dn_p16_v, E, d_ids.get(), d_coef.get(), M, A, d_y_p16.get(), act,
                               d_err.get(), stream);
 
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync decode");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync decode");
     check_expert_error(d_err.get(), "decode q8");
 
     const float tol_abs = (act == Act::BF16) ? 0.08f : 1e-4f;
@@ -221,13 +221,13 @@ void test_decode_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t 
 
     if (act == Act::BF16) {
         std::vector<uint16_t> a((size_t)(M * A * I)), b((size_t)(M * A * I));
-        STRIX_HIP_CHECK(hipMemcpy(a.data(), d_h_rm.get(), a.size() * 2, hipMemcpyDeviceToHost), "d2h h_rm");
-        STRIX_HIP_CHECK(hipMemcpy(b.data(), d_h_p16.get(), b.size() * 2, hipMemcpyDeviceToHost), "d2h h_p16");
+        FAF_HIP_CHECK(hipMemcpy(a.data(), d_h_rm.get(), a.size() * 2, hipMemcpyDeviceToHost), "d2h h_rm");
+        FAF_HIP_CHECK(hipMemcpy(b.data(), d_h_p16.get(), b.size() * 2, hipMemcpyDeviceToHost), "d2h h_p16");
         check_bit_exact("decode_swiglu_p16", a, b);
 
         std::vector<uint16_t> ya((size_t)(M * K)), yb((size_t)(M * K));
-        STRIX_HIP_CHECK(hipMemcpy(ya.data(), d_y_rm.get(), ya.size() * 2, hipMemcpyDeviceToHost), "d2h y_rm");
-        STRIX_HIP_CHECK(hipMemcpy(yb.data(), d_y_p16.get(), yb.size() * 2, hipMemcpyDeviceToHost), "d2h y_p16");
+        FAF_HIP_CHECK(hipMemcpy(ya.data(), d_y_rm.get(), ya.size() * 2, hipMemcpyDeviceToHost), "d2h y_rm");
+        FAF_HIP_CHECK(hipMemcpy(yb.data(), d_y_p16.get(), yb.size() * 2, hipMemcpyDeviceToHost), "d2h y_p16");
         check_bit_exact("decode_combine_p16", ya, yb);
     }
 
@@ -235,16 +235,16 @@ void test_decode_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t 
     std::vector<int32_t> bad_ids = ids;
     bad_ids[1] = (int32_t)E;
     DeviceBuffer<int32_t> d_bad_ids = DeviceBuffer<int32_t>::from_host(bad_ids, "bad_ids");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset err2");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset err2");
     linear_q8_experts_combine(d_h_rm.get(), dn_rm_v, E, d_bad_ids.get(), d_coef.get(), M, A, d_y_rm.get(), act,
                               d_err.get(), stream);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync err2");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync err2");
     uint32_t host_err[3]{};
-    STRIX_HIP_CHECK(hipMemcpy(host_err, d_err.get(), 12, hipMemcpyDeviceToHost), "d2h err2");
-    STRIX_CHECK(host_err[0] == 1 && (int32_t)host_err[1] == E && host_err[2] == 1,
+    FAF_HIP_CHECK(hipMemcpy(host_err, d_err.get(), 12, hipMemcpyDeviceToHost), "d2h err2");
+    FAF_CHECK(host_err[0] == 1 && (int32_t)host_err[1] == E && host_err[2] == 1,
                 "decode bad id err mismatch");
     std::vector<float> y_bad = download_act_as_f32(d_y_rm.get(), (size_t)(M * K), act);
-    STRIX_CHECK(std::isnan(y_bad[0]), "decode bad id did not write NaN");
+    FAF_CHECK(std::isnan(y_bad[0]), "decode bad id did not write NaN");
 }
 
 void test_grouped_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t K, int64_t G, hipStream_t stream) {
@@ -341,8 +341,8 @@ void test_grouped_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t
     DeviceBuffer<uint16_t> d_y((size_t)(M * K), "gy");
     DeviceBuffer<uint16_t> d_y2((size_t)(M * K), "gy2");
 
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset gerr");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_rerr.get(), 0, 12, stream), "memset grerr");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset gerr");
+    FAF_HIP_CHECK(hipMemsetAsync(d_rerr.get(), 0, 12, stream), "memset grerr");
     moe_group_routes(d_ids.get(), M, A, E, d_ws.get(), ws_bytes, d_err.get(), stream);
 
     // 1. Test non-fused paths (F32, WmmaBf16) + SwiGLU manually
@@ -354,7 +354,7 @@ void test_grouped_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t
         swiglu(d_gu.get(), d_h.get(), M * A, I, Act::BF16, stream);
         linear_q8_experts_combine_grouped(d_h.get(), dn, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
                                           d_partial.get(), M, A, d_y.get(), Act::BF16, math, stream);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync nonfused");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync nonfused");
         check_close(math == MoeMath::F32 ? "grouped_f32" : "grouped_wmma_bf16",
                     download_act_as_f32(d_y.get(), (size_t)(M * K), Act::BF16), ref_y, 0.12f, 0.03f);
     }
@@ -366,7 +366,7 @@ void test_grouped_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t
                                                     Act::BF16, math, stream, h_f16);
             linear_q8_experts_combine_grouped(d_h.get(), dn_rm, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
                                               d_partial.get(), M, A, d_y.get(), Act::BF16, math, stream, nullptr, h_f16);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync wmma f16");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync wmma f16");
             check_close("grouped_wmma_f16", download_act_as_f32(d_y.get(), (size_t)(M * K), Act::BF16), ref_y, 0.12f,
                         0.03f);
         }
@@ -385,13 +385,13 @@ void test_grouped_experts(int64_t E, int64_t M, int64_t A, int64_t N_gu, int64_t
         linear_q8_experts_combine_grouped(d_h2.get(), dn_p16, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
                                           d_partial.get(), M, A, d_y2.get(), Act::BF16, math, stream, &shared, true);
 
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync p16 parity");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync p16 parity");
         std::vector<uint16_t> ha((size_t)(M * A * I)), hb((size_t)(M * A * I));
         std::vector<uint16_t> ya((size_t)(M * K)), yb((size_t)(M * K));
-        STRIX_HIP_CHECK(hipMemcpy(ha.data(), d_h.get(), ha.size() * 2, hipMemcpyDeviceToHost), "d2h ha");
-        STRIX_HIP_CHECK(hipMemcpy(hb.data(), d_h2.get(), hb.size() * 2, hipMemcpyDeviceToHost), "d2h hb");
-        STRIX_HIP_CHECK(hipMemcpy(ya.data(), d_y.get(), ya.size() * 2, hipMemcpyDeviceToHost), "d2h ya");
-        STRIX_HIP_CHECK(hipMemcpy(yb.data(), d_y2.get(), yb.size() * 2, hipMemcpyDeviceToHost), "d2h yb");
+        FAF_HIP_CHECK(hipMemcpy(ha.data(), d_h.get(), ha.size() * 2, hipMemcpyDeviceToHost), "d2h ha");
+        FAF_HIP_CHECK(hipMemcpy(hb.data(), d_h2.get(), hb.size() * 2, hipMemcpyDeviceToHost), "d2h hb");
+        FAF_HIP_CHECK(hipMemcpy(ya.data(), d_y.get(), ya.size() * 2, hipMemcpyDeviceToHost), "d2h ya");
+        FAF_HIP_CHECK(hipMemcpy(yb.data(), d_y2.get(), yb.size() * 2, hipMemcpyDeviceToHost), "d2h yb");
         check_bit_exact("grouped_h_p16", ha, hb);
         check_bit_exact("grouped_y_p16", ya, yb);
         check_close("grouped_shared", download_act_as_f32(d_y2.get(), (size_t)(M * K), Act::BF16), ref_y_shared, 0.12f,
@@ -415,7 +415,7 @@ void test_qweight_q8_experts_and_inject(hipStream_t stream) {
     QWeightView dn_v = qweight(d_dn.view());
     std::vector<QWeightView *> plist = {&gu_v, &dn_v};
     repack_to_panel16(plist, "test_q8_experts");
-    STRIX_CHECK(gu_v.q8.layout == WeightLayout::Panel16 && dn_v.q8.layout == WeightLayout::Panel16,
+    FAF_CHECK(gu_v.q8.layout == WeightLayout::Panel16 && dn_v.q8.layout == WeightLayout::Panel16,
                 "repack_to_panel16 did not convert Q8 expert views");
 
     std::vector<uint16_t> x_u((size_t)(M * K));
@@ -440,8 +440,8 @@ void test_qweight_q8_experts_and_inject(hipStream_t stream) {
     DeviceBuffer<float> d_coef = DeviceBuffer<float>::from_host(coef, "qwcoef");
     DeviceBuffer<uint32_t> d_err(3, "qwerr");
     DeviceBuffer<uint32_t> d_rerr(3, "qwrerr");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset qwerr");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_rerr.get(), 0, 12, stream), "memset qwrerr");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "memset qwerr");
+    FAF_HIP_CHECK(hipMemsetAsync(d_rerr.get(), 0, 12, stream), "memset qwrerr");
 
     const size_t ws_bytes = moe_route_workspace_bytes(M, A, E);
     DeviceBuffer<uint8_t> d_ws(ws_bytes, "qwws");
@@ -462,7 +462,7 @@ void test_qweight_q8_experts_and_inject(hipStream_t stream) {
     linear_qw_experts_combine_grouped(d_h.get(), dn_v, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
                                       d_partial.get(), M, A, d_yg.get(), Act::BF16, MoeMath::WmmaF16, stream, nullptr,
                                       true);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync decode vs grouped");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync decode vs grouped");
     check_close("qweight_2048_decode_vs_grouped", download_act_as_f32(d_yg.get(), (size_t)(M * K), Act::BF16),
                 download_act_as_f32(d_y.get(), (size_t)(M * K), Act::BF16), 0.08f, 0.02f);
 
@@ -472,7 +472,7 @@ void test_qweight_q8_experts_and_inject(hipStream_t stream) {
     linear_qw_experts_combine_grouped(d_h.get(), dn_v, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
                                       d_partial.get(), M, A, d_y.get(), Act::BF16, MoeMath::WmmaF16, stream,
                                       &shared_inject, true);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync qweight inject");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync qweight inject");
     check_expert_error(d_err.get(), "qweight experts");
     check_expert_error(d_rerr.get(), "qweight experts inject");
 
@@ -481,7 +481,7 @@ void test_qweight_q8_experts_and_inject(hipStream_t stream) {
     std::vector<uint16_t> y_h = d_y.to_host();
     for (size_t idx = 0; idx < inv_h.size(); ++idx) {
         const float v = inv_h[idx];
-        STRIX_CHECK(std::isfinite(v) && v > 0.f, "invalid inv[", idx, "]=", v, " xs0=", bf16_to_f32(xs_h[0]),
+        FAF_CHECK(std::isfinite(v) && v > 0.f, "invalid inv[", idx, "]=", v, " xs0=", bf16_to_f32(xs_h[0]),
                     " y0=", bf16_to_f32(y_h[0]), " can_inject check");
     }
 }
@@ -490,7 +490,7 @@ void test_qweight_q8_experts_and_inject(hipStream_t stream) {
 
 int main() {
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "hipStreamCreate");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "hipStreamCreate");
 
     std::cout << "Testing decode Q8 experts (BF16/F32, RowMajor/Panel16, G=32/64/128)... " << std::flush;
     test_decode_experts(8, 1, 4, 256, 256, 64, Act::BF16, stream);
@@ -511,7 +511,7 @@ int main() {
     test_qweight_q8_experts_and_inject(stream);
     std::cout << "PASS\n";
 
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "hipStreamDestroy");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "hipStreamDestroy");
     std::cout << "All Q8 expert kernel tests passed.\n";
     return 0;
 }

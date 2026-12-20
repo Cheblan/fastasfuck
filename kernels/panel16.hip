@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -44,18 +44,18 @@ template <int BITS>
 void launch_repack(const uint8_t *src_q, const uint16_t *src_s, const uint16_t *src_m, uint8_t *dst_q,
                    uint16_t *dst_s, uint16_t *dst_m, int64_t N, int64_t K, int64_t G, hipStream_t stream,
                    const char *name) {
-    STRIX_CHECK(src_q && src_s && src_m && dst_q && dst_s && dst_m, name, ": null pointer");
-    STRIX_CHECK(N >= 16 && N % 16 == 0, name, ": N=", N, " must be a positive multiple of 16");
-    STRIX_CHECK(K >= 64 && K % 64 == 0 && K % G == 0, name, ": K=", K, " must be a multiple of 64 and G=", G);
+    FAF_CHECK(src_q && src_s && src_m && dst_q && dst_s && dst_m, name, ": null pointer");
+    FAF_CHECK(N >= 16 && N % 16 == 0, name, ": N=", N, " must be a positive multiple of 16");
+    FAF_CHECK(K >= 64 && K % 64 == 0 && K % G == 0, name, ": K=", K, " must be a multiple of 64 and G=", G);
     constexpr int kCodesPerChunk = (BITS == 8) ? 16 : 32;
     const dim3 grid((unsigned)((K / kCodesPerChunk + 15) / 16), (unsigned)(N / 16)), block(256);
     switch (G) {
         case 32: repack_panel16_kernel<BITS, 32><<<grid, block, 0, stream>>>(src_q, src_s, src_m, dst_q, dst_s, dst_m, N, K); break;
         case 64: repack_panel16_kernel<BITS, 64><<<grid, block, 0, stream>>>(src_q, src_s, src_m, dst_q, dst_s, dst_m, N, K); break;
         case 128: repack_panel16_kernel<BITS, 128><<<grid, block, 0, stream>>>(src_q, src_s, src_m, dst_q, dst_s, dst_m, N, K); break;
-        default: STRIX_FAIL(name, ": unsupported group size ", G);
+        default: FAF_FAIL(name, ": unsupported group size ", G);
     }
-    STRIX_HIP_CHECK_LAUNCH(name, " N=", N, " K=", K, " G=", G);
+    FAF_HIP_CHECK_LAUNCH(name, " N=", N, " K=", K, " G=", G);
 }
 
 }  // namespace
@@ -80,4 +80,4 @@ void repack_q8_to_panel16(const uint8_t *src_q, const uint16_t *src_s, const uin
     launch_repack<8>(src_q, src_s, src_m, dst_q, dst_s, dst_m, N, K, G, stream, "repack_q8_to_panel16");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

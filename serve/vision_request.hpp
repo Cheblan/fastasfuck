@@ -7,7 +7,7 @@
 // runs replaced by content-derived pseudo ids - a prefix hit then means the same images, same places).
 //
 // It builds exactly the ImageInput / set_positions consumer contract, never edits it. Errors are
-// strix::Error with expected vs found; the HTTP layer words them as 400s (it wraps every call below - a
+// faf::Error with expected vs found; the HTTP layer words them as 400s (it wraps every call below - a
 // bad image is the client's error, never the engine's).
 
 #include "serve/engine.hpp"      // VisionPrefill, GenerationRequest
@@ -21,7 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix::vision {
+namespace faf::vision {
 
 // The served vision configuration: the preprocessor values (from the checkpoint's own files) + the tower file
 // alongside the served weights. Built once at startup (fastasfuck_server); the HTTP layer only reads it.
@@ -161,4 +161,4 @@ private:
     std::atomic<int64_t> in_flight_{0};
 };
 
-}  // namespace strix::vision
+}  // namespace faf::vision

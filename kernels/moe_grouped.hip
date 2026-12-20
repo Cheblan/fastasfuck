@@ -10,7 +10,7 @@
 #include <cstdlib>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -351,7 +351,7 @@ combine_reduce_inject_inv_kernel(const float *partial, const int32_t *ids, const
 }  // namespace
 
 size_t moe_route_workspace_bytes(int64_t M, int64_t A, int64_t E) {
-    STRIX_CHECK(M >= 1 && A >= 1 && E >= 1 && E <= kMoeMaxExperts && M * A <= kMoeMaxSlots,
+    FAF_CHECK(M >= 1 && A >= 1 && E >= 1 && E <= kMoeMaxExperts && M * A <= kMoeMaxSlots,
                 "moe_route_workspace_bytes: M = ", M, ", A = ", A, ", E = ", E, " (E <= ", kMoeMaxExperts,
                 ", M*A <= ", kMoeMaxSlots, ")");
     return (size_t)route_layout(M, A, E).ints() * 4;
@@ -360,16 +360,16 @@ size_t moe_route_workspace_bytes(int64_t M, int64_t A, int64_t E) {
 void moe_group_routes(const int32_t *ids, int64_t M, int64_t A, int64_t E, void *ws, size_t ws_bytes, uint32_t *err,
                       hipStream_t stream) {
     const char *fn = "moe_group_routes";
-    STRIX_CHECK(ids != nullptr && ws != nullptr && err != nullptr, fn, ": null pointer (ids=", (const void *)ids,
+    FAF_CHECK(ids != nullptr && ws != nullptr && err != nullptr, fn, ": null pointer (ids=", (const void *)ids,
                 ", ws=", ws, ", err=", (const void *)err, ")");
-    STRIX_CHECK(M >= 1 && A >= 1 && A <= 64 && E >= 1 && E <= kMoeMaxExperts && M * A <= kMoeMaxSlots, fn, ": M = ",
+    FAF_CHECK(M >= 1 && A >= 1 && A <= 64 && E >= 1 && E <= kMoeMaxExperts && M * A <= kMoeMaxSlots, fn, ": M = ",
                 M, ", A = ", A, ", E = ", E, " (A 1..64, E 1..", kMoeMaxExperts, ", M*A <= ", kMoeMaxSlots, ")");
-    STRIX_CHECK(ws_bytes >= moe_route_workspace_bytes(M, A, E), fn, ": workspace of ", ws_bytes, " bytes, needs ",
+    FAF_CHECK(ws_bytes >= moe_route_workspace_bytes(M, A, E), fn, ": workspace of ", ws_bytes, " bytes, needs ",
                 moe_route_workspace_bytes(M, A, E));
     const RouteLayout L = route_layout(M, A, E);
     moe_route_kernel<<<1, kRouteThreads, 0, stream>>>(ids, L.S, E, L.Tmax, L.WTmax, L.XTmax, static_cast<int32_t *>(ws),
                                                       err);
-    STRIX_HIP_CHECK_LAUNCH(fn, " M=", M, " A=", A, " E=", E);
+    FAF_HIP_CHECK_LAUNCH(fn, " M=", M, " A=", A, " E=", E);
 }
 
 
@@ -420,4 +420,4 @@ void moe_combine_reduce(const float *partial, const int32_t *ids, const float *c
 }
 }  // namespace detail
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

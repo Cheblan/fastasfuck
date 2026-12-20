@@ -9,11 +9,11 @@
 
 #include <cstdint>
 
-namespace strix::kernels::rope_math {
+namespace faf::kernels::rope_math {
 
-using strix::kernels::bf16_bits_to_f32;
-using strix::kernels::f32_to_bf16_bits;
-using strix::kernels::rb;
+using faf::kernels::bf16_bits_to_f32;
+using faf::kernels::f32_to_bf16_bits;
+using faf::kernels::rb;
 
 // cos/sin of fp32(pos * inv_freq), each times scale in FP32 (YaRN's attention factor - transformers multiplies its
 // cos/sin tables by it before the cast; 1 for plain RoPE, which leaves every value bit-identical), then rounded to
@@ -37,4 +37,4 @@ __device__ inline void rotate(float x0, float x1, float c, float s, float &y0, f
     }
 }
 
-}  // namespace strix::kernels::rope_math
+}  // namespace faf::kernels::rope_math

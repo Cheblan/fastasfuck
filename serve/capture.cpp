@@ -8,20 +8,20 @@
 #include "common/check.hpp"
 #include "serve/json.hpp"
 
-namespace strix {
+namespace faf {
 
 namespace {
 void check_record(const CaptureRecord &rec, const std::string &where) {
-    STRIX_CHECK(rec.prompt_n >= 1 && rec.prompt_n <= (int64_t)rec.tokens.size(), where, ": prompt_n ", rec.prompt_n,
+    FAF_CHECK(rec.prompt_n >= 1 && rec.prompt_n <= (int64_t)rec.tokens.size(), where, ": prompt_n ", rec.prompt_n,
                 " of ", rec.tokens.size(), " tokens");
     int64_t emitted = 0;
     for (size_t i = 0; i < rec.steps.size(); ++i) {
         const CaptureStep &s = rec.steps[i];
-        STRIX_CHECK(s.drafted == kThinkingStopStep || s.accepted <= s.drafted, where, ": step ", i, " accepted ",
+        FAF_CHECK(s.drafted == kThinkingStopStep || s.accepted <= s.drafted, where, ": step ", i, " accepted ",
                     (int)s.accepted, " of ", (int)s.drafted, " drafts");
         emitted += s.emitted;
     }
-    STRIX_CHECK(emitted == (int64_t)rec.tokens.size() - rec.prompt_n, where, ": steps emit ", emitted,
+    FAF_CHECK(emitted == (int64_t)rec.tokens.size() - rec.prompt_n, where, ": steps emit ", emitted,
                 " tokens, the record holds ", (int64_t)rec.tokens.size() - rec.prompt_n, " generated");
 }
 }  // namespace
@@ -45,7 +45,7 @@ std::string write_capture(const std::string &dir, const CaptureRecord &rec, int6
     const std::string tmp = path + ".partial";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        STRIX_CHECK(f.good(), "write_capture: can't create ", tmp);
+        FAF_CHECK(f.good(), "write_capture: can't create ", tmp);
         const std::string line = h.dump() + "\n";
         f.write(line.data(), (std::streamsize)line.size());
         f.write(reinterpret_cast<const char *>(rec.tokens.data()), (std::streamsize)(rec.tokens.size() * 4));
@@ -54,26 +54,26 @@ std::string write_capture(const std::string &dir, const CaptureRecord &rec, int6
             f.write(b, 3);
         }
         f.flush();
-        STRIX_CHECK(f.good(), "write_capture: writing ", tmp, " failed (disk full?)");
+        FAF_CHECK(f.good(), "write_capture: writing ", tmp, " failed (disk full?)");
     }
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
-    STRIX_CHECK(!ec, "write_capture: renaming ", tmp, " to ", path, ": ", ec.message());
+    FAF_CHECK(!ec, "write_capture: renaming ", tmp, " to ", path, ": ", ec.message());
     return path;
 }
 
 CaptureRecord read_capture(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
-    STRIX_CHECK(f.good(), "read_capture: can't open ", path);
+    FAF_CHECK(f.good(), "read_capture: can't open ", path);
     std::string line;
-    STRIX_CHECK((bool)std::getline(f, line), "read_capture: ", path, " has no header line");
+    FAF_CHECK((bool)std::getline(f, line), "read_capture: ", path, " has no header line");
     const json::Value h = json::Value::parse(line);
-    STRIX_CHECK(h.find("v") && h.find("v")->as_int("v") == 1, "read_capture: ", path, ": version, expected 1");
+    FAF_CHECK(h.find("v") && h.find("v")->as_int("v") == 1, "read_capture: ", path, ": version, expected 1");
     CaptureRecord r;
     r.id = h.find("id")->as_int("id");
     r.prompt_n = h.find("prompt_n")->as_int("prompt_n");
     const int64_t tn = h.find("tokens_n")->as_int("tokens_n"), sn = h.find("steps_n")->as_int("steps_n");
-    STRIX_CHECK(tn >= 0 && tn <= (int64_t{1} << 26) && sn >= 0 && sn <= tn, "read_capture: ", path, ": tokens_n ", tn,
+    FAF_CHECK(tn >= 0 && tn <= (int64_t{1} << 26) && sn >= 0 && sn <= tn, "read_capture: ", path, ": tokens_n ", tn,
                 ", steps_n ", sn);
     r.tools = h.find("tools")->as_int("tools");
     r.one_shot = h.find("one_shot")->as_bool("one_shot");
@@ -89,11 +89,11 @@ CaptureRecord read_capture(const std::string &path) {
         f.read(b, 3);
         s.drafted = (uint8_t)b[0], s.accepted = (uint8_t)b[1], s.emitted = (uint8_t)b[2];
     }
-    STRIX_CHECK(f.good(), "read_capture: ", path, " is shorter than its header says");
+    FAF_CHECK(f.good(), "read_capture: ", path, " is shorter than its header says");
     f.peek();
-    STRIX_CHECK(f.eof(), "read_capture: ", path, " has bytes past its steps");
+    FAF_CHECK(f.eof(), "read_capture: ", path, " has bytes past its steps");
     check_record(r, "read_capture " + path);
     return r;
 }
 
-}  // namespace strix
+}  // namespace faf

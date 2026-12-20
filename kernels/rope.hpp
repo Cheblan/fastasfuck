@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // inv_freq[j] = 1 / theta^(2j / rot_dim), j < rot_dim/2, computed exactly as
 // transformers does (FP32 pow, then FP32 divide - bit-identical to torch; a
@@ -58,4 +58,4 @@ struct MropePos {
     int64_t base = 0;               // sequence index of array row 0 (checked against the call's pos0)
 };
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

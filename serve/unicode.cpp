@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <array>
 
-namespace strix::unicode {
+namespace faf::unicode {
 
 namespace {
 struct CpRange {
@@ -78,14 +78,14 @@ std::vector<uint32_t> decode_utf8(std::string_view s, const char *what) {
         else if ((c & 0xE0) == 0xC0) n = 2, cp = c & 0x1F;
         else if ((c & 0xF0) == 0xE0) n = 3, cp = c & 0x0F;
         else if ((c & 0xF8) == 0xF0) n = 4, cp = c & 0x07;
-        else STRIX_FAIL(what, ": invalid UTF-8 lead byte 0x", std::hex, c, " at byte ", std::dec, i);
-        STRIX_CHECK(i + (size_t)n <= s.size(), what, ": UTF-8 sequence cut off at byte ", i);
+        else FAF_FAIL(what, ": invalid UTF-8 lead byte 0x", std::hex, c, " at byte ", std::dec, i);
+        FAF_CHECK(i + (size_t)n <= s.size(), what, ": UTF-8 sequence cut off at byte ", i);
         for (int k = 1; k < n; ++k) {
             const unsigned b = (unsigned char)s[i + (size_t)k];
-            STRIX_CHECK((b & 0xC0) == 0x80, what, ": invalid UTF-8 continuation byte at ", i + (size_t)k);
+            FAF_CHECK((b & 0xC0) == 0x80, what, ": invalid UTF-8 continuation byte at ", i + (size_t)k);
             cp = (cp << 6) | (b & 0x3F);
         }
-        STRIX_CHECK(cp >= kMin[n] && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF), what,
+        FAF_CHECK(cp >= kMin[n] && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF), what,
                     ": overlong / surrogate / out-of-range UTF-8 (U+", std::hex, cp, std::dec, ") at byte ", i);
         out.push_back(cp);
         i += (size_t)n;
@@ -132,7 +132,7 @@ void append_utf8(std::string &out, uint32_t cp) {
 }
 
 std::string encode_utf8(const std::vector<uint32_t> &cps, size_t begin, size_t end) {
-    STRIX_CHECK(begin <= end && end <= cps.size(), "encode_utf8: range [", begin, ", ", end, ") of ", cps.size());
+    FAF_CHECK(begin <= end && end <= cps.size(), "encode_utf8: range [", begin, ", ", end, ") of ", cps.size());
     std::string out;
     out.reserve(end - begin);
     for (size_t i = begin; i < end; ++i) append_utf8(out, cps[i]);
@@ -218,4 +218,4 @@ std::string python_strip(std::string_view s) {
 bool is_lower_letter(uint32_t cp) { return range_lookup(kLowerRanges, cp) != 0; }
 bool is_upper_or_title_letter(uint32_t cp) { return range_lookup(kUpperRanges, cp) != 0; }
 
-}  // namespace strix::unicode
+}  // namespace faf::unicode

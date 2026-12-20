@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -105,9 +105,9 @@ __global__ void kv8_dequant_kernel(const uint8_t *store, int64_t capacity, const
 }
 
 void check_layout(const char *fn, int64_t capacity, int64_t W) {
-    STRIX_CHECK(W >= kKv8Block && W <= kMaxW && W % kKv8Block == 0, fn, ": W = ", W, ", expected a multiple of ",
+    FAF_CHECK(W >= kKv8Block && W <= kMaxW && W % kKv8Block == 0, fn, ": W = ", W, ", expected a multiple of ",
                 kKv8Block, " up to ", kMaxW);
-    STRIX_CHECK(capacity >= kKv8Group && capacity % kKv8Group == 0, fn, ": capacity ", capacity,
+    FAF_CHECK(capacity >= kKv8Group && capacity % kKv8Group == 0, fn, ": capacity ", capacity,
                 ", expected a positive multiple of ", kKv8Group);
 }
 
@@ -130,21 +130,21 @@ void kv8_commit(const void *k_new, const void *v_new, int64_t new_ts, int64_t T,
     const char *fn = "kv8_commit";
     const size_t es = act_elem_size(fn, act);
     check_layout(fn, capacity, W);
-    STRIX_CHECK(k_new && v_new && tail_out && store && err && (tail_in || pos0 % kKv8Group == 0), fn,
+    FAF_CHECK(k_new && v_new && tail_out && store && err && (tail_in || pos0 % kKv8Group == 0), fn,
                 ": null pointer (k_new=", k_new, ", v_new=", v_new, ", tail_in=", tail_in, ", tail_out=", tail_out,
                 ", store=", (const void *)store, ", err=", (const void *)err, ")");
-    STRIX_CHECK(T >= 1 && pos0 >= 0 && (block_table ? capacity == 256 : pos0 + T <= capacity), fn, ": rows [", pos0,
+    FAF_CHECK(T >= 1 && pos0 >= 0 && (block_table ? capacity == 256 : pos0 + T <= capacity), fn, ": rows [", pos0,
                 ", ", pos0 + T, ") outside the capacity ", capacity);
-    STRIX_CHECK(!block_table || page_stride > 0, fn, ": paged mode requires positive page_stride");
-    STRIX_CHECK(new_ts >= W, fn, ": new-row stride ", new_ts, " < W = ", W);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(store) % 16 == 0 && reinterpret_cast<uintptr_t>(tail_out) % 16 == 0 &&
+    FAF_CHECK(!block_table || page_stride > 0, fn, ": paged mode requires positive page_stride");
+    FAF_CHECK(new_ts >= W, fn, ": new-row stride ", new_ts, " < W = ", W);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(store) % 16 == 0 && reinterpret_cast<uintptr_t>(tail_out) % 16 == 0 &&
                     reinterpret_cast<uintptr_t>(tail_in) % 16 == 0,
                 fn, ": store / tails must be 16-byte aligned (store=", (const void *)store, ", tail_in=", tail_in,
                 ", tail_out=", tail_out, ")");
     const size_t tb = kv8_tail_bytes(W, act);
-    STRIX_CHECK(tail_in == nullptr || !buffers_overlap(tail_in, tb, tail_out, tb), fn,
+    FAF_CHECK(tail_in == nullptr || !buffers_overlap(tail_in, tb, tail_out, tb), fn,
                 ": tail_out overlaps tail_in (two buffers: a dropped verify keeps tail_in)");
-    STRIX_CHECK(!buffers_overlap(tail_out, tb, k_new, (size_t)((T - 1) * new_ts + W) * es) &&
+    FAF_CHECK(!buffers_overlap(tail_out, tb, k_new, (size_t)((T - 1) * new_ts + W) * es) &&
                     !buffers_overlap(tail_out, tb, v_new, (size_t)((T - 1) * new_ts + W) * es),
                 fn, ": tail_out overlaps the new rows");
     const int64_t ga = pos0 / kKv8Group, gb = (pos0 + T) / kKv8Group, g1 = gb * kKv8Group, n = pos0 + T - g1;
@@ -167,11 +167,11 @@ void kv8_commit(const void *k_new, const void *v_new, int64_t new_ts, int64_t T,
             hipLaunchKernelGGL(kv8_tail_kernel<float>, dim3((unsigned)((2 * n * W + 255) / 256)), dim3(256), 0, stream,
                                kn, vn, new_ts, pos0, ti, static_cast<float *>(tail_out), g1, n, W);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), fn, ": launch (T = ", T, ", pos0 = ", pos0, ", W = ", W, ")");
+    FAF_HIP_CHECK(hipGetLastError(), fn, ": launch (T = ", T, ", pos0 = ", pos0, ", W = ", W, ")");
 }
 
 void report_kv8_error(const uint32_t e[3], const char *what) {
-    STRIX_CHECK(e[0] == 0, what, ": 8-bit K/V quantization parameter outside fp16 at row ", e[1], ", channel ", e[2],
+    FAF_CHECK(e[0] == 0, what, ": 8-bit K/V quantization parameter outside fp16 at row ", e[1], ", channel ", e[2],
                 " (a K/V value range beyond fp16 - the stored codes of that group are meaningless)");
 }
 
@@ -179,14 +179,14 @@ void kv8_dequant(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, 
                  Act act, bool k_f16, hipStream_t stream, const int32_t *block_table, int64_t page_stride) {
     const char *fn = "kv8_dequant";
     act_elem_size(fn, act);
-    STRIX_CHECK(!k_f16 || act == Act::BF16, fn, ": F16 K (the WMMA attention's staging) needs BF16 activations, got "
+    FAF_CHECK(!k_f16 || act == Act::BF16, fn, ": F16 K (the WMMA attention's staging) needs BF16 activations, got "
                 "dtype ", (int)act);
     check_layout(fn, capacity, W);
-    STRIX_CHECK(store && dst_k && dst_v, fn, ": null pointer (store=", (const void *)store, ", dst_k=", dst_k,
+    FAF_CHECK(store && dst_k && dst_v, fn, ": null pointer (store=", (const void *)store, ", dst_k=", dst_k,
                 ", dst_v=", dst_v, ")");
-    STRIX_CHECK(r0 >= 0 && r0 <= r1 && (block_table ? capacity == 256 : r1 <= capacity), fn, ": rows [", r0, ", ", r1,
+    FAF_CHECK(r0 >= 0 && r0 <= r1 && (block_table ? capacity == 256 : r1 <= capacity), fn, ": rows [", r0, ", ", r1,
                 ") outside [0, ", capacity, ")");
-    STRIX_CHECK(!block_table || page_stride > 0, fn, ": paged mode requires positive page_stride");
+    FAF_CHECK(!block_table || page_stride > 0, fn, ": paged mode requires positive page_stride");
     const int64_t n = r1 - r0;
     if (n == 0) return;
     const dim3 grid((unsigned)((n * W + 255) / 256));
@@ -202,7 +202,7 @@ void kv8_dequant(const uint8_t *store, int64_t capacity, int64_t W, int64_t r0, 
         hipLaunchKernelGGL(HIP_KERNEL_NAME(kv8_dequant_kernel<float, false>), grid, dim3(256), 0, stream, store,
                            capacity, block_table, page_stride, W, r0, n, static_cast<float *>(dst_k),
                            static_cast<float *>(dst_v));
-    STRIX_HIP_CHECK(hipGetLastError(), fn, ": launch (rows [", r0, ", ", r1, "), W = ", W, ")");
+    FAF_HIP_CHECK(hipGetLastError(), fn, ": launch (rows [", r0, ", ", r1, "), W = ", W, ")");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

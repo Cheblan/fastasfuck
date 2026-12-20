@@ -22,7 +22,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 
 uint64_t mix(uint64_t h) {
     h ^= h >> 33, h *= 0xff51afd7ed558ccdull, h ^= h >> 33, h *= 0xc4ceb9fe1a85ec53ull, h ^= h >> 33;
@@ -65,7 +65,7 @@ public:
         ++forwards;
         std::vector<float> out((size_t)(n_logits * vocab_), 0.0f);
         for (size_t i = 0; i < ids.size(); ++i) {
-            STRIX_CHECK(ids[i] >= 0 && ids[i] < vocab_, "FakeBackend: id ", ids[i], " outside the vocabulary");
+            FAF_CHECK(ids[i] >= 0 && ids[i] < vocab_, "FakeBackend: id ", ids[i], " outside the vocabulary");
             ctx_.push_back(ids[i]);
             const int64_t row = (int64_t)i - ((int64_t)ids.size() - n_logits);
             if (row >= 0) put(out.data() + row * vocab_, next(ctx_));
@@ -91,8 +91,8 @@ public:
     }
     bool can_restore_snapshot(int slot) const override { return snaps_.count(slot) != 0; }
     void restore_snapshot(int slot) override { ctx_ = snaps_.at(slot); }
-    void export_snapshot(int, HostBuffer &, int64_t) override { STRIX_FAIL("FakeBackend: no export"); }
-    void import_state(const HostBuffer &, int64_t, int64_t) override { STRIX_FAIL("FakeBackend: no import"); }
+    void export_snapshot(int, HostBuffer &, int64_t) override { FAF_FAIL("FakeBackend: no export"); }
+    void import_state(const HostBuffer &, int64_t, int64_t) override { FAF_FAIL("FakeBackend: no import"); }
     std::string state_fingerprint() const override { return "fake"; }
     std::string describe() const override { return "fake copy model"; }
 
@@ -158,7 +158,7 @@ Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prom
         out.res = f.get();
         out.text = sink->text;
     }
-    STRIX_CHECK(out.res.error.empty(), "generate: ", out.res.error);
+    FAF_CHECK(out.res.error.empty(), "generate: ", out.res.error);
     out.tokens = out.res.tokens;
     out.forwards = be.forwards;
     return out;
@@ -167,7 +167,7 @@ Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prom
 }  // namespace
 
 int main(int argc, char **argv) {
-    STRIX_CHECK(argc == 2, "usage: test_suffix_engine <tokenizer.json>");
+    FAF_CHECK(argc == 2, "usage: test_suffix_engine <tokenizer.json>");
     const Tokenizer tok(argv[1]);
     // A prompt holding a "file" (pool tokens) twice with edits between: what the fake model copies from.
     std::vector<int32_t> prompt = tok.encode("<|im_start|>user\nRewrite this file:\n");
@@ -181,16 +181,16 @@ int main(int argc, char **argv) {
     const int64_t max_tokens = 1500;
     const Run off = generate(tok, false, prompt, max_tokens);
     const Run on = generate(tok, true, prompt, max_tokens);
-    STRIX_CHECK(off.res.completion_tokens == max_tokens && on.res.completion_tokens == max_tokens,
+    FAF_CHECK(off.res.completion_tokens == max_tokens && on.res.completion_tokens == max_tokens,
                 "both runs generate max_tokens (", off.res.completion_tokens, ", ", on.res.completion_tokens, ")");
     // The session's tokens (res.tokens = what was forwarded): the same up to the shorter one - the last emitted token
     // is forwarded only when it came as an accepted draft - and covering every emitted token but at most the last.
     const size_t common = std::min(off.tokens.size(), on.tokens.size());
-    STRIX_CHECK(common + 1 >= prompt.size() + (size_t)max_tokens &&
+    FAF_CHECK(common + 1 >= prompt.size() + (size_t)max_tokens &&
                     std::equal(off.tokens.begin(), off.tokens.begin() + (std::ptrdiff_t)common, on.tokens.begin()),
                 "suffix drafting changed the greedy output (tokens)");
-    STRIX_CHECK(off.text == on.text && !on.text.empty(), "suffix drafting changed the greedy output (events)");
-    STRIX_CHECK(off.res.suffix_rounds == 0 && on.res.suffix_rounds > 0, "suffix rounds: off ", off.res.suffix_rounds,
+    FAF_CHECK(off.text == on.text && !on.text.empty(), "suffix drafting changed the greedy output (events)");
+    FAF_CHECK(off.res.suffix_rounds == 0 && on.res.suffix_rounds > 0, "suffix rounds: off ", off.res.suffix_rounds,
                 ", on ", on.res.suffix_rounds);
     std::printf("greedy output identical (%zu tokens)\n", on.tokens.size());
     std::printf("suffix off: %lld decode forwards, %lld/%lld drafts accepted\n", (long long)off.res.decode_forwards,
@@ -199,8 +199,8 @@ int main(int argc, char **argv) {
                 (long long)on.res.decode_forwards, (long long)on.res.mtp_accepted_tokens,
                 (long long)on.res.mtp_drafted_tokens, (long long)on.res.suffix_rounds,
                 (long long)on.res.suffix_accepted_tokens, (long long)on.res.suffix_drafted_tokens);
-    STRIX_CHECK(on.res.decode_forwards < off.res.decode_forwards, "suffix drafting saves forwards");
-    STRIX_CHECK(on.res.suffix_accepted_tokens < on.res.suffix_drafted_tokens, "rejected suffix drafts were exercised");
+    FAF_CHECK(on.res.decode_forwards < off.res.decode_forwards, "suffix drafting saves forwards");
+    FAF_CHECK(on.res.suffix_accepted_tokens < on.res.suffix_drafted_tokens, "rejected suffix drafts were exercised");
 
     // A unified diff of a file in the prompt: context lines (' ' + the line), and every seventh line removed and
     // written again with a change ('-' + the line, '+' + the changed line).
@@ -219,25 +219,25 @@ int main(int argc, char **argv) {
     const int64_t d_max = (int64_t)d_answer.size() + 8;
     const Run d_off = generate(tok, false, d_prompt, d_max, script);
     const Run d_on = generate(tok, true, d_prompt, d_max, script);
-    STRIX_CHECK(d_off.res.finish_reason == "stop" && d_on.res.finish_reason == "stop" &&
+    FAF_CHECK(d_off.res.finish_reason == "stop" && d_on.res.finish_reason == "stop" &&
                     d_off.res.completion_tokens == (int64_t)d_answer.size() &&
                     d_on.res.completion_tokens == (int64_t)d_answer.size(),
                 "diff: both runs write the whole answer (", d_off.res.completion_tokens, ", ", d_on.res.completion_tokens,
                 " of ", d_answer.size(), " tokens)");
     const size_t d_common = std::min(d_off.tokens.size(), d_on.tokens.size());
-    STRIX_CHECK(d_common + 1 >= script.size() - 1 &&
+    FAF_CHECK(d_common + 1 >= script.size() - 1 &&
                     std::equal(d_off.tokens.begin(), d_off.tokens.begin() + (std::ptrdiff_t)d_common, d_on.tokens.begin()) &&
                     std::equal(d_on.tokens.begin(), d_on.tokens.begin() + (std::ptrdiff_t)d_common, script.begin()),
                 "diff: suffix drafting changed the greedy output (tokens)");
-    STRIX_CHECK(d_off.text == d_on.text && !d_on.text.empty(), "diff: suffix drafting changed the greedy output (events)");
+    FAF_CHECK(d_off.text == d_on.text && !d_on.text.empty(), "diff: suffix drafting changed the greedy output (events)");
     std::printf("diff: output identical (%lld tokens); decode forwards %lld -> %lld, %lld suffix rounds (%lld/%lld), "
                 "%lld under a line prefix\n",
                 (long long)d_on.res.completion_tokens, (long long)d_off.res.decode_forwards,
                 (long long)d_on.res.decode_forwards, (long long)d_on.res.suffix_rounds,
                 (long long)d_on.res.suffix_accepted_tokens, (long long)d_on.res.suffix_drafted_tokens,
                 (long long)d_on.res.suffix_line_rounds);
-    STRIX_CHECK(d_on.res.suffix_line_rounds >= 20, "diff: chains under a line prefix (", d_on.res.suffix_line_rounds, ")");
-    STRIX_CHECK(d_on.res.decode_forwards < d_off.res.decode_forwards, "diff: suffix drafting saves forwards");
+    FAF_CHECK(d_on.res.suffix_line_rounds >= 20, "diff: chains under a line prefix (", d_on.res.suffix_line_rounds, ")");
+    FAF_CHECK(d_on.res.decode_forwards < d_off.res.decode_forwards, "diff: suffix drafting saves forwards");
 
     // A tool call after an earlier one on the same file: it repeats the earlier call's start and a line of the file,
     // a few tokens each time, and leaves both. A head that is always right writes 8 tokens a forward there; a chain
@@ -257,13 +257,13 @@ int main(int argc, char **argv) {
     const int64_t c_max = (int64_t)c_answer.size() + 8;
     const Run c_off = generate(tok, false, c_prompt, c_max, c_script, true);
     const Run c_on = generate(tok, true, c_prompt, c_max, c_script, true);
-    STRIX_CHECK(c_off.res.finish_reason == "tool_calls" && c_on.res.finish_reason == "tool_calls" &&
+    FAF_CHECK(c_off.res.finish_reason == "tool_calls" && c_on.res.finish_reason == "tool_calls" &&
                     c_off.res.completion_tokens == (int64_t)c_answer.size() &&
                     c_on.res.completion_tokens == (int64_t)c_answer.size(),
                 "call: both runs write the whole call (", c_off.res.completion_tokens, ", ", c_on.res.completion_tokens,
                 " of ", c_answer.size(), " tokens)");
     const size_t c_common = std::min(c_off.tokens.size(), c_on.tokens.size());
-    STRIX_CHECK(c_common + 1 >= c_script.size() - 1 &&
+    FAF_CHECK(c_common + 1 >= c_script.size() - 1 &&
                     std::equal(c_on.tokens.begin(), c_on.tokens.begin() + (std::ptrdiff_t)c_common, c_script.begin()) &&
                     std::equal(c_off.tokens.begin(), c_off.tokens.begin() + (std::ptrdiff_t)c_common, c_script.begin()) &&
                     c_off.text == c_on.text && !c_on.text.empty(),
@@ -271,7 +271,7 @@ int main(int argc, char **argv) {
     std::printf("call: output identical (%lld tokens); decode forwards %lld -> %lld, %lld suffix rounds\n",
                 (long long)c_on.res.completion_tokens, (long long)c_off.res.decode_forwards,
                 (long long)c_on.res.decode_forwards, (long long)c_on.res.suffix_rounds);
-    STRIX_CHECK(c_on.res.decode_forwards <= c_off.res.decode_forwards,
+    FAF_CHECK(c_on.res.decode_forwards <= c_off.res.decode_forwards,
                 "call: short repeats took rounds from a head that is always right (", c_off.res.decode_forwards, " -> ",
                 c_on.res.decode_forwards, " forwards, ", c_on.res.suffix_rounds, " suffix rounds)");
     std::printf("test_suffix_engine: all tests passed\n");

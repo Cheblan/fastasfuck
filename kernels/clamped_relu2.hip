@@ -5,7 +5,7 @@
 #include "kernels/fwht_device.hpp"
 #include "kernels/math_utils.hpp"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -21,7 +21,7 @@ void clamped_relu2_kernel(const T *__restrict__ x, T *__restrict__ out, int64_t 
 }
 
 template <typename T>
-__launch_bounds__(32) STRIX_CUMODE __global__
+__launch_bounds__(32) FAF_CUMODE __global__
 void fwht128_out_clamped_relu2_fwht128_in_f16_kernel(const float *__restrict__ y_rot, const float *__restrict__ sv,
                                                      const float *__restrict__ next_su,
                                                      uint16_t *__restrict__ out_rot_f16, int64_t M, int64_t N,
@@ -88,14 +88,14 @@ void clamped_relu2(const void *x, void *out, int64_t N, float clamp_scale, Act a
         hipLaunchKernelGGL(clamped_relu2_kernel<float>, grid, dim3(256), 0, stream, static_cast<const float *>(x),
                            static_cast<float *>(out), N, clamp_scale);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "clamped_relu2 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "clamped_relu2 launch");
 }
 
 void fwht128_out_clamped_relu2_fwht128_in_f16(const float *y_rot, const float *sv, const float *next_su,
                                               uint16_t *out_rot_f16, int64_t M, int64_t N, float clamp_scale, Act act,
                                               hipStream_t stream) {
     if (M <= 0 || N <= 0) return;
-    STRIX_CHECK((N % 128) == 0, "fwht128_out_clamped_relu2_fwht128_in_f16: N must be multiple of 128");
+    FAF_CHECK((N % 128) == 0, "fwht128_out_clamped_relu2_fwht128_in_f16: N must be multiple of 128");
     const dim3 grid(static_cast<unsigned>(N / 128), static_cast<unsigned>(M));
     if (act == Act::BF16) {
         hipLaunchKernelGGL(fwht128_out_clamped_relu2_fwht128_in_f16_kernel<uint16_t>, grid, dim3(32), 0, stream, y_rot,
@@ -104,7 +104,7 @@ void fwht128_out_clamped_relu2_fwht128_in_f16(const float *y_rot, const float *s
         hipLaunchKernelGGL(fwht128_out_clamped_relu2_fwht128_in_f16_kernel<float>, grid, dim3(32), 0, stream, y_rot, sv,
                            next_su, out_rot_f16, M, N, clamp_scale);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "fwht128_out_clamped_relu2_fwht128_in_f16 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "fwht128_out_clamped_relu2_fwht128_in_f16 launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

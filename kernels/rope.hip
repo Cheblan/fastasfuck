@@ -5,11 +5,11 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 std::vector<float> rope_inv_freq(float theta, int64_t rot_dim) {
-    STRIX_CHECK(std::isfinite(theta) && theta > 1.0f, "rope_inv_freq: theta = ", theta, ", expected finite and > 1");
-    STRIX_CHECK(rot_dim >= 2 && rot_dim % 2 == 0 && rot_dim <= 4096, "rope_inv_freq: rot_dim = ", rot_dim,
+    FAF_CHECK(std::isfinite(theta) && theta > 1.0f, "rope_inv_freq: theta = ", theta, ", expected finite and > 1");
+    FAF_CHECK(rot_dim >= 2 && rot_dim % 2 == 0 && rot_dim <= 4096, "rope_inv_freq: rot_dim = ", rot_dim,
                 ", expected even, 2..4096");
     std::vector<float> f((size_t)(rot_dim / 2));
     for (int64_t j = 0; j < rot_dim / 2; ++j)
@@ -18,9 +18,9 @@ std::vector<float> rope_inv_freq(float theta, int64_t rot_dim) {
 }
 
 YarnRope rope_yarn(float theta, int64_t rot_dim, float factor, int64_t original_max_pos) {
-    STRIX_CHECK(std::isfinite(factor) && factor > 1.0f && factor <= 64.0f, "rope_yarn: factor = ", factor,
+    FAF_CHECK(std::isfinite(factor) && factor > 1.0f && factor <= 64.0f, "rope_yarn: factor = ", factor,
                 ", expected finite, > 1 (1 is plain RoPE: use rope_inv_freq) and <= 64");
-    STRIX_CHECK(original_max_pos >= 64 && original_max_pos <= (1ll << 24), "rope_yarn: original_max_pos = ",
+    FAF_CHECK(original_max_pos >= 64 && original_max_pos <= (1ll << 24), "rope_yarn: original_max_pos = ",
                 original_max_pos, ", expected 64..2^24");
     (void)rope_inv_freq(theta, rot_dim);  // the same theta / rot_dim checks as plain RoPE
     const int64_t pairs = rot_dim / 2;
@@ -35,7 +35,7 @@ YarnRope rope_yarn(float theta, int64_t rot_dim, float factor, int64_t original_
     const double low = std::max(std::floor(pair_at_turns(beta_fast)), 0.0);
     double high = std::min(std::ceil(pair_at_turns(beta_slow)), (double)(rot_dim - 1));
     if (low == high) high += 0.001;  // as transformers: no zero-width ramp
-    STRIX_CHECK(high > low, "rope_yarn: ramp [", low, ", ", high, "] is empty - original_max_pos ", original_max_pos,
+    FAF_CHECK(high > low, "rope_yarn: ramp [", low, ", ", high, "] is empty - original_max_pos ", original_max_pos,
                 " is too short for theta ", theta, " (no pair turns between ", beta_slow, " and ", beta_fast, " times)");
     YarnRope r;
     r.inv_freq.resize((size_t)pairs);
@@ -59,4 +59,4 @@ YarnRope rope_yarn(float theta, int64_t rot_dim, float factor, int64_t original_
     return r;
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

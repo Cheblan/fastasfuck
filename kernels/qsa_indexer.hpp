@@ -28,7 +28,7 @@
 #include <vector>
 #include <utility>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int64_t kQsaBlock = 4;  // tokens per indexer block (indexer_compress_ratio)
 
@@ -86,4 +86,4 @@ size_t qsa_topk_workspace_bytes(int64_t T);
 void qsa_topk(const float *scores, int64_t ld, int64_t T, int64_t pos0, int64_t k, int32_t *sel, int32_t *nsel,
               void *workspace, size_t workspace_bytes, hipStream_t stream, TopkPath path = TopkPath::Auto);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -25,7 +25,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // One preprocessed image for a vision forward: host pixel_values + patch grid.
 struct ImageInput {
@@ -200,4 +200,4 @@ struct PixtralVisionScratch {
     }
 };
 
-}  // namespace strix
+}  // namespace faf

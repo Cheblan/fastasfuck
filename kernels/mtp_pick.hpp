@@ -13,7 +13,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Device and host layout (one copy): the pick, then the router / expert / attention error words (3 each, as
 // read_back lays them out) and the embedding error slot.
@@ -32,4 +32,4 @@ static_assert(sizeof(MtpPick) == 64, "MtpPick is copied as one 64-byte block");
 void mtp_pick(const float *logits, int64_t n, float inv_T, const uint32_t *router_err, const uint32_t *expert_err,
               const uint32_t *attn_err, const EmbeddingError *emb_err, MtpPick *out, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

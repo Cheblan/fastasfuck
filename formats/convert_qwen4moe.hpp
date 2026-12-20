@@ -4,7 +4,7 @@
 
 #include "formats/convert_qwen4exp.hpp"
 
-namespace strix {
+namespace faf {
 
 struct Qwen4MoeTextConfig {
     int64_t top_k = 8;
@@ -18,4 +18,4 @@ struct Qwen4MoeTextConfig {
 
 ConvertResult convert_qwen4moe(const ConvertOptions &opt, const Qwen4MoeTextConfig &text = {});
 
-}  // namespace strix
+}  // namespace faf

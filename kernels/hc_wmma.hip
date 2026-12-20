@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -170,7 +170,7 @@ void launch_hc_down_epilogue(const float *ws, const float *inv, int64_t T, int64
 }  // namespace detail
 
 size_t hc_wmma_workspace_bytes(int64_t T, int64_t H, int64_t R) {
-    STRIX_CHECK(T >= 1 && H >= 1 && R >= 1, "hc_wmma_workspace_bytes: T = ", T, ", H = ", H, ", R = ", R);
+    FAF_CHECK(T >= 1 && H >= 1 && R >= 1, "hc_wmma_workspace_bytes: T = ", T, ", H = ", H, ", R = ", R);
     return (size_t)(H * T * R) * 4;
 }
 
@@ -178,15 +178,15 @@ size_t hc_wmma_workspace_bytes(int64_t T, int64_t H, int64_t R) {
 void hc_inject_inv(void *x, const float *w_in, const void *y, int64_t T, int64_t H, int64_t d, float eps, float *inv,
                    Act act, hipStream_t stream) {
     const char *fn = "hc_inject_inv";
-    STRIX_CHECK(H == kH, fn, ": H = ", H, " streams, only ", kH, " is supported");
-    STRIX_CHECK(T >= 1 && T <= 0x7fffffff && d >= 1 && d <= (1 << 20), fn, ": T = ", T, ", d = ", d);
-    STRIX_CHECK(x != nullptr && w_in != nullptr && y != nullptr && inv != nullptr, fn, ": null pointer (x=", x,
+    FAF_CHECK(H == kH, fn, ": H = ", H, " streams, only ", kH, " is supported");
+    FAF_CHECK(T >= 1 && T <= 0x7fffffff && d >= 1 && d <= (1 << 20), fn, ": T = ", T, ", d = ", d);
+    FAF_CHECK(x != nullptr && w_in != nullptr && y != nullptr && inv != nullptr, fn, ": null pointer (x=", x,
                 ", w_in=", (const void *)w_in, ", y=", y, ", inv=", (void *)inv, ")");
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
     const size_t es = act == Act::F32 ? 4 : 2;
     const auto xb = reinterpret_cast<uintptr_t>(x), yb = reinterpret_cast<uintptr_t>(y);
-    STRIX_CHECK(yb + (uintptr_t)(T * d) * es <= xb || xb + (uintptr_t)(T * H * d) * es <= yb, fn,
+    FAF_CHECK(yb + (uintptr_t)(T * d) * es <= xb || xb + (uintptr_t)(T * H * d) * es <= yb, fn,
                 ": y overlaps the streams x");
     if (act == Act::F32) {
         hc_inject_inv_kernel<float><<<(unsigned)T, kInvThreads, 0, stream>>>(static_cast<float *>(x), w_in,
@@ -196,7 +196,7 @@ void hc_inject_inv(void *x, const float *w_in, const void *y, int64_t T, int64_t
                                                                                 static_cast<const uint16_t *>(y), d, eps,
                                                                                 inv);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " d=", d);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " d=", d);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

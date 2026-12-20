@@ -18,8 +18,8 @@
 #include <algorithm>
 #include <string>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 namespace {
 
@@ -75,7 +75,7 @@ const char *precision_name(DrPrecision p) {
 int main() {
 
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "hipStreamCreate");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "hipStreamCreate");
 
     // Qwen4Exp GDN layer dimensions:
     // Hk = 16 (key heads), Hv = 48 (value heads), D = 128 (head dim)
@@ -129,19 +129,19 @@ int main() {
     float *d_state_buggy = nullptr;
     float *d_state_fixed = nullptr;
 
-    STRIX_HIP_CHECK(hipMalloc(&d_qkv, qkv_bytes), "hipMalloc d_qkv");
-    STRIX_HIP_CHECK(hipMalloc(&d_beta, gate_bytes), "hipMalloc d_beta");
-    STRIX_HIP_CHECK(hipMalloc(&d_g, gate_bytes), "hipMalloc d_g");
-    STRIX_HIP_CHECK(hipMalloc(&d_state_in, state_bytes), "hipMalloc d_state_in");
-    STRIX_HIP_CHECK(hipMalloc(&d_state_gold, state_bytes), "hipMalloc d_state_gold");
-    STRIX_HIP_CHECK(hipMalloc(&d_state_buggy, state_bytes), "hipMalloc d_state_buggy");
-    STRIX_HIP_CHECK(hipMalloc(&d_state_fixed, state_bytes), "hipMalloc d_state_fixed");
-    STRIX_HIP_CHECK(hipMalloc(&d_out, out_bytes), "hipMalloc d_out");
+    FAF_HIP_CHECK(hipMalloc(&d_qkv, qkv_bytes), "hipMalloc d_qkv");
+    FAF_HIP_CHECK(hipMalloc(&d_beta, gate_bytes), "hipMalloc d_beta");
+    FAF_HIP_CHECK(hipMalloc(&d_g, gate_bytes), "hipMalloc d_g");
+    FAF_HIP_CHECK(hipMalloc(&d_state_in, state_bytes), "hipMalloc d_state_in");
+    FAF_HIP_CHECK(hipMalloc(&d_state_gold, state_bytes), "hipMalloc d_state_gold");
+    FAF_HIP_CHECK(hipMalloc(&d_state_buggy, state_bytes), "hipMalloc d_state_buggy");
+    FAF_HIP_CHECK(hipMalloc(&d_state_fixed, state_bytes), "hipMalloc d_state_fixed");
+    FAF_HIP_CHECK(hipMalloc(&d_out, out_bytes), "hipMalloc d_out");
 
-    STRIX_HIP_CHECK(hipMemcpy(d_qkv, h_qkv.data(), qkv_bytes, hipMemcpyHostToDevice), "memcpy d_qkv");
-    STRIX_HIP_CHECK(hipMemcpy(d_beta, h_beta.data(), gate_bytes, hipMemcpyHostToDevice), "memcpy d_beta");
-    STRIX_HIP_CHECK(hipMemcpy(d_g, h_g.data(), gate_bytes, hipMemcpyHostToDevice), "memcpy d_g");
-    STRIX_HIP_CHECK(hipMemcpy(d_state_in, h_init_state.data(), state_bytes, hipMemcpyHostToDevice), "memcpy d_state_in");
+    FAF_HIP_CHECK(hipMemcpy(d_qkv, h_qkv.data(), qkv_bytes, hipMemcpyHostToDevice), "memcpy d_qkv");
+    FAF_HIP_CHECK(hipMemcpy(d_beta, h_beta.data(), gate_bytes, hipMemcpyHostToDevice), "memcpy d_beta");
+    FAF_HIP_CHECK(hipMemcpy(d_g, h_g.data(), gate_bytes, hipMemcpyHostToDevice), "memcpy d_g");
+    FAF_HIP_CHECK(hipMemcpy(d_state_in, h_init_state.data(), state_bytes, hipMemcpyHostToDevice), "memcpy d_state_in");
 
     std::printf("================================================================================\n");
     std::printf("   GDN DELTA-RULE SPLIT INVARIANCE & SPECULATIVE REPLAY VERIFICATION TEST       \n");
@@ -167,33 +167,33 @@ int main() {
 
         // 1. Compute GOLD prefix state:
         // A forward over T_prefix tokens with the configured path and precision.
-        STRIX_HIP_CHECK(hipMemcpy(d_state_gold, d_state_in, state_bytes, hipMemcpyDeviceToDevice), "memcpy state_gold");
+        FAF_HIP_CHECK(hipMemcpy(d_state_gold, d_state_in, state_bytes, hipMemcpyDeviceToDevice), "memcpy state_gold");
         delta_rule(d_qkv, d_beta, d_g, shape_prefix, d_state_gold, d_state_gold, false, d_out, act, stream,
                    DeltaRulePath::ChunkedWmma, prec);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync gold");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync gold");
 
         // 2. BUGGY Upstream Replay:
         // keep_verify_prefix_seq omitted 'precision' (defaulted to Exact) and forced DeltaRulePath::Auto.
-        STRIX_HIP_CHECK(hipMemcpy(d_state_buggy, d_state_in, state_bytes, hipMemcpyDeviceToDevice), "memcpy state_buggy");
+        FAF_HIP_CHECK(hipMemcpy(d_state_buggy, d_state_in, state_bytes, hipMemcpyDeviceToDevice), "memcpy state_buggy");
         delta_rule(d_qkv, d_beta, d_g, shape_prefix, d_state_buggy, d_state_buggy, false, d_out, act, stream,
                    DeltaRulePath::Auto /*, DrPrecision::Exact by default */);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync buggy");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync buggy");
 
         // 3. FIXED Replay:
         // keep_verify_prefix_seq uses matching path (ChunkedWmma when rows >= kWmmaMinTokens) and passes precision_.gdn.
-        STRIX_HIP_CHECK(hipMemcpy(d_state_fixed, d_state_in, state_bytes, hipMemcpyDeviceToDevice), "memcpy state_fixed");
+        FAF_HIP_CHECK(hipMemcpy(d_state_fixed, d_state_in, state_bytes, hipMemcpyDeviceToDevice), "memcpy state_fixed");
         delta_rule(d_qkv, d_beta, d_g, shape_prefix, d_state_fixed, d_state_fixed, false, d_out, act, stream,
                    DeltaRulePath::ChunkedWmma, prec);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync fixed");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync fixed");
 
         // Read back results
         std::vector<float> h_gold(state_elements);
         std::vector<float> h_buggy(state_elements);
         std::vector<float> h_fixed(state_elements);
 
-        STRIX_HIP_CHECK(hipMemcpy(h_gold.data(), d_state_gold, state_bytes, hipMemcpyDeviceToHost), "readback gold");
-        STRIX_HIP_CHECK(hipMemcpy(h_buggy.data(), d_state_buggy, state_bytes, hipMemcpyDeviceToHost), "readback buggy");
-        STRIX_HIP_CHECK(hipMemcpy(h_fixed.data(), d_state_fixed, state_bytes, hipMemcpyDeviceToHost), "readback fixed");
+        FAF_HIP_CHECK(hipMemcpy(h_gold.data(), d_state_gold, state_bytes, hipMemcpyDeviceToHost), "readback gold");
+        FAF_HIP_CHECK(hipMemcpy(h_buggy.data(), d_state_buggy, state_bytes, hipMemcpyDeviceToHost), "readback buggy");
+        FAF_HIP_CHECK(hipMemcpy(h_fixed.data(), d_state_fixed, state_bytes, hipMemcpyDeviceToHost), "readback fixed");
 
         ErrorStats err_buggy = compare_states(h_gold.data(), h_buggy.data(), state_elements);
         ErrorStats err_fixed = compare_states(h_gold.data(), h_fixed.data(), state_elements);
@@ -235,15 +235,15 @@ int main() {
     }
     std::printf("================================================================================\n");
 
-    STRIX_HIP_CHECK(hipFree(d_qkv), "free d_qkv");
-    STRIX_HIP_CHECK(hipFree(d_beta), "free d_beta");
-    STRIX_HIP_CHECK(hipFree(d_g), "free d_g");
-    STRIX_HIP_CHECK(hipFree(d_state_in), "free d_state_in");
-    STRIX_HIP_CHECK(hipFree(d_state_gold), "free d_state_gold");
-    STRIX_HIP_CHECK(hipFree(d_state_buggy), "free d_state_buggy");
-    STRIX_HIP_CHECK(hipFree(d_state_fixed), "free d_state_fixed");
-    STRIX_HIP_CHECK(hipFree(d_out), "free d_out");
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
+    FAF_HIP_CHECK(hipFree(d_qkv), "free d_qkv");
+    FAF_HIP_CHECK(hipFree(d_beta), "free d_beta");
+    FAF_HIP_CHECK(hipFree(d_g), "free d_g");
+    FAF_HIP_CHECK(hipFree(d_state_in), "free d_state_in");
+    FAF_HIP_CHECK(hipFree(d_state_gold), "free d_state_gold");
+    FAF_HIP_CHECK(hipFree(d_state_buggy), "free d_state_buggy");
+    FAF_HIP_CHECK(hipFree(d_state_fixed), "free d_state_fixed");
+    FAF_HIP_CHECK(hipFree(d_out), "free d_out");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
 
     return (bug_confirmed && all_fixed_passed) ? 0 : 1;
 }

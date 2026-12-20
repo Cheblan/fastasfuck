@@ -12,7 +12,7 @@
 #include <string>
 #include <utility>
 
-namespace strix {
+namespace faf {
 
 template <typename Traits>
 class QwenSessionBackend : public LmBackend {
@@ -255,11 +255,11 @@ private:
 
 // Loads an uncensor_spec.json + direction safetensors/.st file (normalizes r to unit norm).
 AblitSpec load_ablit_spec(const std::string &spec_path);
-#ifndef STRIX_RESOLVE_ABLIT_SPEC_PATH_DECLARED
-#define STRIX_RESOLVE_ABLIT_SPEC_PATH_DECLARED
+#ifndef FAF_RESOLVE_ABLIT_SPEC_PATH_DECLARED
+#define FAF_RESOLVE_ABLIT_SPEC_PATH_DECLARED
 // Resolves uncensor_spec.json next to the model weights or in presets/<preset_name>/.
 std::string resolve_ablit_spec_path(const std::string &weights_path,
                                     const std::string &preset_name = "qwen-uncensor-think");
 #endif
 
-}  // namespace strix
+}  // namespace faf

@@ -27,11 +27,11 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 namespace fs = std::filesystem;
 
 struct TempDir : test_support::TempDir {
-    explicit TempDir(const std::string &tag) : test_support::TempDir("strix_test_lmlora", tag) {}
+    explicit TempDir(const std::string &tag) : test_support::TempDir("faf_test_lmlora", tag) {}
 };
 
 struct Tensor {
@@ -69,17 +69,17 @@ void write_safetensors(const std::string &path, const std::vector<Tensor> &tenso
     while (header.size() % 8) header += ' ';
     if (odd_header) header += ' ';
     std::ofstream f(path, std::ios::binary);
-    STRIX_CHECK(f.good(), "can't write ", path);
+    FAF_CHECK(f.good(), "can't write ", path);
     const uint64_t n = header.size();
     f.write(reinterpret_cast<const char *>(&n), 8);
     f.write(header.data(), (std::streamsize)header.size());
     for (const Tensor &t : tensors) f.write(reinterpret_cast<const char *>(t.bytes.data()), (std::streamsize)t.bytes.size());
-    STRIX_CHECK(f.good(), "write of ", path, " failed");
+    FAF_CHECK(f.good(), "write of ", path, " failed");
 }
 
 void write_text(const std::string &path, const std::string &body) {
     std::ofstream f(path, std::ios::binary);
-    STRIX_CHECK(f.good(), "can't write ", path);
+    FAF_CHECK(f.good(), "can't write ", path);
     f << body;
 }
 
@@ -134,7 +134,7 @@ std::vector<Tensor> synth_tensors() {
             {kNameB, "BF16", {kV, kR}, bytes_of(bf16_of(synth_b()))}};
 }
 
-// The call must throw a strix::Error whose message has every one of `needles`.
+// The call must throw a faf::Error whose message has every one of `needles`.
 template <typename F>
 void expect_error(const char *what, F &&call, std::initializer_list<const char *> needles) {
     std::string msg;
@@ -145,37 +145,37 @@ void expect_error(const char *what, F &&call, std::initializer_list<const char *
         threw = true;
         msg = e.what();
     }
-    STRIX_CHECK(threw, what, ": expected an error, the call went through");
+    FAF_CHECK(threw, what, ": expected an error, the call went through");
     for (const char *n : needles)
-        STRIX_CHECK(msg.find(n) != std::string::npos, what, ": the error doesn't mention '", n, "': ", msg);
+        FAF_CHECK(msg.find(n) != std::string::npos, what, ": the error doesn't mention '", n, "': ", msg);
 }
 
 void test_load() {
     TempDir tmp("load");
     const std::string dir = make_adapter(tmp, "ok", config_json(kR, 6), synth_tensors());
     const LmHeadLora l = load_lm_head_lora(dir);
-    STRIX_CHECK(l.rank == kR && l.d == kD && l.vocab == kV, "shape ", l.rank, " / ", l.d, " / ", l.vocab);
-    STRIX_CHECK(l.scale == 2.0f, "scale ", l.scale, ", expected lora_alpha / r = 2");
-    STRIX_CHECK(l.a_bf16 == bf16_of(synth_a()) && l.b_bf16 == bf16_of(synth_b()), "tensor bits differ from the file's");
-    STRIX_CHECK(l.base_model == "Test/Model" && l.source == dir, "base_model '", l.base_model, "', source '", l.source, "'");
-    STRIX_CHECK(l.rounded == 0 && l.max_rounding == 0.0f, "a BF16 adapter counted ", l.rounded, " rounded values");
+    FAF_CHECK(l.rank == kR && l.d == kD && l.vocab == kV, "shape ", l.rank, " / ", l.d, " / ", l.vocab);
+    FAF_CHECK(l.scale == 2.0f, "scale ", l.scale, ", expected lora_alpha / r = 2");
+    FAF_CHECK(l.a_bf16 == bf16_of(synth_a()) && l.b_bf16 == bf16_of(synth_b()), "tensor bits differ from the file's");
+    FAF_CHECK(l.base_model == "Test/Model" && l.source == dir, "base_model '", l.base_model, "', source '", l.source, "'");
+    FAF_CHECK(l.rounded == 0 && l.max_rounding == 0.0f, "a BF16 adapter counted ", l.rounded, " rounded values");
     l.check_model(kD, kV, "the test model");
 
     // Either file of the directory names the adapter too; the strength multiplies the adapter's own factor.
     const LmHeadLora by_cfg = load_lm_head_lora(dir + "/adapter_config.json", 0.5);
     const LmHeadLora by_st = load_lm_head_lora(dir + "/adapter_model.safetensors", 0.5);
-    STRIX_CHECK(by_cfg.scale == 1.0f && by_st.scale == 1.0f, "scale at strength 0.5: ", by_cfg.scale, " / ", by_st.scale);
-    STRIX_CHECK(by_cfg.a_bf16 == l.a_bf16 && by_st.b_bf16 == l.b_bf16, "the file paths loaded other tensors");
-    STRIX_CHECK(by_cfg.fingerprint == by_st.fingerprint, "the same adapter and strength gave two fingerprints");
-    STRIX_CHECK(by_cfg.fingerprint != l.fingerprint, "another strength kept the fingerprint");
-    STRIX_CHECK(load_lm_head_lora(dir).fingerprint == l.fingerprint, "a reload changed the fingerprint");
+    FAF_CHECK(by_cfg.scale == 1.0f && by_st.scale == 1.0f, "scale at strength 0.5: ", by_cfg.scale, " / ", by_st.scale);
+    FAF_CHECK(by_cfg.a_bf16 == l.a_bf16 && by_st.b_bf16 == l.b_bf16, "the file paths loaded other tensors");
+    FAF_CHECK(by_cfg.fingerprint == by_st.fingerprint, "the same adapter and strength gave two fingerprints");
+    FAF_CHECK(by_cfg.fingerprint != l.fingerprint, "another strength kept the fingerprint");
+    FAF_CHECK(load_lm_head_lora(dir).fingerprint == l.fingerprint, "a reload changed the fingerprint");
 
     // rsLoRA: lora_alpha / sqrt(r). target_modules as a bare string is PEFT's other spelling.
     const LmHeadLora rs = load_lm_head_lora(
         make_adapter(tmp, "rs", config_json(4, 6, {{"use_rslora", "true"}, {"target_modules", "\"lm_head\""}}),
                      {{kNameA, "BF16", {4, kD}, bytes_of(std::vector<uint16_t>((size_t)(4 * kD), 0x3f80))},
                       {kNameB, "BF16", {kV, 4}, bytes_of(std::vector<uint16_t>((size_t)(kV * 4), 0xbf80))}}));
-    STRIX_CHECK(rs.scale == 3.0f && rs.rank == 4, "rsLoRA scale ", rs.scale, ", expected 6 / sqrt(4) = 3");
+    FAF_CHECK(rs.scale == 3.0f && rs.rank == 4, "rsLoRA scale ", rs.scale, ", expected 6 / sqrt(4) = 3");
 
     // FP32 and FP16 files of the same (BF16-exact) numbers load to the same bits; a value BF16 doesn't hold is
     // rounded to nearest and counted.
@@ -196,9 +196,9 @@ void test_load() {
     const LmHeadLora l16 = load_lm_head_lora(make_adapter(tmp, "f16", config_json(kR, 6),
                                                           {{kNameA, "F16", {kR, kD}, bytes_of(a16)},
                                                            {kNameB, "F16", {kV, kR}, bytes_of(b16)}}));
-    STRIX_CHECK(l32.a_bf16 == l.a_bf16 && l32.b_bf16 == l.b_bf16 && l32.rounded == 0, "the FP32 file loaded other values");
-    STRIX_CHECK(l16.a_bf16 == l.a_bf16 && l16.b_bf16 == l.b_bf16 && l16.rounded == 0, "the FP16 file loaded other values");
-    STRIX_CHECK(l32.fingerprint == l.fingerprint && l16.fingerprint == l.fingerprint, "the dtypes' fingerprints differ");
+    FAF_CHECK(l32.a_bf16 == l.a_bf16 && l32.b_bf16 == l.b_bf16 && l32.rounded == 0, "the FP32 file loaded other values");
+    FAF_CHECK(l16.a_bf16 == l.a_bf16 && l16.b_bf16 == l.b_bf16 && l16.rounded == 0, "the FP16 file loaded other values");
+    FAF_CHECK(l32.fingerprint == l.fingerprint && l16.fingerprint == l.fingerprint, "the dtypes' fingerprints differ");
 
     // A header of odd length puts every tensor at an odd file offset: the 16- and 32-bit values are then unaligned
     // in the mapping and must still load to the same bits (under UBSan: without a misaligned load).
@@ -211,9 +211,9 @@ void test_load() {
         std::ifstream f(odd + "/adapter_model.safetensors", std::ios::binary);
         uint64_t header_len = 0;
         f.read(reinterpret_cast<char *>(&header_len), 8);
-        STRIX_CHECK(f.good() && header_len % 2 == 1, "the odd-header file has header length ", header_len);
+        FAF_CHECK(f.good() && header_len % 2 == 1, "the odd-header file has header length ", header_len);
         const LmHeadLora lo = load_lm_head_lora(odd);
-        STRIX_CHECK(lo.a_bf16 == l.a_bf16 && lo.b_bf16 == l.b_bf16 && lo.rounded == 0 && lo.fingerprint == l.fingerprint,
+        FAF_CHECK(lo.a_bf16 == l.a_bf16 && lo.b_bf16 == l.b_bf16 && lo.rounded == 0 && lo.fingerprint == l.fingerprint,
                     "the ", files[i][0].dtype, " file with an odd header loaded other values");
     }
 
@@ -223,14 +223,14 @@ void test_load() {
     const LmHeadLora bare_cfg = load_lm_head_lora("adapter_config.json");
     const LmHeadLora bare_st = load_lm_head_lora("adapter_model.safetensors");
     fs::current_path(cwd);
-    STRIX_CHECK(bare_cfg.fingerprint == l.fingerprint && bare_st.fingerprint == l.fingerprint,
+    FAF_CHECK(bare_cfg.fingerprint == l.fingerprint && bare_st.fingerprint == l.fingerprint,
                 "a bare adapter_config.json / adapter_model.safetensors loaded another adapter");
     std::vector<float> a_inexact = synth_a();
     a_inexact[5] = 1.0f + 1.0f / 1024.0f;  // 11 significant bits: BF16 keeps 8
     const LmHeadLora lr = load_lm_head_lora(make_adapter(tmp, "f32r", config_json(kR, 6),
                                                          {{kNameA, "F32", {kR, kD}, bytes_of(a_inexact)},
                                                           {kNameB, "F32", {kV, kR}, bytes_of(synth_b())}}));
-    STRIX_CHECK(lr.rounded == 1 && lr.max_rounding == 1.0f / 1024.0f && bf16_bits_to_f32(lr.a_bf16[5]) == 1.0f,
+    FAF_CHECK(lr.rounded == 1 && lr.max_rounding == 1.0f / 1024.0f && bf16_bits_to_f32(lr.a_bf16[5]) == 1.0f,
                 "rounding: ", lr.rounded, " values, largest ", lr.max_rounding, ", stored ", bf16_bits_to_f32(lr.a_bf16[5]));
     std::printf("  [PASS] test_load\n");
 }
@@ -317,7 +317,7 @@ void test_reference_math() {
             for (int64_t j = 0; j < kR; ++j) {
                 z64[j] = 0.0;
                 for (int64_t k = 0; k < kD; ++k) z64[j] += (double)a[(size_t)(j * kD + k)] * (double)h[(size_t)(t * kD + k)];
-                STRIX_CHECK(std::fabs(z64[j] - (double)z[(size_t)(t * kR + j)]) <= 1e-6 * (1.0 + std::fabs(z64[j])),
+                FAF_CHECK(std::fabs(z64[j] - (double)z[(size_t)(t * kR + j)]) <= 1e-6 * (1.0 + std::fabs(z64[j])),
                             "z[", t, ", ", j, "] = ", z[(size_t)(t * kR + j)], ", expected ", z64[j]);
             }
             for (int64_t id = 0; id < ld; ++id) {
@@ -326,13 +326,13 @@ void test_reference_math() {
                     for (int64_t j = 0; j < kR; ++j) delta += (double)b[(size_t)(id * kR + j)] * z64[j];
                 delta *= 2.0 * strength;
                 const double got = (double)logits[(size_t)(t * ld + id)] - (double)before[(size_t)(t * ld + id)];
-                if (id >= kV) STRIX_CHECK(got == 0.0, "logit [", t, ", ", id, "] past the adapter's ids moved by ", got);
+                if (id >= kV) FAF_CHECK(got == 0.0, "logit [", t, ", ", id, "] past the adapter's ids moved by ", got);
                 max_err = std::max(max_err, std::fabs(got - delta));
                 max_delta = std::max(max_delta, std::fabs(delta));
             }
         }
-        STRIX_CHECK(max_delta > 1.0, "the test's deltas are all tiny (", max_delta, ") - it checks nothing");
-        STRIX_CHECK(max_err <= 2e-5 * max_delta, "strength ", strength, ": delta off by ", max_err, " (largest delta ",
+        FAF_CHECK(max_delta > 1.0, "the test's deltas are all tiny (", max_delta, ") - it checks nothing");
+        FAF_CHECK(max_err <= 2e-5 * max_delta, "strength ", strength, ": delta off by ", max_err, " (largest delta ",
                     max_delta, ")");
     }
     std::printf("  [PASS] test_reference_math\n");
@@ -343,16 +343,16 @@ void test_reference_math() {
 void test_real_adapter(const std::string &dir, int64_t d, const std::string &ref) {
     const LmHeadLora l = load_lm_head_lora(dir);
     constexpr int64_t kVocab = 248320;
-    STRIX_CHECK(l.rank == 29 && l.d == d && l.vocab == kVocab, dir, ": rank ", l.rank, ", d ", l.d, ", vocab ", l.vocab,
+    FAF_CHECK(l.rank == 29 && l.d == d && l.vocab == kVocab, dir, ": rank ", l.rank, ", d ", l.d, ", vocab ", l.vocab,
                 ", expected 29 / ", d, " / ", kVocab);
-    STRIX_CHECK(l.scale == 1.0f && l.rounded == 0, dir, ": scale ", l.scale, ", rounded ", l.rounded,
+    FAF_CHECK(l.scale == 1.0f && l.rounded == 0, dir, ": scale ", l.scale, ", rounded ", l.rounded,
                 ", expected 1 (lora_alpha = r = 29) and a BF16 file");
-    STRIX_CHECK(!l.base_model.empty(), dir, ": no base_model_name_or_path");
+    FAF_CHECK(!l.base_model.empty(), dir, ": no base_model_name_or_path");
     l.check_model(d, kVocab, "the model it is for");
     const int64_t other_d = d == 2048 ? 2560 : 2048;
     expect_error("the other model's hidden size", [&] { l.check_model(other_d, kVocab, "the other model"); },
                  {"another model", l.base_model.c_str()});
-    STRIX_CHECK(load_lm_head_lora(dir, 0.8).scale == 0.8f, dir, ": scale at strength 0.8");
+    FAF_CHECK(load_lm_head_lora(dir, 0.8).scale == 0.8f, dir, ": scale at strength 0.8");
     std::printf("  [PASS] %s: %s, rank %lld, A [%lld, %lld], B [%lld, %lld], scale %g, fingerprint %016llx\n", dir.c_str(),
                 l.base_model.c_str(), (long long)l.rank, (long long)l.rank, (long long)l.d, (long long)l.vocab,
                 (long long)l.rank, (double)l.scale, (unsigned long long)l.fingerprint);
@@ -362,14 +362,14 @@ void test_real_adapter(const std::string &dir, int64_t d, const std::string &ref
     // z [rows, rank] and delta [rows, vocab] (z and delta evaluated in FP64 by NumPy, rounded once; the script
     // takes lora_alpha / r from adapter_config.json itself, so the scale is compared through the deltas).
     std::ifstream f(ref, std::ios::binary);
-    STRIX_CHECK(f.good(), "can't open the reference file ", ref);
+    FAF_CHECK(f.good(), "can't open the reference file ", ref);
     char magic[8];
     int64_t dims[4];
     double scale = 0.0;
     f.read(magic, 8), f.read(reinterpret_cast<char *>(dims), sizeof dims), f.read(reinterpret_cast<char *>(&scale), 8);
-    STRIX_CHECK(f.good() && std::memcmp(magic, "LMLORAR1", 8) == 0, ref, ": not a reference file");
+    FAF_CHECK(f.good() && std::memcmp(magic, "LMLORAR1", 8) == 0, ref, ": not a reference file");
     const int64_t rows = dims[0];
-    STRIX_CHECK(rows >= 1 && rows <= 64 && dims[1] == l.d && dims[2] == l.vocab && dims[3] == l.rank, ref, ": made for [",
+    FAF_CHECK(rows >= 1 && rows <= 64 && dims[1] == l.d && dims[2] == l.vocab && dims[3] == l.rank, ref, ": made for [",
                 dims[0], " rows, d ", dims[1], ", vocab ", dims[2], ", rank ", dims[3], "], the adapter is d ", l.d,
                 ", vocab ", l.vocab, ", rank ", l.rank);
     const LmHeadLora ls = load_lm_head_lora(dir, scale);  // at the file's strength
@@ -377,7 +377,7 @@ void test_real_adapter(const std::string &dir, int64_t d, const std::string &ref
     f.read(reinterpret_cast<char *>(h.data()), (std::streamsize)(h.size() * 4));
     f.read(reinterpret_cast<char *>(z_ref.data()), (std::streamsize)(z_ref.size() * 4));
     f.read(reinterpret_cast<char *>(d_ref.data()), (std::streamsize)(d_ref.size() * 4));
-    STRIX_CHECK(f.good(), ref, ": truncated");
+    FAF_CHECK(f.good(), ref, ": truncated");
 
     std::vector<float> z((size_t)(rows * l.rank)), logits((size_t)(rows * l.vocab), 0.0f);
     lm_head_lora_z_reference(ls, h.data(), rows, z.data());
@@ -386,7 +386,7 @@ void test_real_adapter(const std::string &dir, int64_t d, const std::string &ref
         z_err = std::max(z_err, std::fabs((double)z[i] - (double)z_ref[i]));
         z_max = std::max(z_max, std::fabs((double)z_ref[i]));
     }
-    STRIX_CHECK(z_max > 1e-3 && z_err <= 1e-6 * (1.0 + z_max), ref, ": z = A * h off by ", z_err, " (largest |z| ", z_max, ")");
+    FAF_CHECK(z_max > 1e-3 && z_err <= 1e-6 * (1.0 + z_max), ref, ": z = A * h off by ", z_err, " (largest |z| ", z_max, ")");
     lm_head_lora_add_reference(ls, z.data(), rows, logits.data(), l.vocab, l.vocab);  // onto zeros: the delta itself
     double d_err = 0.0, d_max = 0.0;
     int64_t nonzero = 0;
@@ -395,10 +395,10 @@ void test_real_adapter(const std::string &dir, int64_t d, const std::string &ref
         d_max = std::max(d_max, std::fabs((double)d_ref[i]));
         nonzero += d_ref[i] != 0.0f;
     }
-    STRIX_CHECK(d_max > 1e-2 && nonzero > rows * 1000, ref, ": the reference deltas are (nearly) all zero - largest ", d_max,
+    FAF_CHECK(d_max > 1e-2 && nonzero > rows * 1000, ref, ": the reference deltas are (nearly) all zero - largest ", d_max,
                 ", ", nonzero, " non-zero");
     // FP32 fma chain over 29 terms against FP64: a few ulp of the largest partial sum.
-    STRIX_CHECK(d_err <= 2e-5 * (1.0 + d_max), ref, ": delta off by ", d_err, " (largest |delta| ", d_max, ")");
+    FAF_CHECK(d_err <= 2e-5 * (1.0 + d_max), ref, ": delta off by ", d_err, " (largest |delta| ", d_max, ")");
     std::printf("  [PASS] %s vs %s: %lld rows at strength %g, z max err %.3g (max |z| %.3g), delta max err %.3g (max |delta| "
                 "%.3g, %lld non-zero)\n",
                 dir.c_str(), ref.c_str(), (long long)rows, scale, z_err, z_max, d_err, d_max, (long long)nonzero);
@@ -418,18 +418,18 @@ int main(int argc, char **argv) {
     std::vector<Real> real;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        STRIX_CHECK(i + 1 < argc && (a == "--adapter" || a == "--d" || a == "--ref"), "usage: test_lm_head_lora "
+        FAF_CHECK(i + 1 < argc && (a == "--adapter" || a == "--d" || a == "--ref"), "usage: test_lm_head_lora "
                     "[--adapter DIR --d HIDDEN [--ref FILE]]...; got '", a, "'");
         const std::string v = argv[++i];
         if (a == "--adapter") real.push_back({v, "", 0});
         else {
-            STRIX_CHECK(!real.empty(), a, " before any --adapter");
+            FAF_CHECK(!real.empty(), a, " before any --adapter");
             if (a == "--d") real.back().d = std::stoll(v);
             else real.back().ref = v;
         }
     }
     for (const Real &r : real) {
-        STRIX_CHECK(r.d > 0, "--adapter ", r.dir, " without its --d");
+        FAF_CHECK(r.d > 0, "--adapter ", r.dir, " without its --d");
         test_real_adapter(r.dir, r.d, r.ref);
     }
     std::printf("All LM-head LoRA tests passed!\n");

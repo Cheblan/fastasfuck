@@ -48,29 +48,29 @@ void test_ablit_f32_and_bf16() {
         y_bf16[(size_t)i] = f32_to_bf16(val);
     }
 
-    strix::DeviceBuffer<float> d_r(D, "ablit test r");
-    strix::DeviceBuffer<float> d_y32(T * D, "ablit test y32");
-    strix::DeviceBuffer<uint16_t> d_y16(T * D, "ablit test y16");
-    STRIX_HIP_CHECK(hipMemcpy(d_r.get(), r.data(), (size_t)D * 4, hipMemcpyHostToDevice), "copy r");
-    STRIX_HIP_CHECK(hipMemcpy(d_y32.get(), y_f32.data(), (size_t)(T * D) * 4, hipMemcpyHostToDevice), "copy y32");
-    STRIX_HIP_CHECK(hipMemcpy(d_y16.get(), y_bf16.data(), (size_t)(T * D) * 2, hipMemcpyHostToDevice), "copy y16");
+    faf::DeviceBuffer<float> d_r(D, "ablit test r");
+    faf::DeviceBuffer<float> d_y32(T * D, "ablit test y32");
+    faf::DeviceBuffer<uint16_t> d_y16(T * D, "ablit test y16");
+    FAF_HIP_CHECK(hipMemcpy(d_r.get(), r.data(), (size_t)D * 4, hipMemcpyHostToDevice), "copy r");
+    FAF_HIP_CHECK(hipMemcpy(d_y32.get(), y_f32.data(), (size_t)(T * D) * 4, hipMemcpyHostToDevice), "copy y32");
+    FAF_HIP_CHECK(hipMemcpy(d_y16.get(), y_bf16.data(), (size_t)(T * D) * 2, hipMemcpyHostToDevice), "copy y16");
 
     constexpr float W = 2.65f;
     // w == 0 must be a bit-identical no-op.
-    strix::kernels::ablit_project(d_y32.get(), d_r.get(), 0.0f, T, D, strix::kernels::Act::F32, nullptr);
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync w=0");
+    faf::kernels::ablit_project(d_y32.get(), d_r.get(), 0.0f, T, D, faf::kernels::Act::F32, nullptr);
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "sync w=0");
     std::vector<float> check0((size_t)(T * D));
-    STRIX_HIP_CHECK(hipMemcpy(check0.data(), d_y32.get(), (size_t)(T * D) * 4, hipMemcpyDeviceToHost), "read w=0");
-    STRIX_CHECK(std::memcmp(check0.data(), y_f32.data(), (size_t)(T * D) * 4) == 0, "w=0 modified y_f32");
+    FAF_HIP_CHECK(hipMemcpy(check0.data(), d_y32.get(), (size_t)(T * D) * 4, hipMemcpyDeviceToHost), "read w=0");
+    FAF_CHECK(std::memcmp(check0.data(), y_f32.data(), (size_t)(T * D) * 4) == 0, "w=0 modified y_f32");
 
-    strix::kernels::ablit_project(d_y32.get(), d_r.get(), W, T, D, strix::kernels::Act::F32, nullptr);
-    strix::kernels::ablit_project(d_y16.get(), d_r.get(), W, T, D, strix::kernels::Act::BF16, nullptr);
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync project");
+    faf::kernels::ablit_project(d_y32.get(), d_r.get(), W, T, D, faf::kernels::Act::F32, nullptr);
+    faf::kernels::ablit_project(d_y16.get(), d_r.get(), W, T, D, faf::kernels::Act::BF16, nullptr);
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "sync project");
 
     std::vector<float> got32((size_t)(T * D));
     std::vector<uint16_t> got16((size_t)(T * D));
-    STRIX_HIP_CHECK(hipMemcpy(got32.data(), d_y32.get(), (size_t)(T * D) * 4, hipMemcpyDeviceToHost), "read y32");
-    STRIX_HIP_CHECK(hipMemcpy(got16.data(), d_y16.get(), (size_t)(T * D) * 2, hipMemcpyDeviceToHost), "read y16");
+    FAF_HIP_CHECK(hipMemcpy(got32.data(), d_y32.get(), (size_t)(T * D) * 4, hipMemcpyDeviceToHost), "read y32");
+    FAF_HIP_CHECK(hipMemcpy(got16.data(), d_y16.get(), (size_t)(T * D) * 2, hipMemcpyDeviceToHost), "read y16");
 
     float max_err32 = 0.0f, max_err16 = 0.0f;
     for (int64_t t = 0; t < T; ++t) {
@@ -87,20 +87,20 @@ void test_ablit_f32_and_bf16() {
             max_err16 = std::max(max_err16, std::abs(bf16_to_f32(got16[(size_t)(t * D + d)]) - ref16));
         }
     }
-    STRIX_CHECK(max_err32 < 1e-5f, "F32 max_err = ", max_err32);
-    STRIX_CHECK(max_err16 < 2e-2f, "BF16 max_err = ", max_err16);
+    FAF_CHECK(max_err32 < 1e-5f, "F32 max_err = ", max_err32);
+    FAF_CHECK(max_err16 < 2e-2f, "BF16 max_err = ", max_err16);
     std::printf("ablit kernel PASS (max_err_f32=%.2e, max_err_bf16=%.2e)\n", max_err32, max_err16);
 }
 
 void test_load_preset() {
     const std::string spec_path = "presets/qwen-uncensor-think/uncensor_spec.json";
-    const strix::AblitSpec spec = strix::load_ablit_spec(spec_path);
-    STRIX_CHECK(spec.hidden == 2560, "expected hidden 2560, got ", spec.hidden);
-    STRIX_CHECK(spec.attn_w.size() == 48 && spec.mlp_w.size() == 48, "expected 48 layers");
-    STRIX_CHECK(spec.r.size() == 2560, "expected r len 2560");
+    const faf::AblitSpec spec = faf::load_ablit_spec(spec_path);
+    FAF_CHECK(spec.hidden == 2560, "expected hidden 2560, got ", spec.hidden);
+    FAF_CHECK(spec.attn_w.size() == 48 && spec.mlp_w.size() == 48, "expected 48 layers");
+    FAF_CHECK(spec.r.size() == 2560, "expected r len 2560");
     double n2 = 0.0;
     for (float v : spec.r) n2 += (double)v * (double)v;
-    STRIX_CHECK(std::abs(std::sqrt(n2) - 1.0) < 1e-5, "direction not unit norm: ", std::sqrt(n2));
+    FAF_CHECK(std::abs(std::sqrt(n2) - 1.0) < 1e-5, "direction not unit norm: ", std::sqrt(n2));
     std::printf("ablit preset load PASS (hidden=%lld, ||r||=%.6f)\n", (long long)spec.hidden, std::sqrt(n2));
 }
 

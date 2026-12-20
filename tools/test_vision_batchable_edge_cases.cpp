@@ -17,7 +17,7 @@
 #include <vector>
 #include <string>
 
-using namespace strix;
+using namespace faf;
 
 // Helper to create a valid PNG in memory (256x256 RGB solid colour)
 static std::vector<uint8_t> make_test_png(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
@@ -34,7 +34,7 @@ static std::vector<uint8_t> make_test_png(int w, int h, uint8_t r, uint8_t g, ui
         vec->insert(vec->end(), bytes, bytes + size);
     };
     int ok = stbi_write_png_to_func(write_cb, &out, w, h, 3, rgb.data(), w * 3);
-    STRIX_CHECK(ok && !out.empty(), "stbi_write_png_to_func failed");
+    FAF_CHECK(ok && !out.empty(), "stbi_write_png_to_func failed");
     return out;
 }
 
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     prec.gdn = parse_gdn_precision(settings.text("gdn-precision"));
     prec.attention = parse_attention_precision(settings.text("attention-precision"));
     Qwen4ExpModel model(weights, ngram, kernels::Act::BF16, false, 8388608, 1.0f, WeightPlacement::Device, vision_path);
-    STRIX_CHECK(model.has_vision(), "Model must have vision tower loaded");
+    FAF_CHECK(model.has_vision(), "Model must have vision tower loaded");
 
     printf("Initializing Qwen4ExpBackend with %ld slots at capacity %ld...\n",
            (long)total_slots, (long)capacity);

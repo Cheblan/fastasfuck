@@ -32,7 +32,7 @@
 #include <thread>
 #include <type_traits>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -79,7 +79,7 @@ public:
     }
     void open_file(const std::string &path) {
         file_ = std::fopen(path.c_str(), "w");
-        STRIX_CHECK(file_ != nullptr, "convert: can't open log file '", path, "': ", std::strerror(errno));
+        FAF_CHECK(file_ != nullptr, "convert: can't open log file '", path, "': ", std::strerror(errno));
     }
     double elapsed() const { return std::chrono::duration<double>(Clock::now() - t0_).count(); }
     __attribute__((format(printf, 2, 3))) void operator()(const char *fmt, ...) {
@@ -140,11 +140,11 @@ private:
 class Source {
 public:
     explicit Source(const std::string &dir) : dir_(dir) {
-        STRIX_CHECK(fs::is_directory(dir), "convert: source '", dir, "' is not a directory");
+        FAF_CHECK(fs::is_directory(dir), "convert: source '", dir, "' is not a directory");
         std::vector<std::string> paths;
         for (const auto &e : fs::directory_iterator(dir))
             if (e.path().extension() == ".safetensors") paths.push_back(e.path().string());
-        STRIX_CHECK(!paths.empty(), "convert: no *.safetensors in '", dir, "'");
+        FAF_CHECK(!paths.empty(), "convert: no *.safetensors in '", dir, "'");
         std::sort(paths.begin(), paths.end());
         std::string fp;  // fingerprint input: index JSON + every shard's name, size and header
         const std::string index_json = dir + "/model.safetensors.index.json";
@@ -152,22 +152,22 @@ public:
         for (const std::string &p : paths) {
             files_.push_back(std::make_unique<SafetensorsFile>(p));
             const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
-            STRIX_CHECK(fd >= 0, "convert: open '", p, "' failed: ", std::strerror(errno));
+            FAF_CHECK(fd >= 0, "convert: open '", p, "' failed: ", std::strerror(errno));
             fds_.push_back(fd);
             for (const TensorInfo &ti : files_.back()->tensors()) {
                 auto [it, fresh] = where_.emplace(ti.name, std::make_pair(files_.size() - 1, &ti));
-                STRIX_CHECK(fresh, "convert: tensor '", ti.name, "' is in two shards ('",
+                FAF_CHECK(fresh, "convert: tensor '", ti.name, "' is in two shards ('",
                             files_[it->second.first]->path(), "' and '", p, "')");
                 bytes_ += ti.byte_length;
             }
             uint64_t hlen = 0;
-            STRIX_CHECK(::pread(fd, &hlen, 8, 0) == 8 && hlen < (1ull << 30), "convert: bad header length in '", p,
+            FAF_CHECK(::pread(fd, &hlen, 8, 0) == 8 && hlen < (1ull << 30), "convert: bad header length in '", p,
                         "'");
             std::string h(hlen, '\0');
-            STRIX_CHECK(::pread(fd, h.data(), hlen, 8) == (ssize_t)hlen, "convert: short header read in '", p, "'");
+            FAF_CHECK(::pread(fd, h.data(), hlen, 8) == (ssize_t)hlen, "convert: short header read in '", p, "'");
             fp += fs::path(p).filename().string() + ":" + std::to_string(files_.back()->file_size()) + ":" + h;
         }
-        fingerprint_ = hex64(strix_hash64(fp.data(), fp.size()));
+        fingerprint_ = hex64(faf_hash64(fp.data(), fp.size()));
     }
     ~Source() {
         for (int fd : fds_) ::close(fd);
@@ -179,36 +179,36 @@ public:
     // Point the checkpoint's mtp.* tensors named in `path` at that file instead (Options::mtp_from). Returns the
     // file's fingerprint (its size and header) and the count replaced.
     std::pair<std::string, size_t> override_mtp(const std::string &path) {
-        STRIX_CHECK(fs::is_regular_file(path), "convert: --mtp-from '", path, "' is not a file");
+        FAF_CHECK(fs::is_regular_file(path), "convert: --mtp-from '", path, "' is not a file");
         files_.push_back(std::make_unique<SafetensorsFile>(path));
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        STRIX_CHECK(fd >= 0, "convert: open '", path, "' failed: ", std::strerror(errno));
+        FAF_CHECK(fd >= 0, "convert: open '", path, "' failed: ", std::strerror(errno));
         fds_.push_back(fd);
         size_t n = 0;
         for (const TensorInfo &ti : files_.back()->tensors()) {
-            STRIX_CHECK(ti.name.rfind("mtp.", 0) == 0, "convert: --mtp-from '", path, "' holds '", ti.name,
+            FAF_CHECK(ti.name.rfind("mtp.", 0) == 0, "convert: --mtp-from '", path, "' holds '", ti.name,
                         "' - only mtp.* tensors may be replaced");
             auto it = where_.find(ti.name);
-            STRIX_CHECK(it != where_.end(), "convert: --mtp-from tensor '", ti.name, "' isn't in the checkpoint");
+            FAF_CHECK(it != where_.end(), "convert: --mtp-from tensor '", ti.name, "' isn't in the checkpoint");
             const TensorInfo &orig = *it->second.second;
-            STRIX_CHECK(orig.dtype == ti.dtype && orig.shape == ti.shape, "convert: --mtp-from '", ti.name, "' is ",
+            FAF_CHECK(orig.dtype == ti.dtype && orig.shape == ti.shape, "convert: --mtp-from '", ti.name, "' is ",
                         dtype_name(ti.dtype), " ", shape_str(ti.shape), ", the checkpoint's ", dtype_name(orig.dtype),
                         " ", shape_str(orig.shape));
             it->second = std::make_pair(files_.size() - 1, &ti);
             ++n;
         }
-        STRIX_CHECK(n > 0, "convert: --mtp-from '", path, "' holds no tensors");
+        FAF_CHECK(n > 0, "convert: --mtp-from '", path, "' holds no tensors");
         uint64_t hlen = 0;
-        STRIX_CHECK(::pread(fd, &hlen, 8, 0) == 8 && hlen < (1ull << 30), "convert: bad header length in '", path, "'");
+        FAF_CHECK(::pread(fd, &hlen, 8, 0) == 8 && hlen < (1ull << 30), "convert: bad header length in '", path, "'");
         std::string h(hlen, '\0');
-        STRIX_CHECK(::pread(fd, h.data(), hlen, 8) == (ssize_t)hlen, "convert: short header read in '", path, "'");
+        FAF_CHECK(::pread(fd, h.data(), hlen, 8) == (ssize_t)hlen, "convert: short header read in '", path, "'");
         const std::string fp = std::to_string(files_.back()->file_size()) + ":" + h;
-        return {hex64(strix_hash64(fp.data(), fp.size())), n};
+        return {hex64(faf_hash64(fp.data(), fp.size())), n};
     }
     bool has(const std::string &name) const { return where_.count(name) != 0; }
     const TensorInfo &info(const std::string &name) const {
         auto it = where_.find(name);
-        STRIX_CHECK(it != where_.end(), "convert: tensor '", name, "' not in the checkpoint (", where_.size(),
+        FAF_CHECK(it != where_.end(), "convert: tensor '", name, "' not in the checkpoint (", where_.size(),
                     " tensors in ", files_.size(), " shards of '", dir_, "')");
         return *it->second.second;
     }
@@ -221,9 +221,9 @@ public:
     // (the converter reads each byte once - caching 335 GiB would only evict everything else).
     void read(const std::string &name, uint64_t off, size_t n, void *dst) const {
         auto it = where_.find(name);
-        STRIX_CHECK(it != where_.end(), "convert: read of unknown tensor '", name, "'");
+        FAF_CHECK(it != where_.end(), "convert: read of unknown tensor '", name, "'");
         const TensorInfo &ti = *it->second.second;
-        STRIX_CHECK(off <= ti.byte_length && n <= ti.byte_length - off, "convert: read of '", name, "' bytes [", off,
+        FAF_CHECK(off <= ti.byte_length && n <= ti.byte_length - off, "convert: read of '", name, "' bytes [", off,
                     ", ", off + n, ") outside its ", ti.byte_length);
         const int fd = fds_[it->second.first];
         io::pread_all(fd, dst, n, ti.byte_offset + off,
@@ -232,7 +232,7 @@ public:
     }
     template <typename T> std::vector<T> read_all(const std::string &name) const {
         const TensorInfo &ti = info(name);
-        STRIX_CHECK(ti.byte_length % sizeof(T) == 0, "convert: '", name, "' is ", ti.byte_length, " bytes");
+        FAF_CHECK(ti.byte_length % sizeof(T) == 0, "convert: '", name, "' is ", ti.byte_length, " bytes");
         std::vector<T> v(ti.byte_length / sizeof(T));
         read(name, 0, ti.byte_length, v.data());
         return v;
@@ -241,7 +241,7 @@ public:
     std::vector<float> read_f32(const std::string &name) const {
         const TensorInfo &ti = info(name);
         if (ti.dtype == Dtype::F32) return read_all<float>(name);
-        STRIX_CHECK(ti.dtype == Dtype::BF16, "convert: '", name, "' is ", dtype_name(ti.dtype), ", expected BF16/F32");
+        FAF_CHECK(ti.dtype == Dtype::BF16, "convert: '", name, "' is ", dtype_name(ti.dtype), ", expected BF16/F32");
         const std::vector<uint16_t> b = read_all<uint16_t>(name);
         std::vector<float> f(b.size());
         for (size_t i = 0; i < b.size(); ++i) f[i] = bf16_to_f32(b[i]);
@@ -251,7 +251,7 @@ public:
 private:
     static std::string read_small(const std::string &path, size_t limit) {
         FILE *f = std::fopen(path.c_str(), "rb");
-        STRIX_CHECK(f != nullptr, "convert: can't open '", path, "'");
+        FAF_CHECK(f != nullptr, "convert: can't open '", path, "'");
         std::string s;
         char buf[65536];
         for (size_t r; (r = std::fread(buf, 1, sizeof buf, f)) > 0 && s.size() < limit;) s.append(buf, r);
@@ -270,48 +270,48 @@ private:
 class PrebuiltStore {
 public:
     explicit PrebuiltStore(const std::string &dir) : dir_(dir) {
-        STRIX_CHECK(fs::is_directory(dir), "convert --prebuilt: '", dir, "' is not a directory");
+        FAF_CHECK(fs::is_directory(dir), "convert --prebuilt: '", dir, "' is not a directory");
         std::vector<std::string> paths;
         for (const auto &e : fs::directory_iterator(dir))
             if (e.path().extension() == ".safetensors") paths.push_back(e.path().string());
-        STRIX_CHECK(!paths.empty(), "convert --prebuilt: no *.safetensors in '", dir, "'");
+        FAF_CHECK(!paths.empty(), "convert --prebuilt: no *.safetensors in '", dir, "'");
         std::sort(paths.begin(), paths.end());
         std::string fp;
         for (const std::string &p : paths) {
             files_.push_back(std::make_unique<SafetensorsFile>(p));
             const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
-            STRIX_CHECK(fd >= 0, "convert --prebuilt: open '", p, "' failed: ", std::strerror(errno));
+            FAF_CHECK(fd >= 0, "convert --prebuilt: open '", p, "' failed: ", std::strerror(errno));
             fds_.push_back(fd);
             for (const TensorInfo &ti : files_.back()->tensors()) {
                 auto [it, fresh] = where_.emplace(ti.name, std::make_pair(files_.size() - 1, &ti));
-                STRIX_CHECK(fresh, "convert --prebuilt: duplicate tensor '", ti.name, "'");
+                FAF_CHECK(fresh, "convert --prebuilt: duplicate tensor '", ti.name, "'");
                 const size_t dot = ti.name.rfind('.');
-                STRIX_CHECK(dot != std::string::npos, "convert --prebuilt: tensor '", ti.name,
+                FAF_CHECK(dot != std::string::npos, "convert --prebuilt: tensor '", ti.name,
                             "' missing .{q,scale,minv} suffix");
                 const std::string base = ti.name.substr(0, dot), role = ti.name.substr(dot + 1);
-                STRIX_CHECK(role == "q" || role == "scale" || role == "minv" || role == "su" || role == "sv",
+                FAF_CHECK(role == "q" || role == "scale" || role == "minv" || role == "su" || role == "sv",
                             "convert --prebuilt: unexpected role '", role, "' in '", ti.name, "'");
                 bases_.insert(base);
             }
             uint64_t hlen = 0;
-            STRIX_CHECK(::pread(fd, &hlen, 8, 0) == 8 && hlen < (1ull << 30),
+            FAF_CHECK(::pread(fd, &hlen, 8, 0) == 8 && hlen < (1ull << 30),
                         "convert --prebuilt: bad header length in '", p, "'");
             std::string h(hlen, '\0');
-            STRIX_CHECK(::pread(fd, h.data(), hlen, 8) == (ssize_t)hlen, "convert --prebuilt: short header read in '", p,
+            FAF_CHECK(::pread(fd, h.data(), hlen, 8) == (ssize_t)hlen, "convert --prebuilt: short header read in '", p,
                         "'");
             fp += fs::path(p).filename().string() + ":" + std::to_string(files_.back()->file_size()) + ":" + h;
         }
-        fingerprint_ = hex64(strix_hash64(fp.data(), fp.size()));
+        fingerprint_ = hex64(faf_hash64(fp.data(), fp.size()));
         for (const std::string &b : bases_) {
             const bool qg = where_.count(b + ".q") && where_.count(b + ".scale") && where_.count(b + ".minv");
             const bool h4 = where_.count(b + ".q") && where_.count(b + ".su") && where_.count(b + ".sv");
-            STRIX_CHECK(qg || h4, "convert --prebuilt: incomplete component set for '", b,
+            FAF_CHECK(qg || h4, "convert --prebuilt: incomplete component set for '", b,
                         "' (need .q/.scale/.minv, or .q/.su/.sv for HT4)");
         }
         const std::string meta_path = dir + "/calib_meta.json";
         if (fs::exists(meta_path)) {
             FILE *f = std::fopen(meta_path.c_str(), "rb");
-            STRIX_CHECK(f != nullptr, "convert --prebuilt: can't open '", meta_path, "'");
+            FAF_CHECK(f != nullptr, "convert --prebuilt: can't open '", meta_path, "'");
             char buf[65536];
             size_t r = std::fread(buf, 1, sizeof buf, f);
             std::fclose(f);
@@ -351,11 +351,11 @@ public:
 private:
     void load_comp(const std::string &name, Dtype expect_dt, void *dst, size_t expect_bytes) const {
         auto it = where_.find(name);
-        STRIX_CHECK(it != where_.end(), "convert --prebuilt: missing '", name, "'");
+        FAF_CHECK(it != where_.end(), "convert --prebuilt: missing '", name, "'");
         const TensorInfo &ti = *it->second.second;
-        STRIX_CHECK(ti.dtype == expect_dt, "convert --prebuilt: '", name, "' has dtype ", dtype_name(ti.dtype),
+        FAF_CHECK(ti.dtype == expect_dt, "convert --prebuilt: '", name, "' has dtype ", dtype_name(ti.dtype),
                     ", expected ", dtype_name(expect_dt));
-        STRIX_CHECK(ti.byte_length == expect_bytes, "convert --prebuilt: '", name, "' has ", ti.byte_length,
+        FAF_CHECK(ti.byte_length == expect_bytes, "convert --prebuilt: '", name, "' has ", ti.byte_length,
                     " bytes, expected ", expect_bytes);
         const int fd = fds_[it->second.first];
         io::pread_all(fd, dst, expect_bytes, ti.byte_offset, "convert --prebuilt: pread of '" + name + "'");
@@ -399,9 +399,9 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec, bool ht4_allow
         const std::string part = spec.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
         at = comma == std::string::npos ? spec.size() + 1 : comma + 1;
         const size_t eq = part.find('=');
-        STRIX_CHECK(eq != std::string::npos, "convert --layout: '", part, "' is not class=format (in '", spec, "')");
+        FAF_CHECK(eq != std::string::npos, "convert --layout: '", part, "' is not class=format (in '", spec, "')");
         const std::string cls = part.substr(0, eq), fmt = part.substr(eq + 1);
-        STRIX_CHECK(fmt.empty() || (fmt[0] != 'w' && fmt[0] != 'g'), "convert --layout: '", part,
+        FAF_CHECK(fmt.empty() || (fmt[0] != 'w' && fmt[0] != 'g'), "convert --layout: '", part,
                     "' - calibrated formats (w/g) need calibration statistics; the converter doesn't take them yet");
         QFmt q;
         if (cls == "embed" && fmt == "bf16") {
@@ -412,17 +412,17 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec, bool ht4_allow
         } else {
             const bool ok = fmt.size() >= 4 && fmt[0] == 'q' &&
                             (fmt[1] == '4' || fmt[1] == '5' || fmt[1] == '6' || fmt[1] == '8') && fmt[2] == 'g';
-            STRIX_CHECK(ok, "convert --layout: format '", fmt, "' in '", part, "', expected q<4|5|6|8>g<32|64|128>");
+            FAF_CHECK(ok, "convert --layout: format '", fmt, "' in '", part, "', expected q<4|5|6|8>g<32|64|128>");
             q.bits = fmt[1] - '0';
             q.G = std::stoll(fmt.substr(3));
-            STRIX_CHECK(q4_group_size_supported(q.G), "convert --layout: group size ", q.G, " in '", part,
+            FAF_CHECK(q4_group_size_supported(q.G), "convert --layout: group size ", q.G, " in '", part,
                         "' unsupported (32, 64 or 128)");
         }
         if (q.ht4) {
             const bool ok_cls = cls == "gdn_in" || cls == "gdn_out" || cls == "attn_qkv" || cls == "attn_o" ||
                                 cls == "sh_gu" || cls == "sh_down" ||
                                 (ht4_allows_experts && (cls == "exp_gu" || cls == "exp_down"));
-            STRIX_CHECK(ok_cls, "convert --layout: ", cls, "=ht4 unsupported - HT4 kernels cover the dense projections "
+            FAF_CHECK(ok_cls, "convert --layout: ", cls, "=ht4 unsupported - HT4 kernels cover the dense projections "
                         "(gdn_in gdn_out attn_qkv attn_o sh_gu sh_down)",
                         ht4_allows_experts ? " and the routed experts (exp_gu exp_down)" : "");
         }
@@ -430,13 +430,13 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec, bool ht4_allow
             def = q;
             continue;
         }
-        STRIX_CHECK(std::find_if(std::begin(kLayoutClasses), std::end(kLayoutClasses),
+        FAF_CHECK(std::find_if(std::begin(kLayoutClasses), std::end(kLayoutClasses),
                                  [&](const char *c) { return cls == c; }) != std::end(kLayoutClasses),
                     "convert --layout: unknown class '", cls, "' (router stays BF16; classes: exp_gu exp_down sh_gu ",
                     "sh_down gdn_in gdn_out attn_qkv attn_o hc_down hc_up ple_kv lm_head mtp_fc embed)");
-        STRIX_CHECK(by.emplace(cls, q).second, "convert --layout: class '", cls, "' given twice");
+        FAF_CHECK(by.emplace(cls, q).second, "convert --layout: class '", cls, "' given twice");
     }
-    STRIX_CHECK(def.has_value(), "convert --layout '", spec, "' has no default=");
+    FAF_CHECK(def.has_value(), "convert --layout '", spec, "' has no default=");
     for (const char *c : kLayoutClasses) {
         if (std::string(c) == "embed") {
             by.emplace(c, QFmt{16, 0});  // embed defaults to BF16
@@ -445,15 +445,15 @@ std::map<std::string, QFmt> parse_layout(const std::string &spec, bool ht4_allow
         }
     }
     for (const char *c : {"exp_gu", "exp_down"})
-        STRIX_CHECK(by[c].bits == 4 || (by[c].bits == 5 && by[c].G >= 32) || by[c].bits == 8, "convert --layout: ",
+        FAF_CHECK(by[c].bits == 4 || (by[c].bits == 5 && by[c].G >= 32) || by[c].bits == 8, "convert --layout: ",
                     c, "=", by[c].str(),
                     " - the experts gather/combine kernels take Q4, Q5 or Q8; Q6 is available for the dense classes ",
                     "(and Q8 also for the HC mixes)");
     for (const char *c : {"hc_down", "hc_up"})
-        STRIX_CHECK(by[c].bits != 6 && by[c].bits != 5, "convert --layout: ", c, "=", by[c].str(),
+        FAF_CHECK(by[c].bits != 6 && by[c].bits != 5, "convert --layout: ", c, "=", by[c].str(),
                     " - no Q5 / Q6 kernel for the HC mixes yet (Q5 / Q6 are available for the dense projections: ",
                     "gdn_in gdn_out attn_qkv attn_o sh_gu sh_down ple_kv lm_head mtp_fc)");
-    STRIX_CHECK(by["embed"].bits == 16 || by["embed"].bits == 8,
+    FAF_CHECK(by["embed"].bits == 16 || by["embed"].bits == 8,
                 "convert --layout: embed=", by["embed"].str(), " unsupported (expected bf16 or q8g<32|64|128>)");
     return by;
 }
@@ -477,8 +477,8 @@ public:
 
     const TensorInfo &need(const std::string &name, Dtype dt) {
         const TensorInfo &ti = src_.info(name);
-        STRIX_CHECK(ti.dtype == dt, "convert: '", name, "' is ", dtype_name(ti.dtype), ", expected ", dtype_name(dt));
-        STRIX_CHECK(used.insert(name).second, "convert: '", name, "' planned twice");
+        FAF_CHECK(ti.dtype == dt, "convert: '", name, "' is ", dtype_name(ti.dtype), ", expected ", dtype_name(dt));
+        FAF_CHECK(used.insert(name).second, "convert: '", name, "' planned twice");
         return ti;
     }
     void add(ConvertStep s, int64_t unit) {
@@ -510,7 +510,7 @@ public:
     }
     void quant_single(const std::string &name, const std::string &cls, int64_t unit) {
         const TensorInfo &ti = need(name, Dtype::BF16);
-        STRIX_CHECK(ti.shape.size() == 2, "convert: '", name, "' has shape ", shape_str(ti.shape), ", expected [N, K]");
+        FAF_CHECK(ti.shape.size() == 2, "convert: '", name, "' has shape ", shape_str(ti.shape), ", expected [N, K]");
         ConvertStep s;
         s.out.name = name, s.out.shape = ti.shape;
         set_q(s, cls, unit);
@@ -521,7 +521,7 @@ public:
     // The routed experts alone, stacked [E*n, K] (the shared expert goes separately).
     void experts_only(const std::string &name, const std::string &part, const std::string &cls, int64_t unit) {
         const TensorInfo &ti = need(part, Dtype::BF16);
-        STRIX_CHECK(ti.shape.size() == 3, "convert: '", part, "' has shape ", shape_str(ti.shape), ", expected [E, n, K]");
+        FAF_CHECK(ti.shape.size() == 3, "convert: '", part, "' has shape ", shape_str(ti.shape), ", expected [E, n, K]");
         ConvertStep s;
         s.out.name = name, s.out.shape = {ti.shape[0] * ti.shape[1], ti.shape[2]}, s.out.experts = ti.shape[0];
         s.out.parts.push_back({part, 0, ti.shape[0] * ti.shape[1]});
@@ -585,7 +585,7 @@ public:
         const TensorInfo &td = need(down, Dtype::BF16), &tu = need(up, Dtype::BF16);
         const TensorInfo &tn = src_.info(norm);
         const int64_t r = td.shape.at(0), n4 = td.shape.at(1);
-        STRIX_CHECK(td.shape.size() == 2 && tn.shape == std::vector<int64_t>{n4} &&
+        FAF_CHECK(td.shape.size() == 2 && tn.shape == std::vector<int64_t>{n4} &&
                         tu.shape == (std::vector<int64_t>{n4, r}),
                     "convert: hyper-connection '", p, "': down ", shape_str(td.shape), ", up ", shape_str(tu.shape),
                     ", hc_norm ", shape_str(tn.shape), " don't fit together");
@@ -597,7 +597,7 @@ public:
         int64_t rows = r;
         if (inject) {
             const TensorInfo &ti = need(inj, Dtype::BF16);
-            STRIX_CHECK(ti.shape.size() == 2 && ti.shape[1] == n4, "convert: '", inj, "' has shape ",
+            FAF_CHECK(ti.shape.size() == 2 && ti.shape[1] == n4, "convert: '", inj, "' has shape ",
                         shape_str(ti.shape), ", expected [H, ", n4, "]");
             s.out.parts.push_back({inj, r, ti.shape[0]});
             s.sources[1] = inj;
@@ -616,7 +616,7 @@ public:
     }
     void layer(const std::string &P, int64_t unit) {
         const bool full = src_.has(P + "self_attn.q_proj.weight");
-        STRIX_CHECK(full || src_.has(P + "linear_attn.in_proj_qkv.weight"), "convert: layer '", P,
+        FAF_CHECK(full || src_.has(P + "linear_attn.in_proj_qkv.weight"), "convert: layer '", P,
                     "' has neither self_attn.q_proj nor linear_attn.in_proj_qkv");
         const std::string M = P + "mlp.";
         for (const MergeGroup &g :
@@ -680,9 +680,9 @@ int64_t count_layers(const Source &src) {
     int64_t n = 0;
     for (const std::string &name : src.names())
         if (name.rfind(pre, 0) == 0) n = std::max<int64_t>(n, std::stoll(name.substr(pre.size())) + 1);
-    STRIX_CHECK(n >= 1, "convert: no decoder layers ('", pre, "N.') in the checkpoint");
+    FAF_CHECK(n >= 1, "convert: no decoder layers ('", pre, "N.') in the checkpoint");
     for (int64_t i = 0; i < n; ++i)
-        STRIX_CHECK(src.has(pre + std::to_string(i) + ".attn_hyper_connection.hc_norm.weight"), "convert: layer ", i,
+        FAF_CHECK(src.has(pre + std::to_string(i) + ".attn_hyper_connection.hc_norm.weight"), "convert: layer ", i,
                     " of ", n, " is missing (no attn_hyper_connection.hc_norm)");
     return n;
 }
@@ -696,7 +696,7 @@ ConvertPlan make_plan(const Source &src, const ConvertOptions &opt, const detail
     if (layers.empty())
         for (int64_t i = 0; i < p.plan.layers_total; ++i) layers.push_back(i);
     for (int64_t l : layers)
-        STRIX_CHECK(l >= 0 && l < p.plan.layers_total, "convert: layer ", l, " requested, the checkpoint has ",
+        FAF_CHECK(l >= 0 && l < p.plan.layers_total, "convert: layer ", l, " requested, the checkpoint has ",
                     p.plan.layers_total);
     const std::string lm = "model.language_model.";
     if (opt.globals) {
@@ -725,7 +725,7 @@ ConvertPlan make_plan(const Source &src, const ConvertOptions &opt, const detail
             if (!p.used.count(n) && !skipped.count(n)) unknown.push_back(n);
         std::string list;
         for (size_t i = 0; i < unknown.size() && i < 10; ++i) list += "\n  " + unknown[i];
-        STRIX_CHECK(unknown.empty(), "convert: ", unknown.size(), " checkpoint tensors aren't in the conversion plan",
+        FAF_CHECK(unknown.empty(), "convert: ", unknown.size(), " checkpoint tensors aren't in the conversion plan",
                     " (plan_conversion lists what goes in):", list);
     }
     p.plan.shared_split = p.shared_split;
@@ -767,7 +767,7 @@ template <typename W> constexpr int64_t code_bytes(int64_t K) {
 template <typename W, typename In>
 void quantize_rows(const In *src, int64_t n, W &out, int64_t row0, int threads) {
     const int64_t K = out.K, G = out.G, gpr = K / G;
-    STRIX_CHECK(row0 >= 0 && n >= 0 && row0 + n <= out.N, "quantize_rows: rows [", row0, ", ", row0 + n,
+    FAF_CHECK(row0 >= 0 && n >= 0 && row0 + n <= out.N, "quantize_rows: rows [", row0, ", ", row0 + n,
                 ") outside ", out.N);
     const int nt = (int)std::max<int64_t>(1, std::min<int64_t>(threads, n));
     std::vector<std::thread> pool;
@@ -946,7 +946,7 @@ struct VisionTensor {
 // an error below, and the loader later reads only this file.
 std::vector<VisionTensor> vision_expected(const VisionDims &vd) {
     const auto pos = [&](int64_t v, const char *what) {
-        STRIX_CHECK(v > 0, "convert --vision: ", what, " = ", v, ", expected > 0 (from config.json vision_config)");
+        FAF_CHECK(v > 0, "convert --vision: ", what, " = ", v, ", expected > 0 (from config.json vision_config)");
     };
     pos(vd.depth, "depth");
     pos(vd.hidden_size, "hidden_size");
@@ -958,9 +958,9 @@ std::vector<VisionTensor> vision_expected(const VisionDims &vd) {
     pos(vd.spatial_merge_size, "spatial_merge_size");
     pos(vd.out_hidden_size, "out_hidden_size");
     pos(vd.num_position_embeddings, "num_position_embeddings");
-    STRIX_CHECK(vd.hidden_size % vd.num_heads == 0, "convert --vision: hidden_size ", vd.hidden_size,
+    FAF_CHECK(vd.hidden_size % vd.num_heads == 0, "convert --vision: hidden_size ", vd.hidden_size,
                 " is not a multiple of num_heads ", vd.num_heads);
-    STRIX_CHECK(vd.hidden_act == "gelu_pytorch_tanh", "convert --vision: hidden_act '", vd.hidden_act,
+    FAF_CHECK(vd.hidden_act == "gelu_pytorch_tanh", "convert --vision: hidden_act '", vd.hidden_act,
                 "' - only gelu_pytorch_tanh is known for this tower; a different activation needs a new spec");
     const int64_t h = vd.hidden_size, inter = vd.intermediate_size;
     const int64_t m2 = vd.spatial_merge_size * vd.spatial_merge_size;
@@ -1000,9 +1000,9 @@ std::vector<FafTensor> plan_vision(const Source &src, const VisionDims &vd) {
     std::vector<FafTensor> out;
     for (const VisionTensor &e : vision_expected(vd)) {
         const TensorInfo &ti = src.info(e.name);  // throws, naming the checkpoint, if absent
-        STRIX_CHECK(ti.dtype == Dtype::BF16, "convert --vision: '", e.name, "' is ", dtype_name(ti.dtype),
+        FAF_CHECK(ti.dtype == Dtype::BF16, "convert --vision: '", e.name, "' is ", dtype_name(ti.dtype),
                     ", expected BF16");
-        STRIX_CHECK(ti.shape == e.shape, "convert --vision: '", e.name, "' has shape ", shape_str(ti.shape),
+        FAF_CHECK(ti.shape == e.shape, "convert --vision: '", e.name, "' has shape ", shape_str(ti.shape),
                     ", config.json vision_config implies ", shape_str(e.shape));
         FafTensor t;
         t.name = e.name, t.encoding = FafEncoding::BF16, t.shape = e.shape;
@@ -1015,7 +1015,7 @@ std::vector<FafTensor> plan_vision(const Source &src, const VisionDims &vd) {
         if (n.rfind("model.visual.", 0) == 0 && !expected.count(n)) extra.push_back(n);
     std::string list;
     for (size_t i = 0; i < extra.size() && i < 10; ++i) list += "\n  " + extra[i];
-    STRIX_CHECK(extra.empty(), "convert --vision: ", extra.size(),
+    FAF_CHECK(extra.empty(), "convert --vision: ", extra.size(),
                 " checkpoint vision tensors aren't in the tower spec (vision_expected lists what must be there):",
                 list);
     return out;
@@ -1027,7 +1027,7 @@ std::vector<FafTensor> plan_vision(const Source &src, const VisionDims &vd) {
 // then renamed.
 void write_vision_faf(const Source &src, const ConvertOptions &opt, const detail::ConvertArchSpec &spec,
                       Log &log, int threads, ConvertResult &res) {
-    STRIX_CHECK(!opt.vision_config_json.empty(),
+    FAF_CHECK(!opt.vision_config_json.empty(),
                 "convert --vision: vision_config_json is empty - the new file's index must carry the tower config");
     const std::string final_path = opt.out_dir + "/vision.faf", partial = final_path + ".partial";
     std::vector<FafTensor> tensors = plan_vision(src, opt.vision_dims);
@@ -1069,9 +1069,9 @@ void write_vision_faf(const Source &src, const ConvertOptions &opt, const detail
     writer.finish();
     {
         const FafFile check(partial);
-        STRIX_CHECK(check.tensors().size() == tensors.size(), "convert --vision: the written file has ",
+        FAF_CHECK(check.tensors().size() == tensors.size(), "convert --vision: the written file has ",
                     check.tensors().size(), " tensors, planned ", tensors.size());
-        STRIX_CHECK(check.meta("kind") == "vision", "convert --vision: kind metadata ", check.meta("kind"));
+        FAF_CHECK(check.meta("kind") == "vision", "convert --vision: kind metadata ", check.meta("kind"));
         check.verify_hashes(threads);
     }
     if (const int fd = ::open(partial.c_str(), O_RDONLY | O_CLOEXEC); fd >= 0) {  // don't leave it cached
@@ -1106,18 +1106,18 @@ namespace detail {
 
 ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpec &spec) {
     const auto t0 = Clock::now();
-    STRIX_CHECK(!opt.src_dir.empty() && (!opt.out_dir.empty() || opt.plan_only), "convert: src_dir and out_dir needed");
+    FAF_CHECK(!opt.src_dir.empty() && (!opt.out_dir.empty() || opt.plan_only), "convert: src_dir and out_dir needed");
     const std::string layout = layout_str(parse_layout(opt.layout, spec.ht4_allows_experts));  // validates before any work
-    STRIX_CHECK(!opt.git.empty(), "convert: the converter's git hash is required (recorded in the file)");
+    FAF_CHECK(!opt.git.empty(), "convert: the converter's git hash is required (recorded in the file)");
     const int threads = opt.threads > 0 ? opt.threads : (int)std::max(1u, std::thread::hardware_concurrency());
     Log log(opt.console, t0);
     ConvertResult res;
     if (opt.tower_only) {
-        STRIX_CHECK(opt.vision, "convert --tower-only: the tower file is exactly what --vision writes, "
+        FAF_CHECK(opt.vision, "convert --tower-only: the tower file is exactly what --vision writes, "
                     "set both (or run the full conversion with --vision)");
-        STRIX_CHECK(!opt.plan_only, "convert --tower-only --plan: --plan already logs the tower's tensors");
+        FAF_CHECK(!opt.plan_only, "convert --tower-only --plan: --plan already logs the tower's tensors");
         const std::string vpath = opt.out_dir + "/vision.faf";
-        STRIX_CHECK(!fs::exists(vpath), "convert --tower-only: '", vpath, "' already exists - remove it "
+        FAF_CHECK(!fs::exists(vpath), "convert --tower-only: '", vpath, "' already exists - remove it "
                     "first (the converter never overwrites a finished file)");
         fs::create_directories(opt.out_dir);
         Source tsrc(opt.src_dir);
@@ -1130,10 +1130,10 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
     }
     const std::string final_path = opt.out_dir + "/weights.faf", partial = final_path + ".partial";
     if (!opt.plan_only) {
-        STRIX_CHECK(!fs::exists(final_path), "convert: '", final_path,
+        FAF_CHECK(!fs::exists(final_path), "convert: '", final_path,
                     "' already exists - remove it first (the converter never overwrites a finished file)");
         if (opt.vision)
-            STRIX_CHECK(!fs::exists(opt.out_dir + "/vision.faf"), "convert: '", opt.out_dir,
+            FAF_CHECK(!fs::exists(opt.out_dir + "/vision.faf"), "convert: '", opt.out_dir,
                         "/vision.faf' already exists - remove it first (the converter never overwrites a finished file)");
         const bool fresh = !fs::exists(opt.out_dir);
         fs::create_directories(opt.out_dir);
@@ -1154,7 +1154,7 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
     }
     std::string mtp_source;
     if (!opt.mtp_from.empty()) {
-        STRIX_CHECK(opt.mtp, "convert: --mtp-from with --no-mtp - nothing would use it");
+        FAF_CHECK(opt.mtp, "convert: --mtp-from with --no-mtp - nothing would use it");
         const auto [fp, n] = src.override_mtp(opt.mtp_from);
         mtp_source = opt.mtp_from + " (fingerprint " + fp + ", " + std::to_string(n) + " tensors)";
         log("  mtp.* override: %s", mtp_source.c_str());
@@ -1279,7 +1279,7 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
         const FafTensor &planned = writer.tensors()[si];
 
         if (s.op == ConvertOp::HT4Import) {
-            STRIX_CHECK(prebuilt && prebuilt->has(s.out.name), "convert: HT4 tensor '", s.out.name,
+            FAF_CHECK(prebuilt && prebuilt->has(s.out.name), "convert: HT4 tensor '", s.out.name,
                         "' has no prebuilt .q/.su/.sv in --prebuilt dir");
             const int64_t N = s.out.shape[0], K = s.out.shape[1], E = std::max<int64_t>(s.out.experts, 1);
             std::vector<uint8_t> q((size_t)(N * K / 2));
@@ -1364,16 +1364,16 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
             }
           };
           if (planned.encoding == FafEncoding::Q8RowMajor || planned.encoding == FafEncoding::Q8ChunkMajor) {
-              STRIX_CHECK((planned.encoding == FafEncoding::Q8ChunkMajor) == (s.op == ConvertOp::Q4ChunkMajor),
+              FAF_CHECK((planned.encoding == FafEncoding::Q8ChunkMajor) == (s.op == ConvertOp::Q4ChunkMajor),
                           "convert: '", s.out.name, "': chunk-major encoding ", faf_encoding_name(planned.encoding),
                           " for op ", convert_op_name(s.op));
               quantize_step(Q8Weight{});
           } else if (planned.encoding == FafEncoding::Q6RowMajor) {
-              STRIX_CHECK(s.op != ConvertOp::Q4ChunkMajor, "convert: '", s.out.name, "': Q6 has no chunk-major form (op ",
+              FAF_CHECK(s.op != ConvertOp::Q4ChunkMajor, "convert: '", s.out.name, "': Q6 has no chunk-major form (op ",
                           convert_op_name(s.op), ")");
               quantize_step(Q6Weight{});
           } else if (planned.encoding == FafEncoding::Q5RowMajor) {
-              STRIX_CHECK(s.op != ConvertOp::Q4ChunkMajor, "convert: '", s.out.name, "': Q5 has no chunk-major form (op ",
+              FAF_CHECK(s.op != ConvertOp::Q4ChunkMajor, "convert: '", s.out.name, "': Q5 has no chunk-major form (op ",
                           convert_op_name(s.op), ")");
               quantize_step(Q5Weight{});
           } else {
@@ -1387,7 +1387,7 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
                 src.read(n, 0, ti.byte_length, b.data() + at);
                 at += ti.byte_length;
             }
-            STRIX_CHECK(at == b.size(), "convert: '", s.out.name, "' got ", at, " bytes, planned ", b.size());
+            FAF_CHECK(at == b.size(), "convert: '", s.out.name, "' got ", at, " bytes, planned ", b.size());
             writer.write(si, FafRole::Data, b.data(), b.size());
         } else if (s.op == ConvertOp::F32Widen) {
             const std::vector<float> f = src.read_f32(s.sources[0]);
@@ -1435,7 +1435,7 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
         const auto unused = prebuilt->unconsumed();
         std::string list;
         for (size_t i = 0; i < unused.size() && i < 10; ++i) list += "\n  " + unused[i];
-        STRIX_CHECK(unused.empty(), "convert --prebuilt: ", unused.size(),
+        FAF_CHECK(unused.empty(), "convert --prebuilt: ", unused.size(),
                     " prebuilt base tensors were not consumed by any step (name mismatch or unsupported op):", list);
     }
 
@@ -1448,7 +1448,7 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
     const auto tv = Clock::now();
     {
         const FafFile check(partial);
-        STRIX_CHECK(check.tensors().size() == plan.steps.size(), "convert: the written file has ",
+        FAF_CHECK(check.tensors().size() == plan.steps.size(), "convert: the written file has ",
                     check.tensors().size(), " tensors, planned ", plan.steps.size());
         check.verify_hashes(threads);
     }
@@ -1469,4 +1469,4 @@ ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpe
 }
 
 }  // namespace detail
-}  // namespace strix
+}  // namespace faf

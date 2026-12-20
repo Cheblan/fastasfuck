@@ -11,7 +11,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -53,7 +53,7 @@ const char *placeholder(ConfigOption::Kind k) {
 std::string expand_tilde(const std::string &path, const std::string &where) {
     if (path != "~" && !(path.size() >= 2 && path[0] == '~' && path[1] == '/')) return path;
     const char *home = std::getenv("HOME");
-    STRIX_CHECK(home != nullptr && home[0] == '/', where, ": cannot expand '~' in '", path,
+    FAF_CHECK(home != nullptr && home[0] == '/', where, ": cannot expand '~' in '", path,
                 "' (HOME is unset or not an absolute path)");
     std::string h(home);
     while (h.size() > 1 && h.back() == '/') h.pop_back();
@@ -65,21 +65,21 @@ std::string expand_tilde(const std::string &path, const std::string &where) {
 }  // namespace
 
 ServerSettings::ServerSettings(std::vector<ConfigOption> options) : options_(std::move(options)) {
-    STRIX_CHECK(!options_.empty(), "ServerSettings: empty option table");
+    FAF_CHECK(!options_.empty(), "ServerSettings: empty option table");
     settings_.reserve(options_.size());
     for (size_t i = 0; i < options_.size(); ++i) {
         const ConfigOption &o = options_[i];
-        STRIX_CHECK(!o.name.empty() && o.name.find_first_of(" \t=#") == std::string::npos && o.name.rfind("--", 0) != 0,
+        FAF_CHECK(!o.name.empty() && o.name.find_first_of(" \t=#") == std::string::npos && o.name.rfind("--", 0) != 0,
                     "ServerSettings: option ", i, " has a bad name '", o.name, "' (expected a flag name without --)");
-        STRIX_CHECK(o.name != "config" && o.name != "print-config" && o.name != "help",
+        FAF_CHECK(o.name != "config" && o.name != "print-config" && o.name != "help",
                     "ServerSettings: option name '", o.name, "' is reserved for the command line");
         for (size_t j = 0; j < i; ++j)
-            STRIX_CHECK(options_[j].name != o.name, "ServerSettings: option '", o.name, "' is in the table twice");
+            FAF_CHECK(options_[j].name != o.name, "ServerSettings: option '", o.name, "' is in the table twice");
         if (o.kind == ConfigOption::Kind::Int || o.kind == ConfigOption::Kind::Number)
-            STRIX_CHECK(o.lo <= o.hi, "ServerSettings: option '", o.name, "' has range [", o.lo, ", ", o.hi, "]");
-        STRIX_CHECK(!o.help.empty(), "ServerSettings: option '", o.name, "' has no help text");
+            FAF_CHECK(o.lo <= o.hi, "ServerSettings: option '", o.name, "' has range [", o.lo, ", ", o.hi, "]");
+        FAF_CHECK(!o.help.empty(), "ServerSettings: option '", o.name, "' has no help text");
         if (!o.alias_for.empty())
-            STRIX_CHECK(o.alias_for != o.name, "ServerSettings: option '", o.name, "' aliases itself");
+            FAF_CHECK(o.alias_for != o.name, "ServerSettings: option '", o.name, "' aliases itself");
         validate(i, o.default_value, "the default of '" + o.name + "'");
         settings_.push_back({o.default_value, "default"});
     }
@@ -92,7 +92,7 @@ size_t ServerSettings::index(const std::string &name, const char *caller) const 
             return i;
         }
     }
-    STRIX_FAIL("ServerSettings::", caller, ": no option '", name, "' in the table");
+    FAF_FAIL("ServerSettings::", caller, ": no option '", name, "' in the table");
 }
 
 void ServerSettings::validate(size_t i, const std::string &value, const std::string &where) const {
@@ -102,26 +102,26 @@ void ServerSettings::validate(size_t i, const std::string &value, const std::str
     case ConfigOption::Kind::Int: parse_int(value, what, (long long)o.lo, (long long)o.hi); break;
     case ConfigOption::Kind::Number: parse_double(value, what, o.lo, o.hi); break;
     case ConfigOption::Kind::OnOff:
-        STRIX_CHECK(value == "on" || value == "off", what, " = '", value, "'; expected on or off");
+        FAF_CHECK(value == "on" || value == "off", what, " = '", value, "'; expected on or off");
         break;
     case ConfigOption::Kind::AutoOnOff:
-        STRIX_CHECK(value == "auto" || value == "on" || value == "off", what, " = '", value, "'; expected auto, on or off");
+        FAF_CHECK(value == "auto" || value == "on" || value == "off", what, " = '", value, "'; expected auto, on or off");
         break;
     case ConfigOption::Kind::Path:
     case ConfigOption::Kind::PathOrOff:
     case ConfigOption::Kind::Text:
     case ConfigOption::Kind::TextOrOff:
-        STRIX_CHECK(!value.empty(), what, " is empty; expected ",
+        FAF_CHECK(!value.empty(), what, " is empty; expected ",
                     (o.kind == ConfigOption::Kind::Text || o.kind == ConfigOption::Kind::TextOrOff) ? "text" : o.kind == ConfigOption::Kind::Path ? "a path" : "a path or off");
         break;
     }
 }
 
 void ServerSettings::load_file(const std::string &raw_path) {
-    STRIX_CHECK(!raw_path.empty(), "ServerSettings::load_file: empty path");
+    FAF_CHECK(!raw_path.empty(), "ServerSettings::load_file: empty path");
     const std::string path = expand_tilde(raw_path, "config file");
     std::ifstream f(path);
-    STRIX_CHECK(f.good(), "config file '", path, "': can't open it for reading");
+    FAF_CHECK(f.good(), "config file '", path, "': can't open it for reading");
     std::vector<std::string> seen_at(options_.size());  // "LINE" where each key was set
     std::string raw;
     for (int line = 1; std::getline(f, raw); ++line) {
@@ -130,25 +130,25 @@ void ServerSettings::load_file(const std::string &raw_path) {
         const std::string s = trim(hash == std::string::npos ? raw : raw.substr(0, hash));
         if (s.empty()) continue;
         const size_t eq = s.find('=');
-        STRIX_CHECK(eq != std::string::npos, where, ": '", s, "' has no '='; expected key = value");
+        FAF_CHECK(eq != std::string::npos, where, ": '", s, "' has no '='; expected key = value");
         const std::string key = trim(s.substr(0, eq)), value = trim(s.substr(eq + 1));
-        STRIX_CHECK(!key.empty(), where, ": no key before '='; expected key = value");
-        STRIX_CHECK(key != "mtp-vocab", where,
+        FAF_CHECK(!key.empty(), where, ": no key before '='; expected key = value");
+        FAF_CHECK(key != "mtp-vocab", where,
                     ": option 'mtp-vocab' has been removed; use 'mtp-vocab-filter' instead "
                     "(e.g. 'en', 'en+ru', 'en+eu', 'en+ja', or 'all'). See docs/CONFIGURATION.md");
         size_t i = 0;
         while (i < options_.size() && options_[i].name != key) ++i;
-        STRIX_CHECK(i < options_.size(), where, ": unknown key '", key, "'",
+        FAF_CHECK(i < options_.size(), where, ": unknown key '", key, "'",
                     key.rfind("--", 0) == 0 ? " (keys are flag names without --)" : "", "; see fastasfuck_server --help");
         const size_t target_i = options_[i].alias_for.empty() ? i : index(options_[i].alias_for, "load_file");
-        STRIX_CHECK(seen_at[target_i].empty(), where, ": duplicate key '", key, "', already set on line ", seen_at[target_i]);
-        STRIX_CHECK(!value.empty(), where, ": ", key, " has an empty value; expected ", placeholder(options_[target_i].kind));
+        FAF_CHECK(seen_at[target_i].empty(), where, ": duplicate key '", key, "', already set on line ", seen_at[target_i]);
+        FAF_CHECK(!value.empty(), where, ": ", key, " has an empty value; expected ", placeholder(options_[target_i].kind));
         validate(target_i, value, where);
         const ConfigOption::Kind k = options_[target_i].kind;
         std::string resolved = value;
         if (k == ConfigOption::Kind::Path || (k == ConfigOption::Kind::PathOrOff && value != "off")) {
             resolved = expand_tilde(value, where + ": " + key);
-            STRIX_CHECK(resolved[0] == '/', where, ": ", key, " = '", value,
+            FAF_CHECK(resolved[0] == '/', where, ": ", key, " = '", value,
                         "' is relative; expected an absolute path or ~/... (a file's paths can't depend on the working directory)");
         }
         seen_at[target_i] = std::to_string(line);
@@ -156,7 +156,7 @@ void ServerSettings::load_file(const std::string &raw_path) {
         const std::string base = std::filesystem::path(path).filename().string();
         settings_[target_i] = {resolved, (base.empty() ? path : base) + ":" + std::to_string(line)};
     }
-    STRIX_CHECK(f.eof(), "config file '", path, "': read error");
+    FAF_CHECK(f.eof(), "config file '", path, "': read error");
 }
 
 void ServerSettings::load(const std::vector<std::string> &args) {
@@ -166,7 +166,7 @@ void ServerSettings::load(const std::vector<std::string> &args) {
     for (size_t a = 0; a < args.size(); ++a) {
         const std::string &k = args[a];
         if (k == "--print-config") {
-            STRIX_CHECK(!print_config_, "command line: --print-config given twice");
+            FAF_CHECK(!print_config_, "command line: --print-config given twice");
             print_config_ = true;
             continue;
         }
@@ -174,24 +174,24 @@ void ServerSettings::load(const std::vector<std::string> &args) {
             help_ = true;
             continue;
         }
-        STRIX_CHECK(k.rfind("--", 0) == 0 && k.size() > 2, "command line: '", k,
+        FAF_CHECK(k.rfind("--", 0) == 0 && k.size() > 2, "command line: '", k,
                     "' where an option was expected (--name value); see fastasfuck_server --help");
-        STRIX_CHECK(a + 1 < args.size(), "command line: ", k, " has no value");
+        FAF_CHECK(a + 1 < args.size(), "command line: ", k, " has no value");
         const std::string &v = args[++a];
         const std::string name = k.substr(2);
         if (name == "config") {
-            STRIX_CHECK(!v.empty(), "command line: --config is empty; expected a path");
+            FAF_CHECK(!v.empty(), "command line: --config is empty; expected a path");
             config_paths_.push_back(expand_tilde(v, "command line: --config"));
             continue;
         }
-        STRIX_CHECK(name != "mtp-vocab",
+        FAF_CHECK(name != "mtp-vocab",
                     "command line: option '--mtp-vocab' has been removed; use '--mtp-vocab-filter' instead "
                     "(e.g. 'en', 'en+ru', 'en+eu', 'en+ja', or 'all'). See docs/CONFIGURATION.md");
         size_t i = 0;
         while (i < options_.size() && options_[i].name != name) ++i;
-        STRIX_CHECK(i < options_.size(), "command line: unknown option '", k, "'; see fastasfuck_server --help");
+        FAF_CHECK(i < options_.size(), "command line: unknown option '", k, "'; see fastasfuck_server --help");
         const size_t target_i = options_[i].alias_for.empty() ? i : index(options_[i].alias_for, "load");
-        STRIX_CHECK(!flagged[target_i], "command line: ", k, " given twice (or '", options_[target_i].name, "' already set)");
+        FAF_CHECK(!flagged[target_i], "command line: ", k, " given twice (or '", options_[target_i].name, "' already set)");
         validate(target_i, v, "command line");
         std::string resolved = v;
         const ConfigOption::Kind opt_kind = options_[target_i].kind;
@@ -209,25 +209,25 @@ const ConfigSetting &ServerSettings::setting(const std::string &name) const { re
 
 int64_t ServerSettings::integer(const std::string &name) const {
     const size_t i = index(name, "integer");
-    STRIX_CHECK(options_[i].kind == ConfigOption::Kind::Int, "ServerSettings::integer: '", name, "' isn't an integer option");
+    FAF_CHECK(options_[i].kind == ConfigOption::Kind::Int, "ServerSettings::integer: '", name, "' isn't an integer option");
     return parse_int(settings_[i].value, name, (long long)options_[i].lo, (long long)options_[i].hi);
 }
 
 double ServerSettings::number(const std::string &name) const {
     const size_t i = index(name, "number");
-    STRIX_CHECK(options_[i].kind == ConfigOption::Kind::Number, "ServerSettings::number: '", name, "' isn't a number option");
+    FAF_CHECK(options_[i].kind == ConfigOption::Kind::Number, "ServerSettings::number: '", name, "' isn't a number option");
     return parse_double(settings_[i].value, name, options_[i].lo, options_[i].hi);
 }
 
 bool ServerSettings::on(const std::string &name) const {
     const size_t i = index(name, "on");
-    STRIX_CHECK(options_[i].kind == ConfigOption::Kind::OnOff, "ServerSettings::on: '", name, "' isn't an on|off option");
+    FAF_CHECK(options_[i].kind == ConfigOption::Kind::OnOff, "ServerSettings::on: '", name, "' isn't an on|off option");
     return settings_[i].value == "on";
 }
 
 bool ServerSettings::auto_on(const std::string &name, bool fallback) const {
     const size_t i = index(name, "auto_on");
-    STRIX_CHECK(options_[i].kind == ConfigOption::Kind::AutoOnOff, "ServerSettings::auto_on: '", name,
+    FAF_CHECK(options_[i].kind == ConfigOption::Kind::AutoOnOff, "ServerSettings::auto_on: '", name,
                 "' isn't an auto|on|off option");
     const std::string &v = settings_[i].value;
     return v == "auto" ? fallback : v == "on";
@@ -237,7 +237,7 @@ const std::string &ServerSettings::text(const std::string &name) const {
     static const std::string none;
     const size_t i = index(name, "text");
     const ConfigOption::Kind k = options_[i].kind;
-    STRIX_CHECK(k == ConfigOption::Kind::Path || k == ConfigOption::Kind::PathOrOff || k == ConfigOption::Kind::Text || k == ConfigOption::Kind::TextOrOff,
+    FAF_CHECK(k == ConfigOption::Kind::Path || k == ConfigOption::Kind::PathOrOff || k == ConfigOption::Kind::Text || k == ConfigOption::Kind::TextOrOff,
                 "ServerSettings::text: '", name, "' isn't a path or text option");
     if ((k == ConfigOption::Kind::PathOrOff || k == ConfigOption::Kind::TextOrOff) && settings_[i].value == "off") return none;
     return settings_[i].value;
@@ -273,8 +273,8 @@ std::string ServerSettings::render() const {
     return r.str();
 }
 
-std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
-    STRIX_CHECK(!models_dir.empty(), "strix_server_options: empty models_dir");
+std::vector<ConfigOption> faf_server_options(const std::string &models_dir) {
+    FAF_CHECK(!models_dir.empty(), "faf_server_options: empty models_dir");
     using K = ConfigOption::Kind;
     const ServerConfig server;
     const PromptCache::Options cache;
@@ -471,4 +471,4 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
     };
 }
 
-}  // namespace strix
+}  // namespace faf

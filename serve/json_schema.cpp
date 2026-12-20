@@ -7,7 +7,7 @@
 #include <map>
 #include <set>
 
-namespace strix::json_schema {
+namespace faf::json_schema {
 
 namespace {
 
@@ -285,10 +285,10 @@ private:
     static int64_t length_bound(const json::Value &schema, const char *keyword, const std::string &path) {
         const json::Value *value = schema.find(keyword);
         if (value == nullptr) return -1;
-        STRIX_CHECK(value->is_int(), path, ".", keyword, ": expected a non-negative integer, found ",
+        FAF_CHECK(value->is_int(), path, ".", keyword, ": expected a non-negative integer, found ",
                     json::type_name(value->type()));
         const int64_t bound = value->as_int(cat(path, ".", keyword));
-        STRIX_CHECK(bound >= 0 && bound <= kMaxLengthBound, path, ".", keyword, ": ", bound, " is outside 0..",
+        FAF_CHECK(bound >= 0 && bound <= kMaxLengthBound, path, ".", keyword, ": ", bound, " is outside 0..",
                     kMaxLengthBound, " (structured output enforces a length by counting it out in the grammar, up to ",
                     kMaxLengthBound, ")");
         return bound;
@@ -305,7 +305,7 @@ private:
                 name = target.substr(prefix_text.size());
             }
         }
-        STRIX_CHECK(!container.empty() && !name.empty() && name.find('/') == std::string::npos, path,
+        FAF_CHECK(!container.empty() && !name.empty() && name.find('/') == std::string::npos, path,
                     ".$ref: '", target, "' - supported references are \"#\", \"#/$defs/NAME\" and "
                     "\"#/definitions/NAME\" (definitions at the schema's root)");
         std::string unescaped;  // JSON pointer escapes: ~1 is '/', ~0 is '~'
@@ -321,10 +321,10 @@ private:
         const auto known = definition_rules_.find(key);
         if (known != definition_rules_.end()) return known->second;
         const json::Value *definitions = root_schema_->is_object() ? root_schema_->find(container) : nullptr;
-        STRIX_CHECK(definitions != nullptr && definitions->is_object(), path, ".$ref: '", target, "' - the schema's root has no '",
+        FAF_CHECK(definitions != nullptr && definitions->is_object(), path, ".$ref: '", target, "' - the schema's root has no '",
                     container, "' object");
         const json::Value *definition = definitions->find(unescaped);
-        STRIX_CHECK(definition != nullptr, path, ".$ref: '", target, "' - no definition '", unescaped, "' in the root's '",
+        FAF_CHECK(definition != nullptr, path, ".$ref: '", target, "' - no definition '", unescaped, "' in the root's '",
                     container, "'");
         const std::string definition_path = cat(root_path_, ".", container, ".", unescaped);
         const int rule = grammar_.add_rule(cat("n", next_name_++, " ", definition_path));
@@ -338,7 +338,7 @@ private:
         const json::Value *required = schema.find("required");
         const json::Value *additional = schema.find("additionalProperties");
         if (additional != nullptr) {
-            STRIX_CHECK(additional->is_bool(), path, ".additionalProperties: a schema there is not supported (only "
+            FAF_CHECK(additional->is_bool(), path, ".additionalProperties: a schema there is not supported (only "
                         "true or false; found ", json::type_name(additional->type()), ") - its keys couldn't be told "
                         "apart from the listed properties'");
         }
@@ -349,7 +349,7 @@ private:
                     cat(path, ".required[", index, "]")));
         }
         if (properties == nullptr) {
-            STRIX_CHECK(required_names.empty(), path, ".required lists '", *required_names.begin(),
+            FAF_CHECK(required_names.empty(), path, ".required lists '", *required_names.begin(),
                         "' but the schema has no 'properties' to say what it holds");
             if (additional != nullptr && !additional->as_bool(path + ".additionalProperties")) {
                 grammar_.add_alternative(rule, sequence({literal("{"), ref(whitespace()), literal("}")}));
@@ -361,7 +361,7 @@ private:
         const auto &members = properties->as_object(path + ".properties");
         for (const std::string &name : required_names) {
             const bool listed = std::any_of(members.begin(), members.end(), [&](const auto &m) { return m.first == name; });
-            STRIX_CHECK(listed, path, ".required lists '", name, "', which is not in 'properties' (",
+            FAF_CHECK(listed, path, ".required lists '", name, "', which is not in 'properties' (",
                         members.size(), " listed)");
         }
         // first[i]: no member written yet, deciding property i onward; more[i]: at least one written.
@@ -395,25 +395,25 @@ private:
     }
 
     void fill(int rule, const json::Value &schema, const std::string &path, int depth) {
-        STRIX_CHECK(depth <= kMaxSchemaDepth, path, ": the schema nests deeper than ", kMaxSchemaDepth,
+        FAF_CHECK(depth <= kMaxSchemaDepth, path, ": the schema nests deeper than ", kMaxSchemaDepth,
                     " levels (the limit for structured output)");
         if (schema.is_bool()) {
-            STRIX_CHECK(schema.as_bool(path), path, ": the schema is `false` - no value could match it");
+            FAF_CHECK(schema.as_bool(path), path, ": the schema is `false` - no value could match it");
             grammar_.add_alternative(rule, ref(any_value()));
             return;
         }
-        STRIX_CHECK(schema.is_object(), path, ": a schema must be an object or a boolean, found ",
+        FAF_CHECK(schema.is_object(), path, ": a schema must be an object or a boolean, found ",
                     json::type_name(schema.type()));
         std::vector<std::string> constraints;  // enforced keywords present, in the schema's order
         for (const auto &[keyword, value] : schema.as_object(path)) {
             if (kAnnotations.count(keyword)) continue;
-            STRIX_CHECK(kEnforced.count(keyword), path, ": keyword '", keyword, "' is not supported by structured "
+            FAF_CHECK(kEnforced.count(keyword), path, ": keyword '", keyword, "' is not supported by structured "
                         "output - fastasfuck_server can't enforce it while generating (enforced: ", kEnforcedList,
                         "; annotations like description are ignored). Remove it, or check it client-side.");
             if (keyword == "$defs" || keyword == "definitions") {
-                STRIX_CHECK(depth == 0 && &schema == root_schema_, path, ": '", keyword,
+                FAF_CHECK(depth == 0 && &schema == root_schema_, path, ": '", keyword,
                             "' is supported at the schema's root only");
-                STRIX_CHECK(value.is_object(), path, ".", keyword, ": expected an object of named schemas, found ",
+                FAF_CHECK(value.is_object(), path, ".", keyword, ": expected an object of named schemas, found ",
                             json::type_name(value.type()));
                 continue;
             }
@@ -421,7 +421,7 @@ private:
         }
         auto only = [&](const std::set<std::string> &allowed, const std::string &keyword) {
             for (const std::string &other : constraints)
-                STRIX_CHECK(other == keyword || allowed.count(other), path, ": '", keyword, "' together with '", other,
+                FAF_CHECK(other == keyword || allowed.count(other), path, ": '", keyword, "' together with '", other,
                             "' is not supported by structured output (both would have to hold at once) - put the "
                             "constraint inside the '", keyword, "' branches instead");
         };
@@ -435,7 +435,7 @@ private:
             if (options == nullptr) continue;
             only({}, combinator);
             const auto &list = options->as_array(path + "." + combinator);
-            STRIX_CHECK(!list.empty(), path, ".", combinator, ": expected at least one schema, found an empty array");
+            FAF_CHECK(!list.empty(), path, ".", combinator, ": expected at least one schema, found an empty array");
             for (size_t index = 0; index < list.size(); ++index)
                 grammar_.add_alternative(rule, ref(node(list[index], cat(path, ".", combinator, "[", index, "]"), depth + 1)));
             return;
@@ -448,12 +448,12 @@ private:
                 types.push_back(type->as_string(path + ".type"));
             } else {
                 const auto &list = type->as_array(path + ".type");
-                STRIX_CHECK(!list.empty(), path, ".type: expected a type name or a non-empty array of them");
+                FAF_CHECK(!list.empty(), path, ".type: expected a type name or a non-empty array of them");
                 for (size_t index = 0; index < list.size(); ++index)
                     types.push_back(list[index].as_string(cat(path, ".type[", index, "]")));
             }
             for (const std::string &name : types)
-                STRIX_CHECK(kTypeNames.count(name), path, ".type: '", name,
+                FAF_CHECK(kTypeNames.count(name), path, ".type: '", name,
                             "' is not a JSON schema type (object, array, string, integer, number, boolean, null)");
         }
 
@@ -465,7 +465,7 @@ private:
             std::vector<json::Value> values;
             if (enumeration != nullptr) {
                 values = enumeration->as_array(path + ".enum");
-                STRIX_CHECK(!values.empty(), path, ".enum: expected at least one value, found an empty array");
+                FAF_CHECK(!values.empty(), path, ".enum: expected at least one value, found an empty array");
             } else {
                 values.push_back(*constant);
             }
@@ -481,7 +481,7 @@ private:
                                (name == "boolean" && found == json::Type::Bool) ||
                                (name == "null" && found == json::Type::Null);
                     });
-                    STRIX_CHECK(fits, path, ".", keyword, (enumeration != nullptr ? cat("[", index, "]") : ""), ": ",
+                    FAF_CHECK(fits, path, ".", keyword, (enumeration != nullptr ? cat("[", index, "]") : ""), ": ",
                                 values[index].dump(), " is ", json::type_name(found), ", not one of the schema's types ",
                                 list_str(types));
                 }
@@ -507,17 +507,17 @@ private:
         }
         const bool any_object_type = std::count(types.begin(), types.end(), "object") > 0;
         const bool any_array_type = std::count(types.begin(), types.end(), "array") > 0;
-        STRIX_CHECK(!has_object_keywords || any_object_type, path, ": object keywords (properties / required / "
+        FAF_CHECK(!has_object_keywords || any_object_type, path, ": object keywords (properties / required / "
                     "additionalProperties) with a type that isn't 'object' (", list_str(types), ")");
-        STRIX_CHECK(!has_items || any_array_type, path, ": array keywords (items / minItems / maxItems) with a type that "
+        FAF_CHECK(!has_items || any_array_type, path, ": array keywords (items / minItems / maxItems) with a type that "
                     "isn't 'array' (", list_str(types), ")");
-        STRIX_CHECK(!has_lengths || std::count(types.begin(), types.end(), "string") > 0, path,
+        FAF_CHECK(!has_lengths || std::count(types.begin(), types.end(), "string") > 0, path,
                     ": minLength / maxLength with a type that isn't 'string' (", list_str(types), ")");
         const int64_t min_items = length_bound(schema, "minItems", path), max_items = length_bound(schema, "maxItems", path);
         const int64_t min_length = length_bound(schema, "minLength", path), max_length = length_bound(schema, "maxLength", path);
-        STRIX_CHECK(max_items < 0 || min_items <= max_items, path, ": minItems ", min_items, " > maxItems ", max_items,
+        FAF_CHECK(max_items < 0 || min_items <= max_items, path, ": minItems ", min_items, " > maxItems ", max_items,
                     " - no array could match");
-        STRIX_CHECK(max_length < 0 || min_length <= max_length, path, ": minLength ", min_length, " > maxLength ",
+        FAF_CHECK(max_length < 0 || min_length <= max_length, path, ": minLength ", min_length, " > maxLength ",
                     max_length, " - no string could match");
         const bool has_number = std::count(types.begin(), types.end(), "number") > 0;
         std::set<std::string> done;
@@ -528,7 +528,7 @@ private:
             } else if (name == "array") {
                 const json::Value *items = schema.find("items");
                 if (items != nullptr) {
-                    STRIX_CHECK(!items->is_array(), path, ".items: an array of schemas (tuple form) is not supported - "
+                    FAF_CHECK(!items->is_array(), path, ".items: an array of schemas (tuple form) is not supported - "
                                 "give one schema for every item");
                 }
                 grammar_.add_alternative(
@@ -568,11 +568,11 @@ std::shared_ptr<const Grammar> compile_any_object() {
 }
 
 std::shared_ptr<const Grammar> compile(const json::Value &schema, const std::string &path) {
-    STRIX_CHECK(!path.empty(), "json_schema::compile needs the schema's path for its error messages");
+    FAF_CHECK(!path.empty(), "json_schema::compile needs the schema's path for its error messages");
     Compiler compiler(path);
     const int value_rule = compiler.add_rule("schema");
     compiler.compile_root(schema, value_rule);
     return compiler.finish_with_root(value_rule);
 }
 
-}  // namespace strix::json_schema
+}  // namespace faf::json_schema

@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace strix {
+namespace faf {
 
 inline float bf16_bits_to_f32(uint16_t bits) {
     const uint32_t u = (uint32_t)bits << 16;
@@ -25,4 +25,4 @@ inline uint16_t f32_to_bf16_bits(float v) {
     return (uint16_t)(u >> 16);
 }
 
-}  // namespace strix
+}  // namespace faf

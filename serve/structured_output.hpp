@@ -19,7 +19,7 @@
 #include <memory>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class StructuredOutput {
 public:
@@ -61,4 +61,4 @@ private:
     Cursor cursor_;
 };
 
-}  // namespace strix
+}  // namespace faf

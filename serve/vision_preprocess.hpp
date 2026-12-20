@@ -10,7 +10,7 @@
 //
 // Nothing here is HIP or JSON: the config arrives as values the caller read from the checkpoint's own
 // files (nothing is hardcoded blind - the defaults below are this checkpoint's values).
-// Every function validates its inputs (STRIX_CHECK, expected vs found); a refusal - undecodable bytes, a
+// Every function validates its inputs (FAF_CHECK, expected vs found); a refusal - undecodable bytes, a
 // non-PNG/JPEG format, a non-multiple grid, the aspect-ratio or patch caps - is an exception naming the
 // parameter and its value, per the no-fallback rule.
 
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace strix::vision {
+namespace faf::vision {
 
 // The tower's geometry + the processor's normalization and size bounds. Field order mirrors the
 // checkpoint's files (vision_config / preprocessor_config.json); this module is JSON-free - the config
@@ -147,4 +147,4 @@ ImageBlockPositions image_block_positions(int64_t start, int64_t grid_h, int64_t
 ImageBlockPositions image_block_positions(int64_t start, const Preprocessed &img, const PreprocConfig &cfg,
                                           int64_t max_positions = 0);
 
-}  // namespace strix::vision
+}  // namespace faf::vision

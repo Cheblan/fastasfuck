@@ -22,7 +22,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class NgramRowSource {
 public:
@@ -133,4 +133,4 @@ private:
     std::vector<int64_t> unique_rows(const int64_t *rows, int64_t n, const char *fn) const;
 };
 
-}  // namespace strix
+}  // namespace faf

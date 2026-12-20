@@ -16,7 +16,7 @@
 #include <limits>
 #include <string>
 
-namespace strix::vision {
+namespace faf::vision {
 
 namespace {
 
@@ -43,45 +43,45 @@ std::string hex_prefix(const uint8_t *bytes, size_t size, size_t want) {
 
 int64_t PreprocConfig::effective_max_pixels() const {
     if (max_patches <= 0) return max_pixels;  // no clamp (a tiled kernel would say so here)
-    STRIX_CHECK(patch_size >= 1 && patch_size <= 65536,
+    FAF_CHECK(patch_size >= 1 && patch_size <= 65536,
                 "PreprocConfig.patch_size is ", patch_size, ", expected 1..65536");
     const int64_t per_patch = patch_size * patch_size;  // one patch = patch^2 pixels
-    STRIX_CHECK(max_patches <= std::numeric_limits<int64_t>::max() / per_patch,
+    FAF_CHECK(max_patches <= std::numeric_limits<int64_t>::max() / per_patch,
                 "PreprocConfig: max_patches ", max_patches, " x patch^2 ", per_patch, " overflows");
     const int64_t clamped = per_patch * max_patches;  // grid_h * grid_w <= max_patches in pixels
     return std::min(max_pixels, clamped);
 }
 
 void PreprocConfig::validate() const {
-    STRIX_CHECK(patch_size >= 1, "PreprocConfig.patch_size is ", patch_size, ", expected >= 1");
-    STRIX_CHECK(temporal_patch_size >= 1, "PreprocConfig.temporal_patch_size is ", temporal_patch_size,
+    FAF_CHECK(patch_size >= 1, "PreprocConfig.patch_size is ", patch_size, ", expected >= 1");
+    FAF_CHECK(temporal_patch_size >= 1, "PreprocConfig.temporal_patch_size is ", temporal_patch_size,
                 ", expected >= 1");
-    STRIX_CHECK(spatial_merge_size >= 1, "PreprocConfig.spatial_merge_size is ", spatial_merge_size,
+    FAF_CHECK(spatial_merge_size >= 1, "PreprocConfig.spatial_merge_size is ", spatial_merge_size,
                 ", expected >= 1");
-    STRIX_CHECK(in_channels >= 1 && in_channels <= 3, "PreprocConfig.in_channels is ", in_channels,
+    FAF_CHECK(in_channels >= 1 && in_channels <= 3, "PreprocConfig.in_channels is ", in_channels,
                 ", expected 1..3 (this pipeline decodes to 3-channel RGB)");
-    STRIX_CHECK(min_pixels >= 1, "PreprocConfig.min_pixels is ", min_pixels, ", expected >= 1");
-    STRIX_CHECK(max_pixels >= 1, "PreprocConfig.max_pixels is ", max_pixels, ", expected >= 1");
-    STRIX_CHECK(max_side >= 1, "PreprocConfig.max_side is ", max_side, ", expected >= 1 (stb dimensions "
+    FAF_CHECK(min_pixels >= 1, "PreprocConfig.min_pixels is ", min_pixels, ", expected >= 1");
+    FAF_CHECK(max_pixels >= 1, "PreprocConfig.max_pixels is ", max_pixels, ", expected >= 1");
+    FAF_CHECK(max_side >= 1, "PreprocConfig.max_side is ", max_side, ", expected >= 1 (stb dimensions "
                 "are ints; this is their cap)");
-    STRIX_CHECK(max_decode_bytes >= 1, "PreprocConfig.max_decode_bytes is ", max_decode_bytes,
+    FAF_CHECK(max_decode_bytes >= 1, "PreprocConfig.max_decode_bytes is ", max_decode_bytes,
                 ", expected >= 1");
     for (int c = 0; c < 3; ++c) {
-        STRIX_CHECK(std::isfinite(mean[c]), "PreprocConfig.mean[", c, "] is ", mean[c],
+        FAF_CHECK(std::isfinite(mean[c]), "PreprocConfig.mean[", c, "] is ", mean[c],
                     ", expected finite");
-        STRIX_CHECK(std::isfinite(std[c]) && std[c] != 0.0f, "PreprocConfig.std[", c, "] is ", std[c],
+        FAF_CHECK(std::isfinite(std[c]) && std[c] != 0.0f, "PreprocConfig.std[", c, "] is ", std[c],
                     ", expected finite and nonzero");
     }
     if (max_patches > 0) {  // the cap must divide into the factor grid, or its clamp is a lie
-        STRIX_CHECK(max_patches % 4 == 0, "PreprocConfig.max_patches is ", max_patches,
+        FAF_CHECK(max_patches % 4 == 0, "PreprocConfig.max_patches is ", max_patches,
                     ", expected a multiple of 4 (2 x 2 merge: merged rows are max_patches / 4)");
     }
     const int64_t factor = this->factor();
-    STRIX_CHECK(factor <= (1 << 24), "PreprocConfig: patch_size ", patch_size, " x spatial_merge_size ",
+    FAF_CHECK(factor <= (1 << 24), "PreprocConfig: patch_size ", patch_size, " x spatial_merge_size ",
                 spatial_merge_size, " (factor ", factor, ") exceeds 16777216 - the resize's rounded "
                 "targets would not stay within int64 pixel products");
     effective_max_pixels();  // range / overflow checks for max_patches x patch^2
-    STRIX_CHECK(min_pixels <= effective_max_pixels(), "PreprocConfig.min_pixels is ", min_pixels, " > the "
+    FAF_CHECK(min_pixels <= effective_max_pixels(), "PreprocConfig.min_pixels is ", min_pixels, " > the "
                 "effective max_pixels ", effective_max_pixels(), " (max_pixels ", max_pixels, ", max_patches ",
                 max_patches, ") - no target would satisfy the rule");
 }
@@ -108,17 +108,17 @@ PreprocConfig PreprocConfig::pixtral_default() {
 
 ResizeTarget smart_resize(int64_t height, int64_t width, const PreprocConfig &cfg) {
     cfg.validate();
-    STRIX_CHECK(height > 0 && width > 0, "smart_resize: height ", height, ", width ", width,
+    FAF_CHECK(height > 0 && width > 0, "smart_resize: height ", height, ", width ", width,
                 " - both dimensions must be >= 1");
     const int64_t longer = std::max(height, width), shorter = std::min(height, width);
     const double aspect = (double)longer / (double)shorter;
-    STRIX_CHECK(!(aspect > 200.0), "smart_resize: aspect ratio ", aspect, " (", height, "x", width,
+    FAF_CHECK(!(aspect > 200.0), "smart_resize: aspect ratio ", aspect, " (", height, "x", width,
                 ") exceeds the processor's 200 limit");
     const int64_t factor = cfg.factor();
-    STRIX_CHECK(height <= cfg.max_side && width <= cfg.max_side, "smart_resize: ", height, "x", width,
+    FAF_CHECK(height <= cfg.max_side && width <= cfg.max_side, "smart_resize: ", height, "x", width,
                 " has a side past the config's max_side ", cfg.max_side);
     if (cfg.pixtral) {
-        STRIX_CHECK(cfg.max_image_size >= 1, "smart_resize: max_image_size=", cfg.max_image_size);
+        FAF_CHECK(cfg.max_image_size >= 1, "smart_resize: max_image_size=", cfg.max_image_size);
         const double ratio = std::max((double)height / (double)cfg.max_image_size,
                                       (double)width / (double)cfg.max_image_size);
         int64_t h = height, w = width;
@@ -133,7 +133,7 @@ ResizeTarget smart_resize(int64_t height, int64_t width, const PreprocConfig &cf
         out.width = w_tok * factor;
         out.grid_h = out.height / cfg.patch_size;
         out.grid_w = out.width / cfg.patch_size;
-        STRIX_CHECK(cfg.max_patches <= 0 || out.grid_h * out.grid_w <= cfg.max_patches,
+        FAF_CHECK(cfg.max_patches <= 0 || out.grid_h * out.grid_w <= cfg.max_patches,
                     "smart_resize (pixtral) target ", out.height, "x", out.width, " gives ",
                     out.grid_h * out.grid_w, " patches, past the cap of ", cfg.max_patches);
         return out;
@@ -150,22 +150,22 @@ ResizeTarget smart_resize(int64_t height, int64_t width, const PreprocConfig &cf
         const double beta = std::sqrt((double)cfg.min_pixels / ((double)height * (double)width));
         h_bar = (int64_t)std::ceil(((double)height * beta) / (double)factor) * factor;
         w_bar = (int64_t)std::ceil(((double)width * beta) / (double)factor) * factor;
-        STRIX_CHECK(h_bar <= cfg.max_side && w_bar <= cfg.max_side, "smart_resize: upscaling ", height,
+        FAF_CHECK(h_bar <= cfg.max_side && w_bar <= cfg.max_side, "smart_resize: upscaling ", height,
                     "x", width, " to its min_pixels target gives ", w_bar, "x", h_bar, ", past the config's "
                     "max_side ", cfg.max_side);
     }
-    STRIX_CHECK(h_bar >= factor && w_bar >= factor && h_bar % factor == 0 && w_bar % factor == 0,
+    FAF_CHECK(h_bar >= factor && w_bar >= factor && h_bar % factor == 0 && w_bar % factor == 0,
                 "smart_resize: target ", h_bar, "x", w_bar, " is not a positive multiple of the factor ",
                 factor, " (from ", height, "x", width, ") - the rule cannot produce this");
     ResizeTarget out;
     out.height = h_bar, out.width = w_bar;
     out.grid_h = h_bar / cfg.patch_size, out.grid_w = w_bar / cfg.patch_size;
-    STRIX_CHECK(out.grid_h >= 2 && out.grid_w >= 2 && out.grid_h % cfg.spatial_merge_size == 0 &&
+    FAF_CHECK(out.grid_h >= 2 && out.grid_w >= 2 && out.grid_h % cfg.spatial_merge_size == 0 &&
                     out.grid_w % cfg.spatial_merge_size == 0,
                 "smart_resize target ", h_bar, "x", w_bar, " (from ", height, "x", width, ") gives patch "
                 "grid ", out.grid_h, "x", out.grid_w, " - expected sides of at least 2 patches and a "
                 "multiple of the merge ", cfg.spatial_merge_size);
-    STRIX_CHECK(cfg.max_patches <= 0 || out.grid_h * out.grid_w <= cfg.max_patches,
+    FAF_CHECK(cfg.max_patches <= 0 || out.grid_h * out.grid_w <= cfg.max_patches,
                 "smart_resize target ", h_bar, "x", w_bar, " gives ", out.grid_h * out.grid_w,
                 " patches, past the cap of ", cfg.max_patches);
     return out;
@@ -202,18 +202,18 @@ std::string sniff_format(const uint8_t *bytes, size_t size) {
 // dropped, as the processor's convert("RGB") does; animated files are refused by WebPGetInfo / the decode).
 static ImageU8 decode_webp(const uint8_t *bytes, size_t size, const PreprocConfig &cfg) {
     int w = 0, h = 0;
-    STRIX_CHECK(WebPGetInfo(bytes, size, &w, &h) != 0, "decode_image: libwebp could not read the webp header of ",
+    FAF_CHECK(WebPGetInfo(bytes, size, &w, &h) != 0, "decode_image: libwebp could not read the webp header of ",
                 size, " bytes (corrupt, or an animated / unsupported WebP)");
-    STRIX_CHECK(w > 0 && h > 0 && w <= cfg.max_side && h <= cfg.max_side, "decode_image: the webp image is ", w,
+    FAF_CHECK(w > 0 && h > 0 && w <= cfg.max_side && h <= cfg.max_side, "decode_image: the webp image is ", w,
                 "x", h, ", expected both sides in [1, ", cfg.max_side, "]");
     const int64_t wanted = (int64_t)w * h * 3;
-    STRIX_CHECK(wanted <= cfg.max_decode_bytes, "decode_image: ", w, "x", h, " decodes to ", wanted,
+    FAF_CHECK(wanted <= cfg.max_decode_bytes, "decode_image: ", w, "x", h, " decodes to ", wanted,
                 " RGB bytes, past the cap of ", cfg.max_decode_bytes);
     ImageU8 out;
     out.format = "webp";
     out.width = w, out.height = h;
     out.rgb.resize((size_t)wanted);
-    STRIX_CHECK(WebPDecodeRGBInto(bytes, size, out.rgb.data(), out.rgb.size(), w * 3) != nullptr,
+    FAF_CHECK(WebPDecodeRGBInto(bytes, size, out.rgb.data(), out.rgb.size(), w * 3) != nullptr,
                 "decode_image: libwebp failed to decode the ", w, "x", h, " webp image (", size, " bytes)");
     return out;
 }
@@ -225,31 +225,31 @@ bool is_supported_image_format(const uint8_t *bytes, size_t size) {
 
 ImageU8 decode_image(const uint8_t *bytes, size_t size, const PreprocConfig &cfg) {
     cfg.validate();
-    STRIX_CHECK(bytes != nullptr || size == 0, "decode_image: ", size, " bytes with a null pointer");
+    FAF_CHECK(bytes != nullptr || size == 0, "decode_image: ", size, " bytes with a null pointer");
     const std::string format = bytes ? sniff_format(bytes, size) : "";
     if (format.empty())
-        STRIX_FAIL("decode_image: magic bytes ", hex_prefix(bytes, size, kStbMagicBytes),
+        FAF_FAIL("decode_image: magic bytes ", hex_prefix(bytes, size, kStbMagicBytes),
                    " - expected PNG (89 50 4E 47 ...), JPEG (FF D8 FF), GIF (GIF87a / GIF89a), BMP (BM), WebP "
                    "(RIFF .... WEBP) or a TGA header");
     if (format == "webp") return decode_webp(bytes, size, cfg);
-    STRIX_CHECK(size >= (size_t)kStbMagicBytes, "decode_image: ", size, " bytes - too few to even hold a ",
+    FAF_CHECK(size >= (size_t)kStbMagicBytes, "decode_image: ", size, " bytes - too few to even hold a ",
                 format, " header");
 
-    STRIX_CHECK(size <= (size_t)std::numeric_limits<int>::max(), "decode_image: ", size,
+    FAF_CHECK(size <= (size_t)std::numeric_limits<int>::max(), "decode_image: ", size,
                 " input bytes, stb takes an int count");
     int w = 0, h = 0, channels_in_file = 0;
     if (!stbi_info_from_memory((const stbi_uc *)bytes, (int)size, &w, &h, &channels_in_file))
-        STRIX_FAIL("decode_image: stb could not read the ", format, " header of ", size,
+        FAF_FAIL("decode_image: stb could not read the ", format, " header of ", size,
                    " bytes (", stbi_failure_reason(), ")");
     // 1 (grey), 2 (grey + alpha), 3 (RGB), 4 (RGBA) all decode to RGB the way the checkpoint's processor converts
     // them (transformers' convert_to_rgb = PIL convert("RGB")): grey replicated, alpha dropped - not composited.
     // stb's STBI_rgb request does exactly that.
-    STRIX_CHECK(channels_in_file >= 1 && channels_in_file <= 4, "decode_image: the ", format, " image has ",
+    FAF_CHECK(channels_in_file >= 1 && channels_in_file <= 4, "decode_image: the ", format, " image has ",
                 channels_in_file, " color channels, expected 1..4 (grey, grey + alpha, RGB, RGBA)");
-    STRIX_CHECK(w > 0 && h > 0 && w <= cfg.max_side && h <= cfg.max_side, "decode_image: the ", format,
+    FAF_CHECK(w > 0 && h > 0 && w <= cfg.max_side && h <= cfg.max_side, "decode_image: the ", format,
                 " image is ", w, "x", h, ", expected both sides in [1, ", cfg.max_side, "]");
     const int64_t wanted = (int64_t)w * h * 3;
-    STRIX_CHECK(wanted <= cfg.max_decode_bytes, "decode_image: ", w, "x", h, " decodes to ", wanted,
+    FAF_CHECK(wanted <= cfg.max_decode_bytes, "decode_image: ", w, "x", h, " decodes to ", wanted,
                 " RGB bytes, past the cap of ", cfg.max_decode_bytes);
 
     ImageU8 out;
@@ -258,9 +258,9 @@ ImageU8 decode_image(const uint8_t *bytes, size_t size, const PreprocConfig &cfg
     out.rgb.resize((size_t)wanted);  // stb will not be handed a null buffer (1x1 minimum passes above)
     stbi_uc *got = stbi_load_from_memory((const stbi_uc *)bytes, (int)size, &w, &h, &channels_in_file,
                                          STBI_rgb);
-    STRIX_CHECK(got != nullptr, "decode_image: stb failed to decode the ", format, " image (",
+    FAF_CHECK(got != nullptr, "decode_image: stb failed to decode the ", format, " image (",
                 stbi_failure_reason(), ")");
-    STRIX_CHECK(w == out.width && h == out.height, "decode_image: stb decoded to ", w, "x", h,
+    FAF_CHECK(w == out.width && h == out.height, "decode_image: stb decoded to ", w, "x", h,
                 ", the info pass said ", out.width, "x", out.height);
     std::memcpy(out.rgb.data(), got, (size_t)wanted);
     stbi_image_free(got);
@@ -290,12 +290,12 @@ CubicTaps cubic_aa_axis(int64_t src_n, int64_t dst_n) {
         const double center = ((double)d + 0.5) * scale;
         const int64_t lo = std::max<int64_t>(0, (int64_t)std::floor(center - support + 0.5));
         const int64_t hi = std::min<int64_t>(src_n, (int64_t)std::floor(center + support + 0.5));
-        STRIX_CHECK(hi > lo && hi - lo <= t.width, "cubic_aa_axis: window [", lo, ", ", hi, ") for output ", d,
+        FAF_CHECK(hi > lo && hi - lo <= t.width, "cubic_aa_axis: window [", lo, ", ", hi, ") for output ", d,
                     " of ", dst_n, " (source ", src_n, "), expected 1..", t.width, " taps");
         double sum = 0;
         std::vector<double> ww((size_t)(hi - lo));
         for (int64_t j = lo; j < hi; ++j) sum += ww[(size_t)(j - lo)] = cubic(((double)j + 0.5 - center) / stretch);
-        STRIX_CHECK(sum > 0, "cubic_aa_axis: weight sum ", sum, " for output ", d);
+        FAF_CHECK(sum > 0, "cubic_aa_axis: weight sum ", sum, " for output ", d);
         t.first[(size_t)d] = (int32_t)lo, t.count[(size_t)d] = (int32_t)(hi - lo);
         for (int64_t j = 0; j < hi - lo; ++j) t.w[(size_t)(d * t.width + j)] = (float)(ww[(size_t)j] / sum);
     }
@@ -305,13 +305,13 @@ inline uint8_t round_u8(double v) { return (uint8_t)std::lround(std::min(255.0, 
 }  // namespace
 
 ImageU8 resize_bicubic_aa_u8(const ImageU8 &src, int64_t target_height, int64_t target_width) {
-    STRIX_CHECK(src.width >= 1 && src.height >= 1, "resize_bicubic_aa_u8: source is ", src.width, "x", src.height,
+    FAF_CHECK(src.width >= 1 && src.height >= 1, "resize_bicubic_aa_u8: source is ", src.width, "x", src.height,
                 ", expected both >= 1");
-    STRIX_CHECK(src.rgb.size() == (size_t)(src.width * src.height * 3), "resize_bicubic_aa_u8: source has ",
+    FAF_CHECK(src.rgb.size() == (size_t)(src.width * src.height * 3), "resize_bicubic_aa_u8: source has ",
                 src.rgb.size(), " bytes, expected ", src.width * src.height * 3);
-    STRIX_CHECK(target_height >= 1 && target_width >= 1, "resize_bicubic_aa_u8: target is ", target_height, "x",
+    FAF_CHECK(target_height >= 1 && target_width >= 1, "resize_bicubic_aa_u8: target is ", target_height, "x",
                 target_width, ", expected both >= 1");
-    STRIX_CHECK(target_height <= (int64_t)(std::numeric_limits<int>::max() / 3 / std::max<int64_t>(target_width, 1)),
+    FAF_CHECK(target_height <= (int64_t)(std::numeric_limits<int>::max() / 3 / std::max<int64_t>(target_width, 1)),
                 "resize_bicubic_aa_u8: target ", target_height, "x", target_width,
                 " exceeds the addressable pixel count");
     ImageU8 out;
@@ -352,14 +352,14 @@ ImageU8 resize_bicubic_aa_u8(const ImageU8 &src, int64_t target_height, int64_t 
 }
 
 ImageU8 resize_bilinear_u8(const ImageU8 &src, int64_t target_height, int64_t target_width) {
-    STRIX_CHECK(src.width >= 1 && src.height >= 1, "resize_bilinear_u8: source is ", src.width, "x",
+    FAF_CHECK(src.width >= 1 && src.height >= 1, "resize_bilinear_u8: source is ", src.width, "x",
                 src.height, ", expected both >= 1");
-    STRIX_CHECK(src.rgb.size() == (size_t)(src.width * src.height * 3), "resize_bilinear_u8: source has ",
+    FAF_CHECK(src.rgb.size() == (size_t)(src.width * src.height * 3), "resize_bilinear_u8: source has ",
                 src.rgb.size(), " bytes, expected ", src.width * src.height * 3, " for ", src.width, "x",
                 src.height);
-    STRIX_CHECK(target_height >= 1 && target_width >= 1, "resize_bilinear_u8: target is ", target_height,
+    FAF_CHECK(target_height >= 1 && target_width >= 1, "resize_bilinear_u8: target is ", target_height,
                 "x", target_width, ", expected both >= 1");
-    STRIX_CHECK(target_height <= (int64_t)(std::numeric_limits<int>::max() / 3 / std::max<int64_t>(target_width, 1)),
+    FAF_CHECK(target_height <= (int64_t)(std::numeric_limits<int>::max() / 3 / std::max<int64_t>(target_width, 1)),
                 "resize_bilinear_u8: target ", target_height, "x", target_width,
                 " exceeds the addressable pixel count");
     ImageU8 out;
@@ -431,20 +431,20 @@ namespace {
 // channel, stored FP32) in the processor's row layout.
 Preprocessed pack_normalized(const float *rgb_planar01, int64_t height, int64_t width,
                              const PreprocConfig &cfg, const char *fn) {
-    STRIX_CHECK(rgb_planar01 != nullptr, fn, ": null pixel pointer");
-    STRIX_CHECK(height >= 1 && width >= 1, fn, ": ", height, "x", width, " - both must be >= 1");
-    STRIX_CHECK(cfg.in_channels == 3, fn, ": in_channels is ", cfg.in_channels,
+    FAF_CHECK(rgb_planar01 != nullptr, fn, ": null pixel pointer");
+    FAF_CHECK(height >= 1 && width >= 1, fn, ": ", height, "x", width, " - both must be >= 1");
+    FAF_CHECK(cfg.in_channels == 3, fn, ": in_channels is ", cfg.in_channels,
                 ", this pipeline decodes 3-channel RGB");
-    STRIX_CHECK(height % cfg.patch_size == 0 && width % cfg.patch_size == 0, fn, ": ", height, "x", width,
+    FAF_CHECK(height % cfg.patch_size == 0 && width % cfg.patch_size == 0, fn, ": ", height, "x", width,
                 " has sides that are not multiples of patch_size ", cfg.patch_size);
     const int64_t grid_h = height / cfg.patch_size, grid_w = width / cfg.patch_size;
-    STRIX_CHECK(grid_h >= cfg.spatial_merge_size && grid_w >= cfg.spatial_merge_size &&
+    FAF_CHECK(grid_h >= cfg.spatial_merge_size && grid_w >= cfg.spatial_merge_size &&
                     grid_h % cfg.spatial_merge_size == 0 && grid_w % cfg.spatial_merge_size == 0,
                 fn, ": ", height, "x", width, " gives patch grid ", grid_h, "x", grid_w,
                 ", expected both >= ", cfg.spatial_merge_size, " and multiples of the merge ",
                 cfg.spatial_merge_size);
     const int64_t patches = grid_h * grid_w;
-    STRIX_CHECK(cfg.max_patches <= 0 || patches <= cfg.max_patches, fn, ": grid ", grid_h, "x", grid_w, " is ",
+    FAF_CHECK(cfg.max_patches <= 0 || patches <= cfg.max_patches, fn, ": grid ", grid_h, "x", grid_w, " is ",
                 patches, " patches, past the cap of ", cfg.max_patches);
 
     Preprocessed out;
@@ -509,7 +509,7 @@ Preprocessed preprocess_image(const ImageU8 &decoded, const PreprocConfig &cfg) 
                 // processor's u8 / 255.0 - a float division (255 is exact), not a reciprocal multiply
     Preprocessed out = pack_normalized(planar.data(), resized.height, resized.width, cfg,
                                        "preprocess_image");
-    STRIX_CHECK(out.resized_height == target.height && out.resized_width == target.width,
+    FAF_CHECK(out.resized_height == target.height && out.resized_width == target.width,
                 "preprocess_image: packed ", out.resized_height, "x", out.resized_width, ", the resize "
                 "target said ", target.height, "x", target.width);
     return out;
@@ -522,15 +522,15 @@ Preprocessed preprocess_image(const uint8_t *bytes, size_t size, const PreprocCo
 ImageBlockPositions image_block_positions(int64_t start, int64_t grid_h, int64_t grid_w,
                                           const PreprocConfig &cfg, int64_t max_positions) {
     cfg.validate();
-    STRIX_CHECK(start >= 0, "image_block_positions: block start is ", start, ", expected >= 0");
+    FAF_CHECK(start >= 0, "image_block_positions: block start is ", start, ", expected >= 0");
     const int64_t m = cfg.spatial_merge_size;
-    STRIX_CHECK(grid_h >= m && grid_w >= m && grid_h % m == 0 && grid_w % m == 0,
+    FAF_CHECK(grid_h >= m && grid_w >= m && grid_h % m == 0 && grid_w % m == 0,
                 "image_block_positions: grid ", grid_h, "x", grid_w, ", expected both >= ", m,
                 " and multiples of the merge ", m);
     const int64_t mh = grid_h / m, mw = grid_w / m;
     const int64_t block_end = start + std::max(grid_h, grid_w) / 2;  // one past the block's max position
     if (max_positions > 0)
-        STRIX_CHECK(block_end - 1 < max_positions, "image_block_positions: the block at start ", start,
+        FAF_CHECK(block_end - 1 < max_positions, "image_block_positions: the block at start ", start,
                     " with grid ", grid_h, "x", grid_w, " reaches position ", block_end - 1, ", expected "
                     "below the model's ", max_positions);
     ImageBlockPositions out;
@@ -548,9 +548,9 @@ ImageBlockPositions image_block_positions(int64_t start, int64_t grid_h, int64_t
 
 ImageBlockPositions image_block_positions(int64_t start, const Preprocessed &img, const PreprocConfig &cfg,
                                           int64_t max_positions) {
-    STRIX_CHECK(img.grid_t == 1, "image_block_positions: grid_t is ", img.grid_t,
+    FAF_CHECK(img.grid_t == 1, "image_block_positions: grid_t is ", img.grid_t,
                 ", expected 1 (images; video is not built)");
     return image_block_positions(start, img.grid_h, img.grid_w, cfg, max_positions);
 }
 
-}  // namespace strix::vision
+}  // namespace faf::vision

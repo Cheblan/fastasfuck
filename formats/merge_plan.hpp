@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 enum class Arch { Qwen4Exp, Qwen4Moe };  // qwen4_exp (125B), qwen4_moe (35B-A3B)
 enum class LayerKind { LinearAttention, FullAttention };
@@ -49,4 +49,4 @@ struct MergedLayout {
 // the group, part and shapes otherwise.
 MergedLayout resolve_merge(const MergeGroup &g, const TensorLookup &lookup);
 
-}  // namespace strix
+}  // namespace faf

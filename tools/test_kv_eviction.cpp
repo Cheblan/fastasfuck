@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -299,19 +299,19 @@ int main() {
         p1[0] = im_start;
         p1[300] = im_start;
         p1[515] = im_start;
-        STRIX_CHECK(run_req(eng, p1, false).finish_reason != "error", "Case A r1 failed");
+        FAF_CHECK(run_req(eng, p1, false).finish_reason != "error", "Case A r1 failed");
 
         std::vector<int32_t> p2(p1.begin(), p1.begin() + 512);
         p2.insert(p2.end(), 10, 67);
-        STRIX_CHECK(run_req(eng, p2, false).finish_reason != "error", "Case A r2 failed");
+        FAF_CHECK(run_req(eng, p2, false).finish_reason != "error", "Case A r2 failed");
 
         std::vector<int32_t> p3(200, 68);
-        STRIX_CHECK(run_req(eng, p3, false).finish_reason != "error", "Case A r3 failed");
+        FAF_CHECK(run_req(eng, p3, false).finish_reason != "error", "Case A r3 failed");
 
         std::vector<int32_t> p1_edit(p1.begin(), p1.begin() + 300);
         p1_edit.insert(p1_edit.end(), 222, 69);
         auto r4 = run_req(eng, p1_edit, false);
-        STRIX_CHECK(r4.finish_reason != "error", "Case A CoW eviction failed: ", r4.error);
+        FAF_CHECK(r4.finish_reason != "error", "Case A CoW eviction failed: ", r4.error);
         std::printf("  [PASS] case_a_cow_evicts_idle_slot\n");
     }
 
@@ -334,14 +334,14 @@ int main() {
         pB1[515] = im_start;
         for (int i = 0; i < 400; ++i) pC[i] = 68 + (i % 20);
 
-        STRIX_CHECK(run_req(eng, pA, false).finish_reason != "error", "B1");
-        STRIX_CHECK(run_req(eng, pB1, false).finish_reason != "error", "B2");
-        STRIX_CHECK(run_req(eng, pB2, false).finish_reason != "error", "B3");
-        STRIX_CHECK(run_req(eng, pC, false).finish_reason != "error", "B4");
-        STRIX_CHECK(pool->free_pages() == 0, "Case B expected free_pages == 0");
+        FAF_CHECK(run_req(eng, pA, false).finish_reason != "error", "B1");
+        FAF_CHECK(run_req(eng, pB1, false).finish_reason != "error", "B2");
+        FAF_CHECK(run_req(eng, pB2, false).finish_reason != "error", "B3");
+        FAF_CHECK(run_req(eng, pC, false).finish_reason != "error", "B4");
+        FAF_CHECK(pool->free_pages() == 0, "Case B expected free_pages == 0");
 
         auto r5 = run_req(eng, pA, false);
-        STRIX_CHECK(r5.finish_reason != "error", "Case B PromptCache reload eviction failed: ", r5.error);
+        FAF_CHECK(r5.finish_reason != "error", "Case B PromptCache reload eviction failed: ", r5.error);
         std::printf("  [PASS] case_b_prompt_cache_reload_shared_slot\n");
     }
 

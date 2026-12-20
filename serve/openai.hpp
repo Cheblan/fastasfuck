@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // An error the client caused: HTTP status + OpenAI error body.
 struct ApiError : std::runtime_error {
@@ -161,4 +161,4 @@ std::string text_usage_chunk_body(const ResponseMeta &m, const GenerationResult 
 json::Value usage_json(const GenerationResult &r);
 json::Value timings_json(const GenerationResult &r);
 
-}  // namespace strix
+}  // namespace faf

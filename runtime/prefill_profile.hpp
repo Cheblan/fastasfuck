@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct PrefillProfiler {
     enum Cat {
@@ -61,12 +61,12 @@ struct PrefillProfiler {
         ple_wait_ms = 0.0;
         t_cpu0 = std::chrono::steady_clock::now();
         ev_fwd_start = alloc_ev();
-        STRIX_HIP_CHECK(hipEventRecord(ev_fwd_start, stream), "prefill_profile fwd start");
+        FAF_HIP_CHECK(hipEventRecord(ev_fwd_start, stream), "prefill_profile fwd start");
     }
 
     hipEvent_t alloc_ev() {
         hipEvent_t ev = nullptr;
-        STRIX_HIP_CHECK(hipEventCreate(&ev), "prefill_profile event create");
+        FAF_HIP_CHECK(hipEventCreate(&ev), "prefill_profile event create");
         pool.push_back(ev);
         return ev;
     }
@@ -77,27 +77,27 @@ struct PrefillProfiler {
         sp.ev_start = alloc_ev();
         sp.ev_stop = alloc_ev();
         sp.cat = c;
-        STRIX_HIP_CHECK(hipEventRecord(sp.ev_start, stream), "prefill_profile span start");
+        FAF_HIP_CHECK(hipEventRecord(sp.ev_start, stream), "prefill_profile span start");
         spans.push_back(sp);
         return spans.size() - 1;
     }
 
     void pop(size_t idx) {
         if (!enabled) return;
-        STRIX_HIP_CHECK(hipEventRecord(spans[idx].ev_stop, stream), "prefill_profile span stop");
+        FAF_HIP_CHECK(hipEventRecord(spans[idx].ev_stop, stream), "prefill_profile span stop");
     }
 
     void end_and_report() {
         if (!enabled) return;
         ev_fwd_stop = alloc_ev();
-        STRIX_HIP_CHECK(hipEventRecord(ev_fwd_stop, stream), "prefill_profile fwd stop");
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "prefill_profile sync");
+        FAF_HIP_CHECK(hipEventRecord(ev_fwd_stop, stream), "prefill_profile fwd stop");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "prefill_profile sync");
         float total_gpu_ms = 0.0f;
-        STRIX_HIP_CHECK(hipEventElapsedTime(&total_gpu_ms, ev_fwd_start, ev_fwd_stop), "prefill_profile total");
+        FAF_HIP_CHECK(hipEventElapsedTime(&total_gpu_ms, ev_fwd_start, ev_fwd_stop), "prefill_profile total");
         double cat_ms[kNumCats] = {};
         for (const auto &sp : spans) {
             float dt = 0.0f;
-            STRIX_HIP_CHECK(hipEventElapsedTime(&dt, sp.ev_start, sp.ev_stop), "prefill_profile span");
+            FAF_HIP_CHECK(hipEventElapsedTime(&dt, sp.ev_start, sp.ev_stop), "prefill_profile span");
             cat_ms[sp.cat] += (double)dt;
         }
         double accounted = 0.0;
@@ -147,4 +147,4 @@ struct PrefillSpanGuard {
     }
 };
 
-}  // namespace strix
+}  // namespace faf

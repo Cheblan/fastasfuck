@@ -10,7 +10,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Input rotation + FP16 conversion:
 //   x_rot_f16[m, :] = f16( (1/sqrt(128)) * H_128 * (x[m, :] * su[:]) )
@@ -52,4 +52,4 @@ void fwht128_out_combine(const float *y_rot, const float *sv, const int32_t *ids
                          int64_t A, int64_t E, int64_t N, bool sv_per_expert, Act out_act, uint32_t *err,
                          hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -14,7 +14,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // y must not overlap x (other blocks may still be reading x while y is written).
 // out_act == act, or BF16 x -> F32 y (outputs kept FP32 in a BF16 run - the router logits);
@@ -22,4 +22,4 @@ namespace strix::kernels {
 void linear_bf16w(const void *x, const uint16_t *w, void *y, int64_t M, int64_t N, int64_t K, Act act, Act out_act,
                   hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

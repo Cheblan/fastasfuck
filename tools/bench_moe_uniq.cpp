@@ -28,16 +28,16 @@
 #include <random>
 #include <vector>
 
-using strix::DeviceBuffer;
-using strix::Q4Device;
-namespace kernels = strix::kernels;
+using faf::DeviceBuffer;
+using faf::Q4Device;
+namespace kernels = faf::kernels;
 
 namespace {
 
 constexpr int64_t kE = 512, kTopK = 10, kD = 2560, kInter = 640, kG = 128;
 
 Q4Device synthetic_q4(int64_t N, int64_t K, int64_t G, uint8_t code, const std::string &name) {
-    strix::Q4Weight w;
+    faf::Q4Weight w;
     w.N = N, w.K = K, w.G = G;
     w.q.resize((size_t)(N * K / 2), code);
     w.scale.resize((size_t)(N * (K / G)), 0x3c00);  // BF16 1.0
@@ -76,10 +76,10 @@ int main(int argc, char **argv) {
     std::printf("MoE expert path, q4 G128, E=%lld top_k=%lld d=%lld inter=%lld; cold MALL before every launch\n",
                 (long long)kE, (long long)kTopK, (long long)kD, (long long)kInter);
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
+    FAF_HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
     hipEvent_t start, stop;
-    STRIX_HIP_CHECK(hipEventCreate(&start), "start");
-    STRIX_HIP_CHECK(hipEventCreate(&stop), "stop");
+    FAF_HIP_CHECK(hipEventCreate(&start), "start");
+    FAF_HIP_CHECK(hipEventCreate(&stop), "stop");
 
     DeviceBuffer<uint8_t> mall_flush(128 * 1024 * 1024, "mall_flush");
     const Q4Device w_gu = synthetic_q4(kE * 2 * kInter, kD, kG, 0x55, "experts.gate_up");
@@ -87,17 +87,17 @@ int main(int argc, char **argv) {
 
     auto time_fn = [&](auto fn, int iters = 15) -> float {
         fn();
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
         float total = 0.0f;
         for (int i = 0; i < iters; ++i) {
-            STRIX_HIP_CHECK(hipMemsetAsync(mall_flush.get(), 0x5a + (uint8_t)i, mall_flush.size(), stream), "flush");
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "flush sync");
-            STRIX_HIP_CHECK(hipEventRecord(start, stream), "start");
+            FAF_HIP_CHECK(hipMemsetAsync(mall_flush.get(), 0x5a + (uint8_t)i, mall_flush.size(), stream), "flush");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "flush sync");
+            FAF_HIP_CHECK(hipEventRecord(start, stream), "start");
             fn();
-            STRIX_HIP_CHECK(hipEventRecord(stop, stream), "stop");
-            STRIX_HIP_CHECK(hipEventSynchronize(stop), "sync");
+            FAF_HIP_CHECK(hipEventRecord(stop, stream), "stop");
+            FAF_HIP_CHECK(hipEventSynchronize(stop), "sync");
             float ms = 0.0f;
-            STRIX_HIP_CHECK(hipEventElapsedTime(&ms, start, stop), "time");
+            FAF_HIP_CHECK(hipEventElapsedTime(&ms, start, stop), "time");
             total += ms;
         }
         return total / (float)iters;
@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
             auto d_coef = DeviceBuffer<float>::from_host(coef, "route_coef");
             DeviceBuffer<uint16_t> d_x((size_t)(M * kD), "x");
             std::vector<uint16_t> x_host((size_t)(M * kD), 0x3c00);
-            STRIX_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_host.data(), x_host.size() * 2, hipMemcpyHostToDevice, stream),
+            FAF_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_host.data(), x_host.size() * 2, hipMemcpyHostToDevice, stream),
                             "x");
             DeviceBuffer<uint16_t> h_swi((size_t)(M * kTopK * kInter), "h_swi");
             DeviceBuffer<float> partial((size_t)(M * kTopK * kD), "partial");
@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
             const size_t ws_bytes = kernels::moe_route_workspace_bytes(M, kTopK, kE);
             DeviceBuffer<uint8_t> ws(ws_bytes, "group_ws");
             kernels::moe_group_routes(d_ids.get(), M, kTopK, kE, ws.get(), ws_bytes, err.get(), stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "route");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "route");
 
             const int iters = (M >= 4096) ? 10 : 15;
             auto run_one = [&](const char *label, kernels::MoeMath m) {
@@ -145,9 +145,9 @@ int main(int argc, char **argv) {
             run_one("auto", kernels::MoeMath::WmmaF16);
             if (M >= 4096) run_one("narrow", kernels::MoeMath::WmmaF16Narrow);
         }
-        STRIX_HIP_CHECK(hipEventDestroy(start), "destroy");
-        STRIX_HIP_CHECK(hipEventDestroy(stop), "destroy");
-        STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy");
+        FAF_HIP_CHECK(hipEventDestroy(start), "destroy");
+        FAF_HIP_CHECK(hipEventDestroy(stop), "destroy");
+        FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy");
         return 0;
     }
 
@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
             auto d_coef = DeviceBuffer<float>::from_host(coef, "route_coef");
             DeviceBuffer<uint16_t> d_x((size_t)(T * kD), "x");
             std::vector<uint16_t> x_host((size_t)(T * kD), 0x3c00);  // BF16 1.0
-            STRIX_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_host.data(), x_host.size() * 2, hipMemcpyHostToDevice, stream),
+            FAF_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_host.data(), x_host.size() * 2, hipMemcpyHostToDevice, stream),
                             "x");
             DeviceBuffer<uint16_t> h_swi((size_t)(T * kTopK * kInter), "h_swi");
             DeviceBuffer<float> partial((size_t)(T * kTopK * kD), "partial");
@@ -190,8 +190,8 @@ int main(int argc, char **argv) {
                         ms_gr - ms_un, ms_un < ms_gr ? "ungrouped" : "grouped");
         }
     }
-    STRIX_HIP_CHECK(hipEventDestroy(start), "destroy");
-    STRIX_HIP_CHECK(hipEventDestroy(stop), "destroy");
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "destroy");
+    FAF_HIP_CHECK(hipEventDestroy(start), "destroy");
+    FAF_HIP_CHECK(hipEventDestroy(stop), "destroy");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy");
     return 0;
 }

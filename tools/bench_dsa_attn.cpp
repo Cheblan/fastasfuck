@@ -10,15 +10,15 @@
 #include <random>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 template <typename T>
 struct DevBuf {
     T *p = nullptr;
     size_t n = 0;
     explicit DevBuf(size_t count) : n(count) {
-        STRIX_HIP_CHECK(hipMalloc(&p, count * sizeof(T)), "hipMalloc");
+        FAF_HIP_CHECK(hipMalloc(&p, count * sizeof(T)), "hipMalloc");
     }
     ~DevBuf() {
         if (p) (void)hipFree(p);
@@ -34,13 +34,13 @@ static inline uint16_t f32_to_bf16(float x) {
 
 static double bench_ms(hipEvent_t e0, hipEvent_t e1, int iters, auto fn) {
     fn();
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "warmup");
-    STRIX_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "warmup");
+    FAF_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
     for (int i = 0; i < iters; ++i) fn();
-    STRIX_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
-    STRIX_HIP_CHECK(hipEventSynchronize(e1), "sync");
+    FAF_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
+    FAF_HIP_CHECK(hipEventSynchronize(e1), "sync");
     float ms = 0.0f;
-    STRIX_HIP_CHECK(hipEventElapsedTime(&ms, e0, e1), "elapsed");
+    FAF_HIP_CHECK(hipEventElapsedTime(&ms, e0, e1), "elapsed");
     return static_cast<double>(ms) / iters;
 }
 
@@ -85,12 +85,12 @@ int main(int argc, char **argv) {
     DevBuf<uint16_t> d_kex(static_cast<size_t>(kExactMax * D));
     DevBuf<uint16_t> d_vex(static_cast<size_t>(kExactMax * D));
 
-    STRIX_HIP_CHECK(hipMemcpy(d_q.p, h_q.data(), h_q.size() * 2, hipMemcpyHostToDevice), "q");
-    STRIX_HIP_CHECK(hipMemcpy(d_sk.p, h_k.data(), h_k.size() * 2, hipMemcpyHostToDevice), "sk");
-    STRIX_HIP_CHECK(hipMemcpy(d_sv.p, h_v.data(), h_v.size() * 2, hipMemcpyHostToDevice), "sv");
-    STRIX_HIP_CHECK(hipMemcpy(d_topk.p, h_topk.data(), h_topk.size() * 4, hipMemcpyHostToDevice), "topk");
-    STRIX_HIP_CHECK(hipMemcpy(d_kex.p, h_k.data() + (total_kv - kExactMax) * D, kExactMax * D * 2, hipMemcpyHostToDevice), "kex");
-    STRIX_HIP_CHECK(hipMemcpy(d_vex.p, h_v.data() + (total_kv - kExactMax) * D, kExactMax * D * 2, hipMemcpyHostToDevice), "vex");
+    FAF_HIP_CHECK(hipMemcpy(d_q.p, h_q.data(), h_q.size() * 2, hipMemcpyHostToDevice), "q");
+    FAF_HIP_CHECK(hipMemcpy(d_sk.p, h_k.data(), h_k.size() * 2, hipMemcpyHostToDevice), "sk");
+    FAF_HIP_CHECK(hipMemcpy(d_sv.p, h_v.data(), h_v.size() * 2, hipMemcpyHostToDevice), "sv");
+    FAF_HIP_CHECK(hipMemcpy(d_topk.p, h_topk.data(), h_topk.size() * 4, hipMemcpyHostToDevice), "topk");
+    FAF_HIP_CHECK(hipMemcpy(d_kex.p, h_k.data() + (total_kv - kExactMax) * D, kExactMax * D * 2, hipMemcpyHostToDevice), "kex");
+    FAF_HIP_CHECK(hipMemcpy(d_vex.p, h_v.data() + (total_kv - kExactMax) * D, kExactMax * D * 2, hipMemcpyHostToDevice), "vex");
 
     Kv8View kv{};
     kv.W = D;
@@ -107,9 +107,9 @@ int main(int argc, char **argv) {
     const AttnPrecision prec = use_exact ? AttnPrecision::Exact : AttnPrecision::Fast;
     if (dump_only && dump_path) {
         dsa_mqa_attention_kv8(d_q.p, kv, d_topk.p, d_out.p, T, pos0, Hq, D, topk, scale, Act::BF16, nullptr, nullptr, prec);
-        STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync");
+        FAF_HIP_CHECK(hipDeviceSynchronize(), "sync");
         std::vector<uint16_t> h_out(h_q.size());
-        STRIX_HIP_CHECK(hipMemcpy(h_out.data(), d_out.p, h_out.size() * 2, hipMemcpyDeviceToHost), "out");
+        FAF_HIP_CHECK(hipMemcpy(h_out.data(), d_out.p, h_out.size() * 2, hipMemcpyDeviceToHost), "out");
         FILE *f = std::fopen(dump_path, "wb");
         if (!f) { std::perror("fopen"); return 1; }
         std::fwrite(h_out.data(), 2, h_out.size(), f);
@@ -119,8 +119,8 @@ int main(int argc, char **argv) {
     }
 
     hipEvent_t e0, e1;
-    STRIX_HIP_CHECK(hipEventCreate(&e0), "e0");
-    STRIX_HIP_CHECK(hipEventCreate(&e1), "e1");
+    FAF_HIP_CHECK(hipEventCreate(&e0), "e0");
+    FAF_HIP_CHECK(hipEventCreate(&e1), "e1");
     const double ms = bench_ms(e0, e1, 5, [&] {
         dsa_mqa_attention_kv8(d_q.p, kv, d_topk.p, d_out.p, T, pos0, Hq, D, topk, scale, Act::BF16, nullptr, nullptr, prec);
     });

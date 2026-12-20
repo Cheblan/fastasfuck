@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -148,13 +148,13 @@ ablit_project_bf16_vec8_kernel(uint16_t *y, const float *r, float w, int64_t D, 
 void ablit_project(void *y, const float *r, float w, int64_t T, int64_t D, Act act, hipStream_t stream,
                    bool positive_only) {
     if (w == 0.0f) return;
-    STRIX_CHECK(y != nullptr && r != nullptr, "ablit_project: null pointer (y=", y, ", r=", (const void *)r, ")");
-    STRIX_CHECK(std::isfinite(w), "ablit_project: non-finite w = ", w);
-    STRIX_CHECK(T >= 1 && T <= 65535, "ablit_project: T = ", T, ", expected 1..65535");
-    STRIX_CHECK(D >= 1 && D <= (1ll << 24), "ablit_project: D = ", D, ", expected 1..2^24");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, "ablit_project: unsupported activation dtype ", (int)act);
+    FAF_CHECK(y != nullptr && r != nullptr, "ablit_project: null pointer (y=", y, ", r=", (const void *)r, ")");
+    FAF_CHECK(std::isfinite(w), "ablit_project: non-finite w = ", w);
+    FAF_CHECK(T >= 1 && T <= 65535, "ablit_project: T = ", T, ", expected 1..65535");
+    FAF_CHECK(D >= 1 && D <= (1ll << 24), "ablit_project: D = ", D, ", expected 1..2^24");
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, "ablit_project: unsupported activation dtype ", (int)act);
     const size_t es = act == Act::F32 ? 4 : 2;
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(y) % es == 0 && reinterpret_cast<uintptr_t>(r) % 4 == 0,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(y) % es == 0 && reinterpret_cast<uintptr_t>(r) % 4 == 0,
                 "ablit_project: unaligned pointer (y=", y, ", r=", (const void *)r, ")");
 
     dim3 grid((unsigned)T), block(kThreads);
@@ -166,7 +166,7 @@ void ablit_project(void *y, const float *r, float w, int64_t T, int64_t D, Act a
     } else {
         ablit_project_kernel<uint16_t><<<grid, block, 0, stream>>>(static_cast<uint16_t *>(y), r, w, D, positive_only);
     }
-    STRIX_HIP_CHECK_LAUNCH("ablit_project ", act_name(act), " T=", T, " D=", D);
+    FAF_HIP_CHECK_LAUNCH("ablit_project ", act_name(act), " T=", T, " D=", D);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

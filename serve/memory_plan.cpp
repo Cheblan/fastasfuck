@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -47,21 +47,21 @@ std::string capacity_options(const MemoryPlanInput &in) {
 bool parse_low_memory(const std::string &value) {
     if (value == "fail") return false;
     if (value == "adapt") return true;
-    STRIX_FAIL("low-memory = '", value, "': expected fail (refuse to start when memory is short) or adapt (turn the "
+    FAF_FAIL("low-memory = '", value, "': expected fail (refuse to start when memory is short) or adapt (turn the "
                "RAM caches down and start)");
 }
 
 MemoryPlan plan_memory(const MemoryPlanInput &in) {
-    STRIX_CHECK(in.mem_available < (1ull << 50), "plan_memory: MemAvailable ", in.mem_available, " bytes, expected < 1 PiB");
-    STRIX_CHECK(in.capacity >= 1, "plan_memory: capacity ", in.capacity, ", expected >= 1");
-    STRIX_CHECK((bool)in.state_bytes, "plan_memory: no state_bytes function (the capacity advice needs it)");
-    STRIX_CHECK(in.ram_margin < (1ull << 50), "plan_memory: RAM margin ", in.ram_margin, " bytes, expected < 1 PiB");
-    STRIX_CHECK(in.row_cache_rows >= 0 && in.row_cache_min_rows >= 0, "plan_memory: row cache ", in.row_cache_rows,
+    FAF_CHECK(in.mem_available < (1ull << 50), "plan_memory: MemAvailable ", in.mem_available, " bytes, expected < 1 PiB");
+    FAF_CHECK(in.capacity >= 1, "plan_memory: capacity ", in.capacity, ", expected >= 1");
+    FAF_CHECK((bool)in.state_bytes, "plan_memory: no state_bytes function (the capacity advice needs it)");
+    FAF_CHECK(in.ram_margin < (1ull << 50), "plan_memory: RAM margin ", in.ram_margin, " bytes, expected < 1 PiB");
+    FAF_CHECK(in.row_cache_rows >= 0 && in.row_cache_min_rows >= 0, "plan_memory: row cache ", in.row_cache_rows,
                 " rows, minimum ", in.row_cache_min_rows, " - expected >= 0");
-    STRIX_CHECK(in.row_cache_rows == 0 || in.row_cache_row_bytes > 0, "plan_memory: ", in.row_cache_rows,
+    FAF_CHECK(in.row_cache_rows == 0 || in.row_cache_row_bytes > 0, "plan_memory: ", in.row_cache_rows,
                 " cached rows of 0 bytes each");
-    STRIX_CHECK(in.slots >= 1 && in.slots <= 8, "plan_memory: ", in.slots, " slots, expected 1..8");
-    STRIX_CHECK(in.slots == 1 || in.slot_bytes > 0, "plan_memory: ", in.slots, " slots of 0 bytes each");
+    FAF_CHECK(in.slots >= 1 && in.slots <= 8, "plan_memory: ", in.slots, " slots, expected 1..8");
+    FAF_CHECK(in.slots == 1 || in.slot_bytes > 0, "plan_memory: ", in.slots, " slots of 0 bytes each");
 
     MemoryPlan p;
     const uint64_t aligned_ngram =
@@ -184,4 +184,4 @@ MemoryPlan plan_memory(const MemoryPlanInput &in) {
     return p;
 }
 
-}  // namespace strix
+}  // namespace faf

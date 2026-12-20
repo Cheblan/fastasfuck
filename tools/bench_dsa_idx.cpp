@@ -7,13 +7,13 @@
 #include <random>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 template <typename T>
 struct DevBuf {
     T *p = nullptr;
-    explicit DevBuf(size_t n) { STRIX_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc"); }
+    explicit DevBuf(size_t n) { FAF_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc"); }
     ~DevBuf() { if (p) (void)hipFree(p); }
 };
 
@@ -35,37 +35,37 @@ int main() {
     for (auto &v : hq) v = u16(rng);
     for (auto &v : hk) v = u16(rng);
     std::vector<float> hw(max_qb * H_idx, 0.25f);
-    STRIX_HIP_CHECK(hipMemcpy(q.p, hq.data(), hq.size() * 2, hipMemcpyHostToDevice), "cq");
-    STRIX_HIP_CHECK(hipMemcpy(k.p, hk.data(), hk.size() * 2, hipMemcpyHostToDevice), "ck");
-    STRIX_HIP_CHECK(hipMemcpy(w.p, hw.data(), hw.size() * 4, hipMemcpyHostToDevice), "cw");
+    FAF_HIP_CHECK(hipMemcpy(q.p, hq.data(), hq.size() * 2, hipMemcpyHostToDevice), "cq");
+    FAF_HIP_CHECK(hipMemcpy(k.p, hk.data(), hk.size() * 2, hipMemcpyHostToDevice), "ck");
+    FAF_HIP_CHECK(hipMemcpy(w.p, hw.data(), hw.size() * 4, hipMemcpyHostToDevice), "cw");
 
     hipEvent_t e0, e1;
-    STRIX_HIP_CHECK(hipEventCreate(&e0), "e0");
-    STRIX_HIP_CHECK(hipEventCreate(&e1), "e1");
+    FAF_HIP_CHECK(hipEventCreate(&e0), "e0");
+    FAF_HIP_CHECK(hipEventCreate(&e1), "e1");
 
     for (int64_t qb : {64LL, 256LL}) {
         std::printf("--- qb=%lld ---\n", (long long)qb);
         for (int64_t P : {8192LL, 16384LL, 24576LL, 32000LL}) {
             const int64_t pos0 = P - qb;
             dsa_indexer_scores_topk(q.p, k.p, w.p, out.p, sc.p, P, qb, pos0, H_idx, D_idx, topk, 1.0f, Act::BF16, nullptr, ws.p);
-            STRIX_HIP_CHECK(hipDeviceSynchronize(), "wu");
+            FAF_HIP_CHECK(hipDeviceSynchronize(), "wu");
             const int iters = 15;
-            STRIX_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
+            FAF_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
             for (int i = 0; i < iters; ++i)
                 dsa_indexer_scores_topk(q.p, k.p, w.p, out.p, sc.p, P, qb, pos0, H_idx, D_idx, topk, 1.0f, Act::BF16, nullptr, ws.p);
-            STRIX_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
-            STRIX_HIP_CHECK(hipEventSynchronize(e1), "s1");
+            FAF_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
+            FAF_HIP_CHECK(hipEventSynchronize(e1), "s1");
             float ms_both = 0;
-            STRIX_HIP_CHECK(hipEventElapsedTime(&ms_both, e0, e1), "el1");
+            FAF_HIP_CHECK(hipEventElapsedTime(&ms_both, e0, e1), "el1");
             ms_both /= iters;
 
-            STRIX_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
+            FAF_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
             for (int i = 0; i < iters; ++i)
                 dsa_indexer_scores_topk(nullptr, k.p, w.p, out.p, sc.p, P, qb, pos0, H_idx, D_idx, topk, 1.0f, Act::BF16, nullptr, ws.p);
-            STRIX_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
-            STRIX_HIP_CHECK(hipEventSynchronize(e1), "s2");
+            FAF_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
+            FAF_HIP_CHECK(hipEventSynchronize(e1), "s2");
             float ms_topk = 0;
-            STRIX_HIP_CHECK(hipEventElapsedTime(&ms_topk, e0, e1), "el2");
+            FAF_HIP_CHECK(hipEventElapsedTime(&ms_topk, e0, e1), "el2");
             ms_topk /= iters;
 
             const float ms_scores = ms_both - ms_topk;

@@ -12,12 +12,12 @@
 
 namespace {
 
-using strix::GpuArbiter;
-using strix::LogitMasks;
-using strix::LogitRows;
-using strix::MtpHardwareProfile;
-using strix::OnlineMtpLut;
-using strix::Top2;
+using faf::GpuArbiter;
+using faf::LogitMasks;
+using faf::LogitRows;
+using faf::MtpHardwareProfile;
+using faf::OnlineMtpLut;
+using faf::Top2;
 
 void test_censoring_and_stop_cut() {
     OnlineMtpLut lut;
@@ -37,16 +37,16 @@ void test_censoring_and_stop_cut() {
     const auto c2 = lut.cell(2, 2, 12);
     const auto c3 = lut.cell(2, 3, 13);
 
-    STRIX_CHECK(c1.trials > OnlineMtpLut::kPriorTrials, "step 1 trial incremented");
-    STRIX_CHECK(c2.trials > pre2.trials && c2.hits < pre2.hits, "step 2 miss lowered hits and raised trials");
-    STRIX_CHECK(std::abs(c3.hits - pre3.hits) < 1e-6f && std::abs(c3.trials - pre3.trials) < 1e-6f,
+    FAF_CHECK(c1.trials > OnlineMtpLut::kPriorTrials, "step 1 trial incremented");
+    FAF_CHECK(c2.trials > pre2.trials && c2.hits < pre2.hits, "step 2 miss lowered hits and raised trials");
+    FAF_CHECK(std::abs(c3.hits - pre3.hits) < 1e-6f && std::abs(c3.trials - pre3.trials) < 1e-6f,
                 "censored step k=3 must remain untouched");
 
     // Truncated by stop/length/budget cut after step 0 accepted -> step 1 MUST NOT be marked rejected!
     const auto pre1 = lut.cell(2, 1, 11);
     lut.update(2, obs, 4, 1, true);
     const auto after1 = lut.cell(2, 1, 11);
-    STRIX_CHECK(std::abs(after1.hits - pre1.hits) < 1e-6f && std::abs(after1.trials - pre1.trials) < 1e-6f,
+    FAF_CHECK(std::abs(after1.hits - pre1.hits) < 1e-6f && std::abs(after1.trials - pre1.trials) < 1e-6f,
                 "ended_or_cut must not mark unverified step k=a as rejected");
 }
 
@@ -64,8 +64,8 @@ void test_pava_monotonicity() {
             float prev = 0.0f;
             for (int b = 0; b < OnlineMtpLut::kBins; ++b) {
                 const float p = lut.cond_prob(r, k, b);
-                STRIX_CHECK(p >= OnlineMtpLut::kProbMin && p <= OnlineMtpLut::kProbMax, "prob out of bounds");
-                STRIX_CHECK(p + 1e-6f >= prev, "PAVA monotonicity violated at r=", r, " k=", k, " b=", b,
+                FAF_CHECK(p >= OnlineMtpLut::kProbMin && p <= OnlineMtpLut::kProbMax, "prob out of bounds");
+                FAF_CHECK(p + 1e-6f >= prev, "PAVA monotonicity violated at r=", r, " k=", k, " b=", b,
                             ": ", p, " < ", prev);
                 prev = p;
             }
@@ -85,35 +85,35 @@ void test_bernoulli_convergence() {
     }
     const auto c = lut.cell(2, 1, 8);
     const float empirical = c.hits / c.trials;
-    STRIX_CHECK(std::abs(empirical - 0.70f) < 0.05f, "Bernoulli p=0.70 converged poorly: ", empirical);
+    FAF_CHECK(std::abs(empirical - 0.70f) < 0.05f, "Bernoulli p=0.70 converged poorly: ", empirical);
     const float mono = lut.cond_prob(2, 1, 8);
-    STRIX_CHECK(mono >= OnlineMtpLut::kProbMin && mono <= OnlineMtpLut::kProbMax, "PAVA probability invalid");
+    FAF_CHECK(mono >= OnlineMtpLut::kProbMin && mono <= OnlineMtpLut::kProbMax, "PAVA probability invalid");
 }
 
 void test_regimes_and_bins() {
-    STRIX_CHECK(OnlineMtpLut::regime_for_temp(0.0) == 0, "greedy regime");
-    STRIX_CHECK(OnlineMtpLut::regime_for_temp(0.3) == 1, "low temp regime");
-    STRIX_CHECK(OnlineMtpLut::regime_for_temp(0.6) == 2, "mid temp regime");
-    STRIX_CHECK(OnlineMtpLut::regime_for_temp(1.0) == 3, "high temp regime");
+    FAF_CHECK(OnlineMtpLut::regime_for_temp(0.0) == 0, "greedy regime");
+    FAF_CHECK(OnlineMtpLut::regime_for_temp(0.3) == 1, "low temp regime");
+    FAF_CHECK(OnlineMtpLut::regime_for_temp(0.6) == 2, "mid temp regime");
+    FAF_CHECK(OnlineMtpLut::regime_for_temp(1.0) == 3, "high temp regime");
 
     int prev_bin = -1;
     for (float p = 0.0f; p <= 1.0f; p += 0.05f) {
         const int b = OnlineMtpLut::bin_for_prob(p);
-        STRIX_CHECK(b >= 0 && b < OnlineMtpLut::kBins, "prob bin out of range");
-        STRIX_CHECK(b >= prev_bin, "prob bin mapping must be non-decreasing");
+        FAF_CHECK(b >= 0 && b < OnlineMtpLut::kBins, "prob bin out of range");
+        FAF_CHECK(b >= prev_bin, "prob bin mapping must be non-decreasing");
         prev_bin = b;
     }
 
     prev_bin = -1;
     for (float d = 0.0f; d <= 10.0f; d += 0.5f) {
         const int b = OnlineMtpLut::bin_for_delta_logits(d);
-        STRIX_CHECK(b >= 0 && b < OnlineMtpLut::kBins, "bin out of range");
-        STRIX_CHECK(b >= prev_bin, "bin mapping must be non-decreasing in delta_logits");
+        FAF_CHECK(b >= 0 && b < OnlineMtpLut::kBins, "bin out of range");
+        FAF_CHECK(b >= prev_bin, "bin mapping must be non-decreasing in delta_logits");
         prev_bin = b;
     }
 }
 
-class MockLmBackend final : public strix::test_support::StubLmBackend {
+class MockLmBackend final : public faf::test_support::StubLmBackend {
 public:
     explicit MockLmBackend(int n) : n_(n) {}
     int64_t capacity() const override { return 1024; }
@@ -173,7 +173,7 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
         MtpHardwareProfile prof;
         GpuArbiter arb(be);
         arb.set_hw_profile(&prof);
-        strix::SeqBackend sb(arb, 0);
+        faf::SeqBackend sb(arb, 0);
         arb.set_decoding(0, true);
 
         const auto t0 = std::chrono::steady_clock::now();
@@ -184,7 +184,7 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
             arb.report_slot_acceptance(0, 2);
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        STRIX_CHECK(ms < 15.0, "solo n=1 must not hit arbiter coalesce timeout waits (took ", ms, " ms)");
+        FAF_CHECK(ms < 15.0, "solo n=1 must not hit arbiter coalesce timeout waits (took ", ms, " ms)");
 
         // k == 0 single-row verify must update bucket 1 round_gpu_ms AND ema_slot_E = 1.0f
         be.verify_sleep_ms = 20;
@@ -194,7 +194,7 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
             arb.report_slot_acceptance(0, 1);
         }
         const float tau1 = arb.bucket_tau(1);
-        STRIX_CHECK(tau1 > 12.0f && tau1 < 30.0f, "k==0 bucket 1 tau expected near 20 ms, got ", tau1);
+        FAF_CHECK(tau1 > 12.0f && tau1 < 30.0f, "k==0 bucket 1 tau expected near 20 ms, got ", tau1);
         arb.set_decoding(0, false);
     }
 
@@ -215,7 +215,7 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
             arb.report_slot_acceptance(0, 1);
         }
         const float warm_solo_tau = arb.cluster_tau();
-        STRIX_CHECK(warm_solo_tau >= 3.5f && warm_solo_tau <= 8.0f, "solo warm tau expected ~5, got ", warm_solo_tau);
+        FAF_CHECK(warm_solo_tau >= 3.5f && warm_solo_tau <= 8.0f, "solo warm tau expected ~5, got ", warm_solo_tau);
 
         // Outlier clamp test on solo bucket (rounds >= 16): inject 250ms stall, must clamp at 2x EMA
         be.verify_sleep_ms = 250;
@@ -226,7 +226,7 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
             arb.report_slot_acceptance(0, 1);
         }
         const float after_spike = arb.ema_round_gpu_ms();
-        STRIX_CHECK(after_spike < 9.0f, "outlier clamp should cap 250ms spike before EMA, got ", after_spike);
+        FAF_CHECK(after_spike < 9.0f, "outlier clamp should cap 250ms spike before EMA, got ", after_spike);
 
         // Switch up to 4 concurrent slots with heavier batch (~40ms, E=1) -> bucket 4 ~40ms, bucket 1 untouched!
         for (int s = 1; s < 4; ++s) arb.set_decoding(s, true);
@@ -244,12 +244,12 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
         }
         for (auto &t : ths) t.join();
         const float batch_ema = arb.ema_round_gpu_ms();
-        STRIX_CHECK(batch_ema > 25.0f, "4-slot bucket should reflect ~40ms batch, got ", batch_ema);
+        FAF_CHECK(batch_ema > 25.0f, "4-slot bucket should reflect ~40ms batch, got ", batch_ema);
 
         // Drop back to 1 slot -> must IMMEDIATELY return warm solo bucket (~5ms), zero 4->1 drag!
         for (int s = 1; s < 4; ++s) arb.set_decoding(s, false);
         const float restored_solo_tau = arb.cluster_tau();
-        STRIX_CHECK(restored_solo_tau < 8.5f, "switching 4->1 must instantly restore bucket 1 tau, got ",
+        FAF_CHECK(restored_solo_tau < 8.5f, "switching 4->1 must instantly restore bucket 1 tau, got ",
                     restored_solo_tau);
         arb.set_decoding(0, false);
     }
@@ -257,13 +257,13 @@ void test_gpu_arbiter_zero_wait_and_buckets() {
     // 3. Verify flat-tail p_top1(inv_T) sensitivity in LmBackend fallback
     {
         MockLmBackend be(1);
-        const Top2 t_hot = be.strix::LmBackend::forward_mtp_top2(0, 0, int64_t{0}, 1.0f);
-        const Top2 t_cool = be.strix::LmBackend::forward_mtp_top2(0, 0, int64_t{0}, 1.0f / 0.6f);
-        STRIX_CHECK(t_hot.best == 1 && t_cool.best == 1, "best token invariance");
-        STRIX_CHECK(t_hot.best_v == 10.0f && t_cool.best_v == 10.0f && t_hot.second_v == 9.0f,
+        const Top2 t_hot = be.faf::LmBackend::forward_mtp_top2(0, 0, int64_t{0}, 1.0f);
+        const Top2 t_cool = be.faf::LmBackend::forward_mtp_top2(0, 0, int64_t{0}, 1.0f / 0.6f);
+        FAF_CHECK(t_hot.best == 1 && t_cool.best == 1, "best token invariance");
+        FAF_CHECK(t_hot.best_v == 10.0f && t_cool.best_v == 10.0f && t_hot.second_v == 9.0f,
                     "raw logits untouched by inv_T");
-        STRIX_CHECK(t_hot.p_top1 > 0.21f && t_hot.p_top1 < 0.25f, "T=1.0 flat tail p_top1 ~0.23, got ", t_hot.p_top1);
-        STRIX_CHECK(t_cool.p_top1 > 0.35f && t_cool.p_top1 < 0.39f, "T=0.6 flat tail p_top1 ~0.37, got ", t_cool.p_top1);
+        FAF_CHECK(t_hot.p_top1 > 0.21f && t_hot.p_top1 < 0.25f, "T=1.0 flat tail p_top1 ~0.23, got ", t_hot.p_top1);
+        FAF_CHECK(t_cool.p_top1 > 0.35f && t_cool.p_top1 < 0.39f, "T=0.6 flat tail p_top1 ~0.37, got ", t_cool.p_top1);
     }
 }
 
@@ -273,76 +273,76 @@ void test_leviathan_prior_mode() {
 
     // Calibrated Leviathan prior (0.30 + 0.65 * bin_mid, kLeviathanPriorTrials = 3.5):
     // allows initial drafting on moderate uncertainty while quickly adapting down on messy <think> forks.
-    STRIX_CHECK(argmax.cond_prob(3, 0, 0) < 0.10f, "argmax prior bin 0 should stay conservative");
+    FAF_CHECK(argmax.cond_prob(3, 0, 0) < 0.10f, "argmax prior bin 0 should stay conservative");
     const float p0 = levi.cond_prob(3, 0, 0);
     const float p7 = levi.cond_prob(3, 0, 7);
     const float p15 = levi.cond_prob(3, 0, 15);
-    STRIX_CHECK(p0 >= 0.25f && p0 <= 0.40f, "leviathan prior bin 0 expected in [0.25, 0.40], got ", p0);
-    STRIX_CHECK(p7 >= 0.55f && p7 <= 0.68f, "leviathan prior bin 7 expected in [0.55, 0.68], got ", p7);
-    STRIX_CHECK(p15 > 0.85f, "leviathan prior bin 15 expected > 0.85, got ", p15);
+    FAF_CHECK(p0 >= 0.25f && p0 <= 0.40f, "leviathan prior bin 0 expected in [0.25, 0.40], got ", p0);
+    FAF_CHECK(p7 >= 0.55f && p7 <= 0.68f, "leviathan prior bin 7 expected in [0.55, 0.68], got ", p7);
+    FAF_CHECK(p15 > 0.85f, "leviathan prior bin 15 expected > 0.85, got ", p15);
 
     // Repeated rejects on bin 0 must quickly adapt Leviathan downward (low kLeviathanPriorTrials) while maintaining PAVA.
     OnlineMtpLut::DraftObs obs[1] = {{0, 0}};
     for (int i = 0; i < 20; ++i) {
         levi.update(3, obs, 1, /*accepted=*/0, /*ended_or_cut=*/false);
     }
-    STRIX_CHECK(levi.cond_prob(3, 0, 0) < 0.12f, "leviathan bin 0 failed to adapt down rapidly after rejects: ",
+    FAF_CHECK(levi.cond_prob(3, 0, 0) < 0.12f, "leviathan bin 0 failed to adapt down rapidly after rejects: ",
                 levi.cond_prob(3, 0, 0));
     for (int b = 1; b < OnlineMtpLut::kBins; ++b) {
-        STRIX_CHECK(levi.cond_prob(3, 0, b) + 1e-6f >= levi.cond_prob(3, 0, b - 1),
+        FAF_CHECK(levi.cond_prob(3, 0, b) + 1e-6f >= levi.cond_prob(3, 0, b - 1),
                     "leviathan PAVA monotonicity violated at bin ", b);
     }
 }
 
 void test_calib_fingerprint_grouped_threshold() {
-    const std::string fp4 = strix::compute_weights_fingerprint(
+    const std::string fp4 = faf::compute_weights_fingerprint(
         "/tmp/nonexistent-weights.faf", "qwen-test", 4, "en+ru", "half-u", nullptr, nullptr, nullptr, 4);
-    const std::string fp6 = strix::compute_weights_fingerprint(
+    const std::string fp6 = faf::compute_weights_fingerprint(
         "/tmp/nonexistent-weights.faf", "qwen-test", 4, "en+ru", "half-u", nullptr, nullptr, nullptr, 6);
-    STRIX_CHECK(fp4 != fp6, "calibration fingerprint must change when kGroupedMinTokens changes");
+    FAF_CHECK(fp4 != fp6, "calibration fingerprint must change when kGroupedMinTokens changes");
 }
 
 void test_online_draft_temp_tuner() {
-    strix::OnlineDraftTempTuner tuner;
+    faf::OnlineDraftTempTuner tuner;
     // Before warmup (kWarmupObs = 28), scale_for must keep the formula fallback (0.70 at T=1.0, 0.88 at T=0.6)
     const float def_t1 = tuner.scale_for(1.0, 0);
     const float def_t06 = tuner.scale_for(0.6, 2);
-    STRIX_CHECK(std::abs(def_t1 - 0.70f) < 1e-4f, "T=1.0 fallback expected 0.70, got ", def_t1);
-    STRIX_CHECK(std::abs(def_t06 - 0.88f) < 1e-4f, "T=0.6 fallback expected 0.88, got ", def_t06);
+    FAF_CHECK(std::abs(def_t1 - 0.70f) < 1e-4f, "T=1.0 fallback expected 0.70, got ", def_t1);
+    FAF_CHECK(std::abs(def_t06 - 0.88f) < 1e-4f, "T=0.6 fallback expected 0.88, got ", def_t06);
 
     // Feed 27 observations favoring scale index 0 (0.55) on regime=3, step=0 -> still fallback
-    const float prefer_0[strix::OnlineDraftTempTuner::kScales] = {0.80f, 0.72f, 0.65f, 0.60f, 0.55f};
-    for (int i = 0; i < strix::OnlineDraftTempTuner::kWarmupObs - 1; ++i) {
+    const float prefer_0[faf::OnlineDraftTempTuner::kScales] = {0.80f, 0.72f, 0.65f, 0.60f, 0.55f};
+    for (int i = 0; i < faf::OnlineDraftTempTuner::kWarmupObs - 1; ++i) {
         tuner.update(3, 0, prefer_0);
-        STRIX_CHECK(tuner.active_scale_idx(3, 0) == -1, "tuner switched before warmup ended");
+        FAF_CHECK(tuner.active_scale_idx(3, 0) == -1, "tuner switched before warmup ended");
     }
     // 28th observation selects index 0 (0.55), while step=2 stays on fallback 0.70
     tuner.update(3, 0, prefer_0);
-    STRIX_CHECK(tuner.active_scale_idx(3, 0) == 0, "warmup should select scale index 0");
-    STRIX_CHECK(std::abs(tuner.scale_for(1.0, 0) - 0.55f) < 1e-5f, "step 0 expected 0.55");
-    STRIX_CHECK(std::abs(tuner.scale_for(1.0, 2) - 0.70f) < 1e-4f, "step 2 should remain at fallback");
+    FAF_CHECK(tuner.active_scale_idx(3, 0) == 0, "warmup should select scale index 0");
+    FAF_CHECK(std::abs(tuner.scale_for(1.0, 0) - 0.55f) < 1e-5f, "step 0 expected 0.55");
+    FAF_CHECK(std::abs(tuner.scale_for(1.0, 2) - 0.70f) < 1e-4f, "step 2 should remain at fallback");
 
     // Hysteresis test: tiny +0.002 edge at index 3 must NOT flip yet; strong edge (>0.005) eventually flips to 3 (1.00)
-    float slight_3[strix::OnlineDraftTempTuner::kScales] = {0.80f, 0.72f, 0.65f, 0.802f, 0.55f};
+    float slight_3[faf::OnlineDraftTempTuner::kScales] = {0.80f, 0.72f, 0.65f, 0.802f, 0.55f};
     tuner.update(3, 0, slight_3);
-    STRIX_CHECK(tuner.active_scale_idx(3, 0) == 0, "hysteresis failed: jittered on tiny edge");
-    const float strong_3[strix::OnlineDraftTempTuner::kScales] = {0.60f, 0.65f, 0.70f, 0.90f, 0.75f};
+    FAF_CHECK(tuner.active_scale_idx(3, 0) == 0, "hysteresis failed: jittered on tiny edge");
+    const float strong_3[faf::OnlineDraftTempTuner::kScales] = {0.60f, 0.65f, 0.70f, 0.90f, 0.75f};
     for (int i = 0; i < 60; ++i) tuner.update(3, 0, strong_3);
-    STRIX_CHECK(tuner.active_scale_idx(3, 0) == 3, "tuner failed to switch to index 3 after strong shift");
-    STRIX_CHECK(std::abs(tuner.scale_for(1.0, 0) - 1.00f) < 1e-5f, "step 0 expected 1.00");
+    FAF_CHECK(tuner.active_scale_idx(3, 0) == 3, "tuner failed to switch to index 3 after strong shift");
+    FAF_CHECK(std::abs(tuner.scale_for(1.0, 0) - 1.00f) < 1e-5f, "step 0 expected 1.00");
 
     // Cap check: scale 1.15 (index 4) is allowed at (regime=3, step=0), capped to <= 1.00 (index 3) at mid/step>=1
-    const float prefer_4[strix::OnlineDraftTempTuner::kScales] = {0.50f, 0.60f, 0.70f, 0.80f, 0.95f};
+    const float prefer_4[faf::OnlineDraftTempTuner::kScales] = {0.50f, 0.60f, 0.70f, 0.80f, 0.95f};
     for (int i = 0; i < 120; ++i) {
         tuner.update(3, 0, prefer_4);
         tuner.update(3, 1, prefer_4);
         tuner.update(2, 0, prefer_4);
     }
-    STRIX_CHECK(tuner.active_scale_idx(3, 0) == 4 && std::abs(tuner.scale_for(1.0, 0) - 1.15f) < 1e-5f,
+    FAF_CHECK(tuner.active_scale_idx(3, 0) == 4 && std::abs(tuner.scale_for(1.0, 0) - 1.15f) < 1e-5f,
                 "regime=3 step=0 should permit 1.15");
-    STRIX_CHECK(tuner.active_scale_idx(3, 1) == 3 && std::abs(tuner.scale_for(1.0, 1) - 1.00f) < 1e-5f,
+    FAF_CHECK(tuner.active_scale_idx(3, 1) == 3 && std::abs(tuner.scale_for(1.0, 1) - 1.00f) < 1e-5f,
                 "regime=3 step=1 must cap at 1.00");
-    STRIX_CHECK(tuner.active_scale_idx(2, 0) == 3 && std::abs(tuner.scale_for(0.6, 0) - 1.00f) < 1e-5f,
+    FAF_CHECK(tuner.active_scale_idx(2, 0) == 3 && std::abs(tuner.scale_for(0.6, 0) - 1.00f) < 1e-5f,
                 "regime=2 step=0 must cap at 1.00");
 }
 
@@ -355,7 +355,7 @@ void test_option_value_and_seen_bins() {
     // If all seen tokens come from high confidence bin 15, expected option value is high (> c_draft).
     for (int i = 0; i < 150; ++i) lut.observe_seen(3, 1, 15);
     const float ev_high = lut.expected_option_value(3, 1, 1.0f, tau, delta_verify);
-    STRIX_CHECK(ev_high > c_draft, "option value on bin 15 expected > c_draft, got ", ev_high);
+    FAF_CHECK(ev_high > c_draft, "option value on bin 15 expected > c_draft, got ", ev_high);
 
     // If subsequent tokens shift heavily to rejected bin 0 (no survivorship bias!), seen_bins EWMA
     // shifts downward and expected option value drops below c_draft cleanly.
@@ -364,8 +364,8 @@ void test_option_value_and_seen_bins() {
     for (int i = 0; i < 400; ++i) lut.observe_seen(3, 1, 0);
     const float ev_low = lut.expected_option_value(3, 1, 1.0f, tau, delta_verify);
     const float ev_half = lut.expected_option_value(3, 1, 0.5f, tau, delta_verify);
-    STRIX_CHECK(ev_low < c_draft, "option value on weak bin 0 expected < c_draft, got ", ev_low);
-    STRIX_CHECK(ev_half <= ev_low + 1e-6f, "option value must be monotone in P_cum");
+    FAF_CHECK(ev_low < c_draft, "option value on weak bin 0 expected < c_draft, got ", ev_low);
+    FAF_CHECK(ev_half <= ev_low + 1e-6f, "option value must be monotone in P_cum");
 }
 
 void test_deep_steps_update() {
@@ -384,13 +384,13 @@ void test_deep_steps_update() {
 
     for (int k = 0; k < kAccepted; ++k) {
         const auto c = lut.cell(1, k, 10);
-        STRIX_CHECK(c.trials > pre[k].trials + 1e-3f, "step ", k, " trial not credited (", c.trials, " vs ",
+        FAF_CHECK(c.trials > pre[k].trials + 1e-3f, "step ", k, " trial not credited (", c.trials, " vs ",
                     pre[k].trials, ")");
-        STRIX_CHECK(c.hits > pre[k].hits + 1e-3f, "step ", k, " hit not credited");
+        FAF_CHECK(c.hits > pre[k].hits + 1e-3f, "step ", k, " hit not credited");
     }
     for (int k = kAccepted; k < OnlineMtpLut::kMaxK; ++k) {
         const auto c = lut.cell(1, k, 10);
-        STRIX_CHECK(std::abs(c.trials - pre[k].trials) < 1e-6f && std::abs(c.hits - pre[k].hits) < 1e-6f,
+        FAF_CHECK(std::abs(c.trials - pre[k].trials) < 1e-6f && std::abs(c.hits - pre[k].hits) < 1e-6f,
                     "censored step ", k, " must remain untouched");
     }
 }
@@ -402,15 +402,15 @@ void test_cold_step_not_locked() {
     OnlineMtpLut lut;
     const float tau = 14.0f, delta_verify = 5.0f, c_draft = 1.0f;
     const float ev_cold = lut.expected_option_value(3, 9, 0.9f, tau, delta_verify);
-    STRIX_CHECK(ev_cold > c_draft, "cold step must use the optimistic fallback, got ", ev_cold);
+    FAF_CHECK(ev_cold > c_draft, "cold step must use the optimistic fallback, got ", ev_cold);
 
     lut.observe_seen(3, 9, 0);  // one weak sample, far below kMinSeen
     const float ev_one = lut.expected_option_value(3, 9, 0.9f, tau, delta_verify);
-    STRIX_CHECK(ev_one > c_draft, "one weak observation locked the step, got ", ev_one);
+    FAF_CHECK(ev_one > c_draft, "one weak observation locked the step, got ", ev_one);
 
     for (int i = 0; i < 400; ++i) lut.observe_seen(3, 9, 0);  // now well past kMinSeen
     const float ev_many = lut.expected_option_value(3, 9, 0.9f, tau, delta_verify);
-    STRIX_CHECK(ev_many < c_draft, "weak bins must take over after kMinSeen, got ", ev_many);
+    FAF_CHECK(ev_many < c_draft, "weak bins must take over after kMinSeen, got ", ev_many);
 }
 
 }  // namespace

@@ -6,7 +6,7 @@
 #include <climits>
 #include <cmath>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -90,15 +90,15 @@ __global__ void __launch_bounds__(kThreads)
 
 void mtp_pick(const float *logits, int64_t n, float inv_T, const uint32_t *router_err, const uint32_t *expert_err,
               const uint32_t *attn_err, const EmbeddingError *emb_err, MtpPick *out, hipStream_t stream) {
-    STRIX_CHECK(logits != nullptr && router_err != nullptr && expert_err != nullptr && attn_err != nullptr &&
+    FAF_CHECK(logits != nullptr && router_err != nullptr && expert_err != nullptr && attn_err != nullptr &&
                     emb_err != nullptr && out != nullptr,
                 "mtp_pick: null pointer (logits=", (const void *)logits, ", router_err=", (const void *)router_err,
                 ", expert_err=", (const void *)expert_err, ", attn_err=", (const void *)attn_err,
                 ", emb_err=", (const void *)emb_err, ", out=", (const void *)out, ")");
-    STRIX_CHECK(n >= 1 && n <= INT_MAX, "mtp_pick: n = ", n, " logits, expected 1..", INT_MAX);
+    FAF_CHECK(n >= 1 && n <= INT_MAX, "mtp_pick: n = ", n, " logits, expected 1..", INT_MAX);
     const float eff_inv_T = (inv_T > 0.0f && std::isfinite(inv_T)) ? inv_T : 1.0f;
     mtp_pick_kernel<<<1, kThreads, 0, stream>>>(logits, n, eff_inv_T, router_err, expert_err, attn_err, emb_err, out);
-    STRIX_HIP_CHECK_LAUNCH("mtp_pick n=", n);
+    FAF_HIP_CHECK_LAUNCH("mtp_pick n=", n);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

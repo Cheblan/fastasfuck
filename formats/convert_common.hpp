@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix::detail {
+namespace faf::detail {
 
 struct ConvertArchSpec {
     Arch arch = Arch::Qwen4Exp;
@@ -20,4 +20,4 @@ struct ConvertArchSpec {
 
 ConvertResult convert_qwen4_impl(const ConvertOptions &opt, const ConvertArchSpec &spec);
 
-}  // namespace strix::detail
+}  // namespace faf::detail

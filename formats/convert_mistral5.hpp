@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <string>
 
-namespace strix {
+namespace faf {
 
 struct Mistral5ConvertOptions {
     std::string checkpoint_dir;
@@ -25,4 +25,4 @@ struct Mistral5ConvertResult {
 
 Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt);
 
-}  // namespace strix
+}  // namespace faf

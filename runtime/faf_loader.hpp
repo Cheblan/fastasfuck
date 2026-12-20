@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 enum class WeightPlacement { Device, HostExperts };
 const char *weight_placement_name(WeightPlacement p);
@@ -90,4 +90,4 @@ private:
     double load_seconds_ = 0;
 };
 
-}  // namespace strix
+}  // namespace faf

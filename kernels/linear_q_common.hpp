@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int kDenseQThreads = 256;
 constexpr int kDenseQRowsPerPass = 8;
@@ -197,7 +197,7 @@ __global__ void __launch_bounds__(kDenseQThreads)
     constexpr int kChunk = Traits::kChunk;
     __shared__ float part[kDenseQThreads / 32][MR];
     const int lane = threadIdx.x % warpSize;
-    const int wave = strix_uniform_i32(threadIdx.x / warpSize);
+    const int wave = faf_uniform_i32(threadIdx.x / warpSize);
     const int64_t n = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
     const int ks = wave % KS;
     const int64_t m0 = (int64_t)blockIdx.y * MR;
@@ -464,7 +464,7 @@ template <int Bits, typename TX, typename TY, int MR, typename DeviceView>
 void linear_q_launch_mr(const char *fn, const TX *x, const DeviceView &w, TY *y, int64_t M, int KS,
                         hipStream_t stream) {
     const int waves = kDenseQThreads / device_warp_size(kDenseQThreads);
-    STRIX_CHECK(KS >= 1 && waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
+    FAF_CHECK(KS >= 1 && waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
     const int64_t rows_per_block = waves / KS;
     const dim3 grid((unsigned)((w.N + rows_per_block - 1) / rows_per_block), (unsigned)((M + MR - 1) / MR)),
         block(kDenseQThreads);
@@ -474,7 +474,7 @@ void linear_q_launch_mr(const char *fn, const TX *x, const DeviceView &w, TY *y,
             case 32: linear_q_dense_kernel<Bits, TX, TY, 32, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
             case 64: linear_q_dense_kernel<Bits, TX, TY, 64, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
             case 128: linear_q_dense_kernel<Bits, TX, TY, 128, MR, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-            default: STRIX_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+            default: FAF_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
         }
     };
     if (w.layout == WeightLayout::Panel16) go(std::true_type{});
@@ -506,24 +506,24 @@ template <int Bits, typename DeviceView>
 void linear_q_validate_dense(const char *fn, const void *x, const DeviceView &w, void *y, int64_t M, Act act,
                              Act out_act) {
     constexpr int64_t kKAlign = QuantTraits<Bits>::kKAlign;
-    STRIX_CHECK(x != nullptr && y != nullptr && w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn,
+    FAF_CHECK(x != nullptr && y != nullptr && w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn,
                 ": null pointer (x=", x, ", y=", y, ", q=", (const void *)w.q, ", scale=", w.scale, ", min=", w.minv,
                 ")");
-    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(M >= 1 && M <= kDenseQMaxM, fn, ": M (rows of x) = ", M, ", expected 1..", kDenseQMaxM);
-    STRIX_CHECK(w.N >= 1 && w.N <= kDenseQMaxN, fn, ": N = ", w.N, ", expected 1..", kDenseQMaxN);
-    STRIX_CHECK(w.K >= w.G && w.K <= kDenseQMaxK && w.K % w.G == 0 && w.K % kKAlign == 0, fn, ": K = ", w.K,
+    FAF_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(M >= 1 && M <= kDenseQMaxM, fn, ": M (rows of x) = ", M, ", expected 1..", kDenseQMaxM);
+    FAF_CHECK(w.N >= 1 && w.N <= kDenseQMaxN, fn, ": N = ", w.N, ", expected 1..", kDenseQMaxN);
+    FAF_CHECK(w.K >= w.G && w.K <= kDenseQMaxK && w.K % w.G == 0 && w.K % kKAlign == 0, fn, ": K = ", w.K,
                 " must be a positive multiple of group size ", w.G, " and of ", kKAlign, ", and <= ", kDenseQMaxK);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
                 " must be 16-byte aligned for vector loads");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned for vector loads");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
-    STRIX_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), fn, ": output dtype ", act_name(out_act),
+    FAF_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned for vector loads");
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), fn, ": output dtype ", act_name(out_act),
                 " with input ", act_name(act), " unsupported (same dtype, or BF16 -> F32)");
     const size_t es = act == Act::F32 ? 4 : 2, oes = out_act == Act::F32 ? 4 : 2;
     const auto xb = reinterpret_cast<uintptr_t>(x), yb = reinterpret_cast<uintptr_t>(y);
     const uintptr_t xe = xb + (uintptr_t)(M * w.K) * es, ye = yb + (uintptr_t)(M * w.N) * oes;
-    STRIX_CHECK(ye <= xb || xe <= yb, fn, ": output y [", y, ", +", M * w.N * (int64_t)oes, " B) overlaps input x [",
+    FAF_CHECK(ye <= xb || xe <= yb, fn, ": output y [", y, ", +", M * w.N * (int64_t)oes, " B) overlaps input x [",
                 x, ", +", M * w.K * (int64_t)es, " B)");
 }
 
@@ -537,8 +537,8 @@ void linear_q_dense(const char *fn, const void *x, const DeviceView &w, void *y,
         linear_q_launch_dense<Bits>(fn, static_cast<const uint16_t *>(x), w, static_cast<float *>(y), M, stream);
     else
         linear_q_launch_dense<Bits>(fn, static_cast<const uint16_t *>(x), w, static_cast<uint16_t *>(y), M, stream);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K,
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K,
                            " G=", w.G);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -26,8 +26,8 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 namespace {
 
@@ -36,7 +36,7 @@ struct GpuBuf {
     T *ptr = nullptr;
     size_t count = 0;
     explicit GpuBuf(size_t n) : count(n) {
-        if (n > 0) STRIX_HIP_CHECK(hipMalloc(&ptr, n * sizeof(T)));
+        if (n > 0) FAF_HIP_CHECK(hipMalloc(&ptr, n * sizeof(T)));
     }
     ~GpuBuf() {
         if (ptr) (void)hipFree(ptr);
@@ -44,10 +44,10 @@ struct GpuBuf {
     GpuBuf(const GpuBuf &) = delete;
     GpuBuf &operator=(const GpuBuf &) = delete;
     void upload(const T *src, size_t n) {
-        STRIX_HIP_CHECK(hipMemcpy(ptr, src, n * sizeof(T), hipMemcpyHostToDevice));
+        FAF_HIP_CHECK(hipMemcpy(ptr, src, n * sizeof(T), hipMemcpyHostToDevice));
     }
     void download(T *dst, size_t n) const {
-        STRIX_HIP_CHECK(hipMemcpy(dst, ptr, n * sizeof(T), hipMemcpyDeviceToHost));
+        FAF_HIP_CHECK(hipMemcpy(dst, ptr, n * sizeof(T), hipMemcpyDeviceToHost));
     }
 };
 
@@ -122,7 +122,7 @@ void dequant_ht4_matrix_f64(const std::vector<uint8_t> &q, int64_t N, int64_t K,
 bool verify_codebook(hipStream_t stream) {
     GpuBuf<uint16_t> d_cb(65536);
     ht4_dump_codebook_f16(d_cb.ptr, stream);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+    FAF_HIP_CHECK(hipStreamSynchronize(stream));
     std::vector<uint16_t> h_cb(65536);
     d_cb.download(h_cb.data(), 65536);
     int mismatches = 0;
@@ -167,7 +167,7 @@ bool verify_fwht(hipStream_t stream) {
             d_su.upload(h_su.data(), (size_t)K);
 
             fwht128_in_f16(d_x_bf16.ptr, d_su.ptr, d_x_rot.ptr, M, K, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+            FAF_HIP_CHECK(hipStreamSynchronize(stream));
 
             std::vector<uint16_t> h_x_rot((size_t)(M * K));
             d_x_rot.download(h_x_rot.data(), (size_t)(M * K));
@@ -193,7 +193,7 @@ bool verify_fwht(hipStream_t stream) {
             // Roundtrip: fwht128_out on x_rot (with sv=su) should recover x!
             d_y_rot.upload(h_y_rot_f32.data(), (size_t)(M * K));
             fwht128_out(d_y_rot.ptr, d_su.ptr, d_y_out.ptr, M, K, Act::F32, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+            FAF_HIP_CHECK(hipStreamSynchronize(stream));
             std::vector<float> h_y_out((size_t)(M * K));
             d_y_out.download(h_y_out.data(), (size_t)(M * K));
 
@@ -250,7 +250,7 @@ bool verify_linear_ht4(hipStream_t stream) {
         } else {
             linear_ht4_raw_decode(d_x.ptr, w, d_y.ptr, M, stream);
         }
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
 
         std::vector<float> h_y((size_t)(M * N));
         d_y.download(h_y.data(), (size_t)(M * N));
@@ -290,7 +290,7 @@ bool verify_linear_ht4(hipStream_t stream) {
         d_x.upload(h_x_bf16.data(), (size_t)(M * K));
 
         linear_ht4(d_x.ptr, w, d_y.ptr, d_sx.ptr, d_sy.ptr, M, Act::BF16, Act::BF16, stream);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
         std::vector<uint16_t> h_y((size_t)(M * N));
         d_y.download(h_y.data(), (size_t)(M * N));
 
@@ -344,14 +344,14 @@ bool verify_linear_ht4(hipStream_t stream) {
         for (int64_t m = 0; m < kMaxSplitM; ++m) {
             linear_ht4(d_x.ptr + m * K, w, d_y1.ptr + m * N, d_sx.ptr, d_sy.ptr, 1, Act::BF16, Act::BF16, stream);
         }
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
         std::vector<uint16_t> ref_y1((size_t)(kMaxSplitM * N));
         d_y1.download(ref_y1.data(), ref_y1.size());
 
         int64_t bad_bits = 0;
         for (int64_t M : {2, 5, 8, 9, 11, 13, 16}) {
             linear_ht4(d_x.ptr, w, d_ym.ptr, d_sx.ptr, d_sy.ptr, M, Act::BF16, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+            FAF_HIP_CHECK(hipStreamSynchronize(stream));
             std::vector<uint16_t> got((size_t)(M * N));
             d_ym.download(got.data(), got.size());
             for (size_t i = 0; i < got.size(); ++i) {
@@ -444,7 +444,7 @@ bool verify_swiglu_fused(hipStream_t stream) {
         linear_ht4_from_rot(d_h_rot.ptr, w_dn, d_y_fused.ptr, d_sy.ptr, M, Act::BF16, stream);
         // Unfused reference on GPU:
         linear_ht4(d_h_direct.ptr, w_dn, d_y_direct.ptr, d_sx.ptr, d_sy.ptr, M, Act::BF16, Act::BF16, stream);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
 
         std::vector<uint16_t> got_h((size_t)(M * I)), got_yf((size_t)(M * N_dn)), got_yd((size_t)(M * N_dn));
         d_h_direct.download(got_h.data(), (size_t)(M * I));
@@ -497,7 +497,7 @@ bool verify_swiglu_fused(hipStream_t stream) {
                               w_dn.su, true);
             linear_ht4_from_rot(d_h.ptr, w_dn, d_y1.ptr + m * N_dn, d_sy.ptr, 1, Act::BF16, stream);
         }
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
         std::vector<uint16_t> ref_y1((size_t)(kMaxSplitM * N_dn));
         d_y1.download(ref_y1.data(), ref_y1.size());
 
@@ -506,7 +506,7 @@ bool verify_swiglu_fused(hipStream_t stream) {
             linear_ht4_swiglu(d_x.ptr, w_gu, d_h.ptr, d_sx.ptr, d_sy.ptr, M, Act::BF16, Act::BF16, stream, w_dn.su,
                               true);
             linear_ht4_from_rot(d_h.ptr, w_dn, d_ym.ptr, d_sy.ptr, M, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+            FAF_HIP_CHECK(hipStreamSynchronize(stream));
             std::vector<uint16_t> got((size_t)(M * N_dn));
             d_ym.download(got.data(), got.size());
             for (size_t i = 0; i < got.size(); ++i) {
@@ -584,7 +584,7 @@ bool verify_moe_ht4(hipStream_t stream) {
         GpuBuf<int32_t> d_ids((size_t)S);
         GpuBuf<float> d_coef((size_t)S), d_glogit((size_t)M);
         GpuBuf<uint32_t> d_err(3);
-        STRIX_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
+        FAF_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
         d_x.upload(h_x.data(), (size_t)(M * K));
         d_shared.upload(h_shared.data(), (size_t)(M * N_dn));
         d_ids.upload(h_ids.data(), (size_t)S);
@@ -618,7 +618,7 @@ bool verify_moe_ht4(hipStream_t stream) {
             linear_ht4_experts_combine_grouped(d_hrot.ptr, w_dn_exp, d_ids.ptr, d_coef.ptr, d_ws.ptr, ws_bytes,
                                                d_sy.ptr, M, A, d_y_exp.ptr, nullptr, Act::BF16, stream, nullptr, true);
         }
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
         uint32_t h_err[3] = {1, 1, 1};
         d_err.download(h_err, 3);
 
@@ -690,7 +690,7 @@ bool verify_moe_ht4(hipStream_t stream) {
         GpuBuf<int32_t> d_ids((size_t)S);
         GpuBuf<float> d_coef((size_t)S), d_sy((size_t)(S * std::max(N_gu, N_dn)));
         GpuBuf<uint32_t> d_err(3);
-        STRIX_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
+        FAF_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
         d_x.upload(h_x.data(), h_x.size());
         d_ids.upload(h_ids.data(), h_ids.size());
         d_coef.upload(h_coef.data(), h_coef.size());
@@ -704,7 +704,7 @@ bool verify_moe_ht4(hipStream_t stream) {
             linear_ht4_experts_combine(d_hrot.ptr, w_dn_exp, d_ids.ptr + m * A, d_coef.ptr + m * A, 1, A,
                                        d_y_exp1.ptr + m * N_dn, nullptr, d_sy.ptr, Act::BF16, d_err.ptr, stream, true);
         }
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
         uint32_t h_err[3] = {1, 1, 1};
         d_err.download(h_err, 3);
         if (h_err[0] != 0) ok = false;
@@ -721,7 +721,7 @@ bool verify_moe_ht4(hipStream_t stream) {
                                        d_sy.ptr, Act::BF16, d_err.ptr, stream, true);
             linear_ht4_experts_combine(d_hrot.ptr, w_dn_exp, d_ids.ptr, d_coef.ptr, M, A, d_y_expm.ptr, nullptr,
                                        d_sy.ptr, Act::BF16, d_err.ptr, stream, true);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+            FAF_HIP_CHECK(hipStreamSynchronize(stream));
             d_err.download(h_err, 3);
             if (h_err[0] != 0) ok = false;
 
@@ -746,13 +746,13 @@ bool verify_moe_ht4(hipStream_t stream) {
         GpuBuf<float> d_coef(4), d_sy(N_gu);
         GpuBuf<uint32_t> d_err(3);
         GpuBuf<uint16_t> d_x(K), d_sx(K), d_y(N_dn);
-        STRIX_HIP_CHECK(hipMemset(d_x.ptr, 0, K * sizeof(uint16_t)));
-        STRIX_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
+        FAF_HIP_CHECK(hipMemset(d_x.ptr, 0, K * sizeof(uint16_t)));
+        FAF_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
         d_ids.upload(bad_ids.data(), 4);
         d_coef.upload(coef.data(), 4);
         linear_ht4_experts_combine(d_x.ptr, w_dn_sh, d_ids.ptr, d_coef.ptr, 1, A, d_y.ptr, d_sx.ptr, d_sy.ptr,
                                    Act::BF16, d_err.ptr, stream, false);
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+        FAF_HIP_CHECK(hipStreamSynchronize(stream));
         uint32_t h_err[3] = {0, 0, 0};
         uint16_t y0 = 0;
         d_err.download(h_err, 3);
@@ -800,28 +800,28 @@ template <typename Fn>
 Stat time_kernel(Fn &&fn, void *mall_buf, size_t mall_bytes, hipStream_t stream) {
     // 8 untimed warmups so GPU SMU clocks stabilize at full steady-state frequency before timing.
     for (int w = 0; w < 8; ++w) {
-        STRIX_HIP_CHECK(hipMemsetAsync(mall_buf, (0xA5 + w) & 0xFF, mall_bytes, stream));
+        FAF_HIP_CHECK(hipMemsetAsync(mall_buf, (0xA5 + w) & 0xFF, mall_bytes, stream));
         fn();
     }
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+    FAF_HIP_CHECK(hipStreamSynchronize(stream));
 
     constexpr int kTrials = 5;
     double times[kTrials];
     hipEvent_t ev0, ev1;
-    STRIX_HIP_CHECK(hipEventCreate(&ev0));
-    STRIX_HIP_CHECK(hipEventCreate(&ev1));
+    FAF_HIP_CHECK(hipEventCreate(&ev0));
+    FAF_HIP_CHECK(hipEventCreate(&ev1));
     for (int t = 0; t < kTrials; ++t) {
-        STRIX_HIP_CHECK(hipMemsetAsync(mall_buf, t & 0xFF, mall_bytes, stream));
-        STRIX_HIP_CHECK(hipEventRecord(ev0, stream));
+        FAF_HIP_CHECK(hipMemsetAsync(mall_buf, t & 0xFF, mall_bytes, stream));
+        FAF_HIP_CHECK(hipEventRecord(ev0, stream));
         fn();
-        STRIX_HIP_CHECK(hipEventRecord(ev1, stream));
-        STRIX_HIP_CHECK(hipEventSynchronize(ev1));
+        FAF_HIP_CHECK(hipEventRecord(ev1, stream));
+        FAF_HIP_CHECK(hipEventSynchronize(ev1));
         float ms = 0.0f;
-        STRIX_HIP_CHECK(hipEventElapsedTime(&ms, ev0, ev1));
+        FAF_HIP_CHECK(hipEventElapsedTime(&ms, ev0, ev1));
         times[t] = (double)ms * 1000.0;
     }
-    STRIX_HIP_CHECK(hipEventDestroy(ev0));
-    STRIX_HIP_CHECK(hipEventDestroy(ev1));
+    FAF_HIP_CHECK(hipEventDestroy(ev0));
+    FAF_HIP_CHECK(hipEventDestroy(ev1));
 
     double sum = 0.0;
     for (double v : times) sum += v;
@@ -858,8 +858,8 @@ void run_benchmarks(hipStream_t stream) {
     GpuBuf<float> d_y_f32((size_t)(kMaxM * kMaxN));
     GpuBuf<float> d_su((size_t)kMaxK);
     GpuBuf<float> d_sv((size_t)kMaxN);
-    STRIX_HIP_CHECK(hipMemset(d_x_bf16.ptr, 0x3c, d_x_bf16.count * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMemset(d_x_f16.ptr, 0x3c, d_x_f16.count * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMemset(d_x_bf16.ptr, 0x3c, d_x_bf16.count * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMemset(d_x_f16.ptr, 0x3c, d_x_f16.count * sizeof(uint16_t)));
     {
         std::vector<float> ones_k((size_t)kMaxK, 1.0f), ones_n((size_t)kMaxN, 1.0f);
         d_su.upload(ones_k.data(), (size_t)kMaxK);
@@ -871,7 +871,7 @@ void run_benchmarks(hipStream_t stream) {
         auto q4 = make_synthetic_q4(sh.N, sh.K, 128, "bench_q4");
         auto q6 = make_synthetic_q6(sh.N, sh.K, 64, "bench_q6");
         GpuBuf<uint8_t> d_ht4_q((size_t)((sh.N / 16) * (sh.K / 16) * 128));
-        STRIX_HIP_CHECK(hipMemset(d_ht4_q.ptr, 0x5A, d_ht4_q.count));
+        FAF_HIP_CHECK(hipMemset(d_ht4_q.ptr, 0x5A, d_ht4_q.count));
         Ht4DeviceView ht4{d_ht4_q.ptr, d_su.ptr, d_sv.ptr, sh.N, sh.K};
 
         std::printf("\nShape %-14s (%lld x %lld) | Q6_MB=%.2f Q4_MB=%.2f HT4_MB=%.2f\n", sh.name, (long long)sh.N,
@@ -935,8 +935,8 @@ void run_benchmarks(hipStream_t stream) {
         auto q4_dn = make_synthetic_q4(N_dn, I, 128, "sh_q4_dn");
         GpuBuf<uint8_t> d_ht4_gu((size_t)((N_gu / 16) * (K / 16) * 128));
         GpuBuf<uint8_t> d_ht4_dn((size_t)((N_dn / 16) * (I / 16) * 128));
-        STRIX_HIP_CHECK(hipMemset(d_ht4_gu.ptr, 0x5A, d_ht4_gu.count));
-        STRIX_HIP_CHECK(hipMemset(d_ht4_dn.ptr, 0xA5, d_ht4_dn.count));
+        FAF_HIP_CHECK(hipMemset(d_ht4_gu.ptr, 0x5A, d_ht4_gu.count));
+        FAF_HIP_CHECK(hipMemset(d_ht4_dn.ptr, 0xA5, d_ht4_dn.count));
         Ht4DeviceView ht4_gu{d_ht4_gu.ptr, d_su.ptr, d_sv.ptr, N_gu, K};
         Ht4DeviceView ht4_dn{d_ht4_dn.ptr, d_su.ptr, d_sv.ptr, N_dn, I};
 
@@ -988,8 +988,8 @@ void run_benchmarks(hipStream_t stream) {
         auto q4_dn = make_synthetic_q4(E * N_dn, I, 128, "moe_q4_dn");
         GpuBuf<uint8_t> d_ht4_gu((size_t)E * (N_gu / 16) * (K / 16) * 128);
         GpuBuf<uint8_t> d_ht4_dn((size_t)E * (N_dn / 16) * (I / 16) * 128);
-        STRIX_HIP_CHECK(hipMemset(d_ht4_gu.ptr, 0x5A, d_ht4_gu.count));
-        STRIX_HIP_CHECK(hipMemset(d_ht4_dn.ptr, 0xA5, d_ht4_dn.count));
+        FAF_HIP_CHECK(hipMemset(d_ht4_gu.ptr, 0x5A, d_ht4_gu.count));
+        FAF_HIP_CHECK(hipMemset(d_ht4_dn.ptr, 0xA5, d_ht4_dn.count));
 
         GpuBuf<float> d_sv_gu((size_t)(E * N_gu));
         GpuBuf<float> d_su_dn((size_t)(E * I));
@@ -1014,7 +1014,7 @@ void run_benchmarks(hipStream_t stream) {
         GpuBuf<uint32_t> d_err(3);
         d_ids.upload(h_ids.data(), (size_t)maxS);
         d_coef.upload(h_coef.data(), (size_t)maxS);
-        STRIX_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
+        FAF_HIP_CHECK(hipMemset(d_err.ptr, 0, 3 * sizeof(uint32_t)));
 
         const size_t max_ws_bytes = moe_route_workspace_bytes(kMaxM, A, E);
         GpuBuf<uint8_t> d_ws(max_ws_bytes);
@@ -1080,11 +1080,11 @@ int main(int argc, char **argv) {
     }
 
     hipDeviceProp_t prop{};
-    STRIX_HIP_CHECK(hipGetDeviceProperties(&prop, 0));
+    FAF_HIP_CHECK(hipGetDeviceProperties(&prop, 0));
     std::printf("Device 0: %s (%s)\n", prop.name, prop.gcnArchName);
 
     hipStream_t stream{};
-    STRIX_HIP_CHECK(hipStreamCreate(&stream));
+    FAF_HIP_CHECK(hipStreamCreate(&stream));
 
     bool ok = true;
     ok &= verify_codebook(stream);
@@ -1104,6 +1104,6 @@ int main(int argc, char **argv) {
         run_benchmarks(stream);
     }
 
-    STRIX_HIP_CHECK(hipStreamDestroy(stream));
+    FAF_HIP_CHECK(hipStreamDestroy(stream));
     return 0;
 }

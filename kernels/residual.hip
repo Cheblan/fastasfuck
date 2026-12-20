@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -25,14 +25,14 @@ __global__ void __launch_bounds__(kThreads) add_bf16(uint16_t *x, const uint16_t
 }  // namespace
 
 void residual_add(void *x, const void *y, int64_t n, Act act, hipStream_t stream) {
-    STRIX_CHECK(x != nullptr && y != nullptr, "residual_add: null pointer (x=", x, ", y=", y, ")");
-    STRIX_CHECK(n >= 1 && n <= kMaxElems, "residual_add: n = ", n, ", expected 1..", kMaxElems);
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, "residual_add: unsupported activation dtype ", (int)act);
+    FAF_CHECK(x != nullptr && y != nullptr, "residual_add: null pointer (x=", x, ", y=", y, ")");
+    FAF_CHECK(n >= 1 && n <= kMaxElems, "residual_add: n = ", n, ", expected 1..", kMaxElems);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, "residual_add: unsupported activation dtype ", (int)act);
     const int64_t es = act == Act::F32 ? 4 : 2;
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % es == 0 && reinterpret_cast<uintptr_t>(y) % es == 0,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(x) % es == 0 && reinterpret_cast<uintptr_t>(y) % es == 0,
                 "residual_add: x = ", x, ", y = ", y, " not aligned to ", es, " bytes for ", act_name(act));
     const auto xb = reinterpret_cast<uintptr_t>(x), yb = reinterpret_cast<uintptr_t>(y);
-    STRIX_CHECK(x == y || xb + (uintptr_t)(n * es) <= yb || yb + (uintptr_t)(n * es) <= xb, "residual_add: y [", y,
+    FAF_CHECK(x == y || xb + (uintptr_t)(n * es) <= yb || yb + (uintptr_t)(n * es) <= xb, "residual_add: y [", y,
                 ", +", n * es, " B) partly overlaps x [", x, ", +", n * es, " B)");
     const int64_t blocks = (n + kThreads - 1) / kThreads;
     dim3 grid((unsigned)(blocks < 65535 * 16 ? blocks : 65535 * 16)), block(kThreads);
@@ -40,7 +40,7 @@ void residual_add(void *x, const void *y, int64_t n, Act act, hipStream_t stream
         add_f32<<<grid, block, 0, stream>>>(static_cast<float *>(x), static_cast<const float *>(y), n);
     else
         add_bf16<<<grid, block, 0, stream>>>(static_cast<uint16_t *>(x), static_cast<const uint16_t *>(y), n);
-    STRIX_HIP_CHECK_LAUNCH("residual_add ", act_name(act), " n=", n);
+    FAF_HIP_CHECK_LAUNCH("residual_add ", act_name(act), " n=", n);
 }
 
 namespace {
@@ -78,7 +78,7 @@ void residual_add(const void *a, const void *b, void *out, int64_t N, Act act, h
                            static_cast<const float *>(a), static_cast<const float *>(b),
                            static_cast<float *>(out), N);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "residual_add launch");
+    FAF_HIP_CHECK(hipGetLastError(), "residual_add launch");
 }
 
 void concat_last_dim(const void *a, const void *b, void *out, int64_t T, int64_t D, Act act, hipStream_t stream) {
@@ -93,7 +93,7 @@ void concat_last_dim(const void *a, const void *b, void *out, int64_t T, int64_t
                            static_cast<const float *>(a), static_cast<const float *>(b),
                            static_cast<float *>(out), T, D);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "concat_last_dim launch");
+    FAF_HIP_CHECK(hipGetLastError(), "concat_last_dim launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

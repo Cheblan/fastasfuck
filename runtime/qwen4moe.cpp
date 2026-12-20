@@ -39,7 +39,7 @@
 #include <limits>
 #include <thread>
 
-namespace strix {
+namespace faf {
 
 using kernels::Act;
 
@@ -50,7 +50,7 @@ constexpr int64_t kHD = kernels::kGdnHeadDim;
 
 size_t es(Act a) { return a == Act::F32 ? 4 : 2; }
 
-// (BF16 bit conversions: strix::bf16_bits_to_f32 / f32_to_bf16_bits, common/bf16.hpp)
+// (BF16 bit conversions: faf::bf16_bits_to_f32 / f32_to_bf16_bits, common/bf16.hpp)
 
 Qwen4MoeModel::Hc load_hc(const FafDevice &w, const std::string &p, const Qwen4MoeDims &D, bool inject) {
     const int64_t n4 = D.H * D.d;
@@ -65,14 +65,14 @@ Qwen4MoeModel::Hc load_hc(const FafDevice &w, const std::string &p, const Qwen4M
 constexpr double kF16AttnBound = 32768.0;
 void check_f16_attn_bound(const float *w_dev, int64_t D, float cos_sin_scale, const std::string &name) {
     std::vector<float> w((size_t)D);
-    STRIX_HIP_CHECK(hipMemcpy(w.data(), w_dev, (size_t)D * 4, hipMemcpyDeviceToHost), "Qwen4MoeModel: read ", name);
+    FAF_HIP_CHECK(hipMemcpy(w.data(), w_dev, (size_t)D * 4, hipMemcpyDeviceToHost), "Qwen4MoeModel: read ", name);
     double m = 0;
     for (float x : w) {
-        STRIX_CHECK(std::isfinite(x), "Qwen4MoeModel: ", name, " has a non-finite weight ", x);
+        FAF_CHECK(std::isfinite(x), "Qwen4MoeModel: ", name, " has a non-finite weight ", x);
         m = std::max(m, std::fabs(1.0 + (double)x));
     }
     const double bound = std::sqrt((double)D) * m * std::max(1.0, (double)cos_sin_scale);
-    STRIX_CHECK(bound <= kF16AttnBound, "Qwen4MoeModel: ", name, " bounds the normed values by ", bound,
+    FAF_CHECK(bound <= kF16AttnBound, "Qwen4MoeModel: ", name, " bounds the normed values by ", bound,
                 " (sqrt(", D, ") x max|1 + w| ", m, " x RoPE scale ", cos_sin_scale, "), over ", kF16AttnBound,
                 " - the 8-bit K/V attention scores in F16 (kernels/kv8_math.hpp) and needs them inside F16's range");
 }
@@ -83,8 +83,8 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
                              bool allow_truncated, int64_t ngram_cache_rows, float yarn_factor,
                              WeightPlacement placement, const std::string &vision, bool ngram_in_ram)
     : act_(act) {
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, "Qwen4MoeModel: unsupported activation dtype ", (int)act);
-    STRIX_CHECK(std::isfinite(yarn_factor) && yarn_factor >= 1.0f && yarn_factor <= 8.0f, "Qwen4MoeModel: yarn_factor = ",
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, "Qwen4MoeModel: unsupported activation dtype ", (int)act);
+    FAF_CHECK(std::isfinite(yarn_factor) && yarn_factor >= 1.0f && yarn_factor <= 8.0f, "Qwen4MoeModel: yarn_factor = ",
                 yarn_factor, ", expected 1 (RoPE as trained) .. 8");
     w_ = std::make_unique<FafDevice>(weights, 8, placement);
     const FafFile &f = w_->file();
@@ -94,7 +94,7 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
     for (int64_t i = 0; i < D.layers; ++i) prefix += (i ? "," : "") + std::to_string(i);
     const std::string &layers_meta = f.meta("layers");
     truncated_ = layers_meta != "all";
-    STRIX_CHECK(f.meta("arch") == "qwen4moe" && f.meta("globals") == "yes" &&
+    FAF_CHECK(f.meta("arch") == "qwen4moe" && f.meta("globals") == "yes" &&
                     (layers_meta == "all" || (allow_truncated && layers_meta == prefix)),
                 "Qwen4MoeModel: '", weights, "' is arch '", f.meta("arch"), "', layers '", layers_meta, "', globals '",
                 f.meta("globals"), "' - needs a qwen4exp conversion with the globals and every layer",
@@ -102,7 +102,7 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
     // Shared expert stacked as #512 or separate: the tensors decide; the metadata, where present, must agree.
     shared_separate_ = f.find(kLm + "layers.0.mlp.shared_expert.gate_up") != nullptr;
     if (f.meta().count("shared_expert"))
-        STRIX_CHECK(f.meta("shared_expert") == (shared_separate_ ? "separate" : "stacked"), "Qwen4MoeModel: '", weights,
+        FAF_CHECK(f.meta("shared_expert") == (shared_separate_ ? "separate" : "stacked"), "Qwen4MoeModel: '", weights,
                     "' has shared_expert metadata '", f.meta("shared_expert"), "' but layer 0's shared expert is ",
                     shared_separate_ ? "separate" : "stacked");
     // How many routed experts per layer: the tensors decide (upstream PR #35), like the shared expert's placement.
@@ -155,14 +155,14 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
         l.down = w_->qw(L + "mlp.experts_down", {Estack * D.d, D.inter});
         l.router = w_->bf16(L + "mlp.router", {D.experts + 1, D.d});  // + the shared expert's gate, either way
         const bool sep = f.find(L + "mlp.shared_expert.gate_up") != nullptr;
-        STRIX_CHECK(sep == shared_separate_, "Qwen4MoeModel: layer ", i, "'s shared expert is ",
+        FAF_CHECK(sep == shared_separate_, "Qwen4MoeModel: layer ", i, "'s shared expert is ",
                     sep ? "separate" : "stacked", " but layer 0's is ", shared_separate_ ? "separate" : "stacked");
         if (sep) {
             l.shared_gate_up = w_->qw(L + "mlp.shared_expert.gate_up", {2 * D.inter, D.d});
             l.shared_down = w_->qw(L + "mlp.shared_expert.down_proj.weight", {D.d, D.inter});
         }
         if (f.find(L + "ple.kv_proj")) {
-            STRIX_CHECK(D.ple_layer < 0 || D.ple_layer == i, "Qwen4MoeModel: PLE at layers ", D.ple_layer, " and ", i,
+            FAF_CHECK(D.ple_layer < 0 || D.ple_layer == i, "Qwen4MoeModel: PLE at layers ", D.ple_layer, " and ", i,
                         "; expected one");
             D.ple_layer = i;
             const std::string P = L + "ple.";
@@ -174,20 +174,20 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
             if (std::filesystem::is_regular_file(ngram)) {
                 auto table = std::make_unique<NgramTableRows>(ngram, ngram_in_ram ? 0 : ngram_cache_rows, ngram_in_ram);
                 const std::string &want = f.meta("source_fingerprint"), &got = table->file().info().source_fingerprint;
-                STRIX_CHECK(got == want, "Qwen4MoeModel: n-gram table '", ngram, "' was converted from checkpoint ", got,
+                FAF_CHECK(got == want, "Qwen4MoeModel: n-gram table '", ngram, "' was converted from checkpoint ", got,
                             ", the weights '", weights, "' from ", want, " - convert both from the same checkpoint");
                 ngram_ = std::move(table);
             } else {
-                STRIX_CHECK(std::filesystem::is_directory(ngram), "Qwen4MoeModel: n-gram source '", ngram,
+                FAF_CHECK(std::filesystem::is_directory(ngram), "Qwen4MoeModel: n-gram source '", ngram,
                             "' is neither an ngram.table file nor the HF checkpoint directory");
-                STRIX_CHECK(!ngram_in_ram, "Qwen4MoeModel: ngram-in-ram = on with the checkpoint directory '", ngram,
+                FAF_CHECK(!ngram_in_ram, "Qwen4MoeModel: ngram-in-ram = on with the checkpoint directory '", ngram,
                             "' as the n-gram source - only a table file supports resident RAM loading");
-                STRIX_CHECK(ngram_cache_rows == NgramTableRows::kDefaultCacheRows, "Qwen4MoeModel: ngram_cache_rows = ",
+                FAF_CHECK(ngram_cache_rows == NgramTableRows::kDefaultCacheRows, "Qwen4MoeModel: ngram_cache_rows = ",
                             ngram_cache_rows, " with the checkpoint directory '", ngram,
                             "' as the n-gram source - only a table file has a row cache");
                 ngram_ = std::make_unique<NgramRowsFromShards>(ngram, P + "ple_embedding.");
             }
-            STRIX_CHECK(ngram_->row_dim() * 16 == D.ple_e, "Qwen4MoeModel: 16 n-gram rows of ", ngram_->row_dim(),
+            FAF_CHECK(ngram_->row_dim() * 16 == D.ple_e, "Qwen4MoeModel: 16 n-gram rows of ", ngram_->row_dim(),
                         " don't make the PLE input width ", D.ple_e);
         }
         layers_.push_back(l);
@@ -223,7 +223,7 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
     // here - the merger's output width must be the trunk's embedding width, or the scatter has no place.
     if (!vision.empty()) {
         vision_ = std::make_unique<VisionTower>(vision, f, act);
-        STRIX_CHECK(vision_->dims().out_hidden == D.d, "Qwen4MoeModel: vision tower '", vision, "' outputs ",
+        FAF_CHECK(vision_->dims().out_hidden == D.d, "Qwen4MoeModel: vision tower '", vision, "' outputs ",
                     vision_->dims().out_hidden, " columns, the trunk's embed width is ", D.d,
                     " - the merged rows wouldn't fit the embedding rows they replace");
     }
@@ -270,7 +270,7 @@ Qwen4MoeModel::Qwen4MoeModel(const std::string &weights, const std::string &ngra
 }
 
 const VisionTower &Qwen4MoeModel::vision() const {
-    STRIX_CHECK(vision_ != nullptr, "Qwen4MoeModel: no vision tower - construct with the vision.faf path "
+    FAF_CHECK(vision_ != nullptr, "Qwen4MoeModel: no vision tower - construct with the vision.faf path "
                 "to load one (image forwards refuse without it, there is no fallback path)");
     return *vision_;
 }
@@ -281,13 +281,13 @@ void Qwen4MoeModel::make_draft_head(const std::vector<int32_t> &selected_rows) {
         return;
     }
     const char *fn = "Qwen4MoeModel::make_draft_head(selected_rows)";
-    STRIX_CHECK(has_mtp_, fn, ": the model has no MTP head - nothing drafts");
-    STRIX_CHECK(draft_head_.bits == 0, fn, ": a draft head copy of ", draft_head_.N(), " rows was already made (call once)");
-    STRIX_CHECK(lm_head_.bits != 0, fn, ": the LM head isn't loaded");
+    FAF_CHECK(has_mtp_, fn, ": the model has no MTP head - nothing drafts");
+    FAF_CHECK(draft_head_.bits == 0, fn, ": a draft head copy of ", draft_head_.N(), " rows was already made (call once)");
+    FAF_CHECK(lm_head_.bits != 0, fn, ": the LM head isn't loaded");
     const int64_t N = lm_head_.N(), K = lm_head_.K();
-    STRIX_CHECK(N == dims_.vocab, fn, ": the LM head has ", N, " rows, expected the vocabulary's ", dims_.vocab);
+    FAF_CHECK(N == dims_.vocab, fn, ": the LM head has ", N, " rows, expected the vocabulary's ", dims_.vocab);
     const int64_t rows = (int64_t)selected_rows.size();
-    STRIX_CHECK(rows >= 1 && rows <= N, fn, ": rows ", rows, ", expected 1..", N, " (the LM head's rows)");
+    FAF_CHECK(rows >= 1 && rows <= N, fn, ": rows ", rows, ", expected 1..", N, " (the LM head's rows)");
 
     if (lm_head_.bits == 6) {
         Q6Weight q6 = runtime::slice_q6_rows(fn, lm_head_.q6, selected_rows);
@@ -295,7 +295,7 @@ void Qwen4MoeModel::make_draft_head(const std::vector<int32_t> &selected_rows) {
         draft_q6_bytes_ = q6.bytes();
         draft_head_ = qweight(draft_q6_->view());
         compact_to_vocab_ = selected_rows;
-        STRIX_CHECK(draft_head_.N() == rows && draft_head_.K() == K, fn, ": the uploaded copy is [", draft_head_.N(), ", ",
+        FAF_CHECK(draft_head_.N() == rows && draft_head_.K() == K, fn, ": the uploaded copy is [", draft_head_.N(), ", ",
                     draft_head_.K(), "], expected [", rows, ", ", K, "]");
     } else if (lm_head_.bits == 8) {
         Q8Weight q8 = runtime::slice_q8_rows(fn, lm_head_.q8, selected_rows);
@@ -303,17 +303,17 @@ void Qwen4MoeModel::make_draft_head(const std::vector<int32_t> &selected_rows) {
         draft_q8_bytes_ = q8.bytes();
         draft_head_ = qweight(draft_q8_->view());
         compact_to_vocab_ = selected_rows;
-        STRIX_CHECK(draft_head_.N() == rows && draft_head_.K() == K, fn, ": the uploaded copy is [", draft_head_.N(), ", ",
+        FAF_CHECK(draft_head_.N() == rows && draft_head_.K() == K, fn, ": the uploaded copy is [", draft_head_.N(), ", ",
                     draft_head_.K(), "], expected [", rows, ", ", K, "]");
     } else {
-        STRIX_FAIL(fn, ": native slicing unsupported for bits ", lm_head_.bits);
+        FAF_FAIL(fn, ": native slicing unsupported for bits ", lm_head_.bits);
     }
 }
 
 void Qwen4MoeModel::build_head_2s(const char *fn, Head2S &out, const std::vector<uint16_t> &e_bf16, int64_t R,
                                   const std::vector<int32_t> &selected_rows, int32_t M_cand, int32_t cap, int threads,
                                   const char *tag) {
-    STRIX_CHECK(lm_head_.bits == 8, fn, ": exact Q8 LM head required (got Q", lm_head_.bits, ")");
+    FAF_CHECK(lm_head_.bits == 8, fn, ": exact Q8 LM head required (got Q", lm_head_.bits, ")");
     out.R = R;
     out.V = selected_rows.empty() ? lm_head_.q8.N : (int64_t)selected_rows.size();
     out.M_cand = M_cand;
@@ -326,9 +326,9 @@ void Qwen4MoeModel::make_draft_head_2s(const std::vector<uint16_t> &e_bf16, int6
                                        const std::vector<int32_t> &selected_rows, int32_t M_cand, int32_t cap,
                                        int threads) {
     const char *fn = "Qwen4MoeModel::make_draft_head_2s";
-    STRIX_CHECK(has_mtp_, fn, ": the model has no MTP head");
-    STRIX_CHECK(!has_draft_head_2s(), fn, ": draft_head_2s was already built");
-    STRIX_CHECK(draft_head_.bits == 0, fn, ": dense draft_head was already built");
+    FAF_CHECK(has_mtp_, fn, ": the model has no MTP head");
+    FAF_CHECK(!has_draft_head_2s(), fn, ": draft_head_2s was already built");
+    FAF_CHECK(draft_head_.bits == 0, fn, ": dense draft_head was already built");
     build_head_2s(fn, draft_head_2s_, e_bf16, R, selected_rows, M_cand, cap, threads, "lm_head.draft_2s");
     compact_to_vocab_ = selected_rows;
 }
@@ -336,35 +336,35 @@ void Qwen4MoeModel::make_draft_head_2s(const std::vector<uint16_t> &e_bf16, int6
 void Qwen4MoeModel::make_lm_head_2s(const std::vector<uint16_t> &e_bf16, int64_t R, int32_t M_cand, int32_t cap,
                                     int threads) {
     const char *fn = "Qwen4MoeModel::make_lm_head_2s";
-    STRIX_CHECK(!has_lm_head_2s(), fn, ": lm_head_2s was already built");
+    FAF_CHECK(!has_lm_head_2s(), fn, ": lm_head_2s was already built");
     build_head_2s(fn, lm_head_2s_, e_bf16, R, {}, M_cand, cap, threads, "lm_head.full_2s");
 }
 
 void Qwen4MoeModel::set_lm_head_lora(const LmHeadLora &lora) {
     const char *fn = "Qwen4MoeModel::set_lm_head_lora";
-    STRIX_CHECK(!has_lm_head_lora(), fn, ": an LM-head LoRA of rank ", lm_head_lora_.rank,
+    FAF_CHECK(!has_lm_head_lora(), fn, ": an LM-head LoRA of rank ", lm_head_lora_.rank,
                 " is already attached (one adapter, attached once at load)");
-    STRIX_CHECK(lm_head_.bits != 0 && lm_head_.N() == dims_.vocab && lm_head_.K() == dims_.d, fn, ": the LM head is [",
+    FAF_CHECK(lm_head_.bits != 0 && lm_head_.N() == dims_.vocab && lm_head_.K() == dims_.d, fn, ": the LM head is [",
                 lm_head_.N(), ", ", lm_head_.K(), "] at ", lm_head_.bits, " bits, expected the loaded [", dims_.vocab,
                 ", ", dims_.d, "]");
     lm_head_lora_ = upload_lm_head_lora(lora, dims_.d, dims_.vocab);
 }
 
 const Qwen4MoeModel::Layer &Qwen4MoeModel::layer(int64_t i) const {
-    STRIX_CHECK(i >= 0 && i < (int64_t)layers_.size(), "Qwen4MoeModel::layer: ", i, " outside [0, ", layers_.size(), ")");
+    FAF_CHECK(i >= 0 && i < (int64_t)layers_.size(), "Qwen4MoeModel::layer: ", i, " outside [0, ", layers_.size(), ")");
     return layers_[(size_t)i];
 }
 
 const NgramRowSource &Qwen4MoeModel::ngram_rows() const {
-    STRIX_CHECK(ngram_ != nullptr, "Qwen4MoeModel: no PLE layer, so no n-gram rows");
+    FAF_CHECK(ngram_ != nullptr, "Qwen4MoeModel: no PLE layer, so no n-gram rows");
     return *ngram_;
 }
 
 void Qwen4MoeSession::set_precision(const PrecisionOptions &p) {
-    STRIX_CHECK(p.gdn == kernels::DrPrecision::Exact || p.gdn == kernels::DrPrecision::Fast || p.gdn == kernels::DrPrecision::Half ||
+    FAF_CHECK(p.gdn == kernels::DrPrecision::Exact || p.gdn == kernels::DrPrecision::Fast || p.gdn == kernels::DrPrecision::Half ||
                     p.gdn == kernels::DrPrecision::HalfU,
                 "Qwen4MoeSession::set_precision: unknown gdn precision ", (int)p.gdn);
-    STRIX_CHECK(p.attention == kernels::AttnPrecision::Exact || p.attention == kernels::AttnPrecision::Fast,
+    FAF_CHECK(p.attention == kernels::AttnPrecision::Exact || p.attention == kernels::AttnPrecision::Fast,
                 "Qwen4MoeSession::set_precision: unknown attention precision ", (int)p.attention);
     precision_ = p;
 }
@@ -372,18 +372,18 @@ void Qwen4MoeSession::set_precision(const PrecisionOptions &p) {
 
 int64_t qwen4moe_routed_experts(const FafTensor *gate_up, const Qwen4MoeDims &D, bool shared_separate,
                                 const std::string &where) {
-    STRIX_CHECK(D.inter >= 1 && D.d >= 1 && D.top_k >= 1, where, ": dims inter ", D.inter, ", d ", D.d, ", top_k ",
+    FAF_CHECK(D.inter >= 1 && D.d >= 1 && D.top_k >= 1, where, ": dims inter ", D.inter, ", d ", D.d, ", top_k ",
                 D.top_k, ", expected each >= 1");
-    STRIX_CHECK(gate_up != nullptr, where, ": missing (layer 0's routed experts, needed for the expert count)");
+    FAF_CHECK(gate_up != nullptr, where, ": missing (layer 0's routed experts, needed for the expert count)");
     const auto &sh = gate_up->shape;
-    STRIX_CHECK(sh.size() == 2 && sh[1] == D.d && sh[0] > 0 && sh[0] % (2 * D.inter) == 0, where, ": shape [",
+    FAF_CHECK(sh.size() == 2 && sh[1] == D.d && sh[0] > 0 && sh[0] % (2 * D.inter) == 0, where, ": shape [",
                 sh.size() > 0 ? sh[0] : -1, ", ", sh.size() > 1 ? sh[1] : -1, "] (rank ", sh.size(),
                 "), expected [expert slots x ", 2 * D.inter, ", ", D.d, "]");
     const int64_t slots = sh[0] / (2 * D.inter);
-    STRIX_CHECK(gate_up->experts == 0 || gate_up->experts == slots, where, ": records ", gate_up->experts,
+    FAF_CHECK(gate_up->experts == 0 || gate_up->experts == slots, where, ": records ", gate_up->experts,
                 " experts, but its ", sh[0], " rows hold ", slots);
     const int64_t routed = slots - (shared_separate ? 0 : 1);  // a stacked shared expert is the stack's last slot
-    STRIX_CHECK(routed >= D.top_k, where, ": ", routed, " routed experts (", slots, " slots, shared expert ",
+    FAF_CHECK(routed >= D.top_k, where, ": ", routed, " routed experts (", slots, " slots, shared expert ",
                 shared_separate ? "separate" : "stacked", "), fewer than the ", D.top_k, " each token selects");
     return routed;
 }
@@ -391,15 +391,15 @@ int64_t qwen4moe_routed_experts(const FafTensor *gate_up, const Qwen4MoeDims &D,
 Qwen4MoeDims qwen4moe_dims_from_file(const FafFile &f) {
     Qwen4MoeDims D;
     const FafTensor *emb = f.find(kLm + "embed_tokens.weight");
-    STRIX_CHECK(emb != nullptr && emb->shape.size() == 2, "qwen4moe_dims_from_file: missing embed_tokens.weight");
+    FAF_CHECK(emb != nullptr && emb->shape.size() == 2, "qwen4moe_dims_from_file: missing embed_tokens.weight");
     D.vocab = emb->shape[0];
     D.d = emb->shape[1];
 
     while (f.find(kLm + "layers." + std::to_string(D.layers) + ".attn_hyper_connection.mix_down")) ++D.layers;
-    STRIX_CHECK(D.layers >= 1, "qwen4moe_dims_from_file: no decoder layers in '", f.path(), "'");
+    FAF_CHECK(D.layers >= 1, "qwen4moe_dims_from_file: no decoder layers in '", f.path(), "'");
 
     const FafTensor *hc_up = f.find(kLm + "layers.0.attn_hyper_connection.mix_up");
-    STRIX_CHECK(hc_up != nullptr && hc_up->shape.size() == 2 && hc_up->shape[0] % D.d == 0,
+    FAF_CHECK(hc_up != nullptr && hc_up->shape.size() == 2 && hc_up->shape[0] % D.d == 0,
                 "qwen4moe_dims_from_file: invalid layers.0.attn_hyper_connection.mix_up");
     D.H = hc_up->shape[0] / D.d;
     D.r = hc_up->shape[1];
@@ -408,7 +408,7 @@ Qwen4MoeDims qwen4moe_dims_from_file(const FafFile &f) {
     for (int64_t i = 0; i < D.layers; ++i) {
         const std::string L = kLm + "layers." + std::to_string(i) + ".";
         const bool attn = f.find(L + "self_attn.qkv") != nullptr;
-        STRIX_CHECK(attn != (f.find(L + "linear_attn.in_proj") != nullptr), "qwen4moe_dims_from_file: layer ", i,
+        FAF_CHECK(attn != (f.find(L + "linear_attn.in_proj") != nullptr), "qwen4moe_dims_from_file: layer ", i,
                     " must have exactly one of self_attn.qkv / linear_attn.in_proj");
         D.is_attention.push_back(attn);
         if (attn && first_attn < 0) first_attn = i;
@@ -424,13 +424,13 @@ Qwen4MoeDims qwen4moe_dims_from_file(const FafFile &f) {
         const FafTensor *alog = f.find(G + "A_log");
         const FafTensor *conv = f.find(G + "conv1d.weight");
         const FafTensor *inp = f.find(G + "in_proj");
-        STRIX_CHECK(alog && conv && inp, "qwen4moe_dims_from_file: missing GDN tensors on layer ", first_gdn);
+        FAF_CHECK(alog && conv && inp, "qwen4moe_dims_from_file: missing GDN tensors on layer ", first_gdn);
         D.gv = alog->shape[0];
         D.gz = D.gv * 128;
         D.conv_c = conv->shape[0];
         D.gk = (D.conv_c - D.gz) / (2 * 128);
         D.gstride = inp->shape[0];
-        STRIX_CHECK(D.gk >= 1 && D.conv_c + D.gz + 2 * D.gv == D.gstride,
+        FAF_CHECK(D.gk >= 1 && D.conv_c + D.gz + 2 * D.gv == D.gstride,
                     "qwen4moe_dims_from_file: inconsistent GDN dims on layer ", first_gdn);
     }
     if (first_attn >= 0) {
@@ -439,7 +439,7 @@ Qwen4MoeDims qwen4moe_dims_from_file(const FafFile &f) {
         const FafTensor *op = f.find(A + "o_proj.weight");
         const FafTensor *iqn = f.find(A + "indexer.q_layernorm.weight");
         const FafTensor *qkv = f.find(A + "qkv");
-        STRIX_CHECK(qn && op && iqn && qkv, "qwen4moe_dims_from_file: missing attention tensors on layer ", first_attn);
+        FAF_CHECK(qn && op && iqn && qkv, "qwen4moe_dims_from_file: missing attention tensors on layer ", first_attn);
         D.hd = qn->shape[0];
         D.rot = D.hd / 4;
         D.hq = op->shape[1] / D.hd;
@@ -448,17 +448,17 @@ Qwen4MoeDims qwen4moe_dims_from_file(const FafFile &f) {
         D.astride = qkv->shape[0];
         D.hkv = (D.astride - 2 * D.hq * D.hd - (D.idx_h + 1) * D.idx_d) / (2 * D.hd);
         D.idx_col = 2 * D.hq * D.hd + 2 * D.hkv * D.hd;
-        STRIX_CHECK(D.hkv >= 1 && D.idx_col + (D.idx_h + 1) * D.idx_d == D.astride,
+        FAF_CHECK(D.hkv >= 1 && D.idx_col + (D.idx_h + 1) * D.idx_d == D.astride,
                     "qwen4moe_dims_from_file: inconsistent attention dims on layer ", first_attn);
     }
     const std::string M = kLm + "layers.0.mlp.";
     const FafTensor *router = f.find(M + "router");
     const FafTensor *gu = f.find(M + "experts_gate_up");
-    STRIX_CHECK(router && gu, "qwen4moe_dims_from_file: missing MoE tensors on layer 0");
+    FAF_CHECK(router && gu, "qwen4moe_dims_from_file: missing MoE tensors on layer 0");
     D.experts = router->shape[0] - 1;
     const bool shared_sep = f.meta("shared_expert") == "separate";
     const int64_t slots = shared_sep ? D.experts : (D.experts + 1);
-    STRIX_CHECK(gu->shape[0] % (2 * slots) == 0, "qwen4moe_dims_from_file: experts_gate_up rows don't divide");
+    FAF_CHECK(gu->shape[0] % (2 * slots) == 0, "qwen4moe_dims_from_file: experts_gate_up rows don't divide");
     D.inter = gu->shape[0] / (2 * slots);
 
     auto meta_i64 = [&](const char *k, int64_t &dst) {
@@ -529,7 +529,7 @@ Qwen4MoeSeqState::Qwen4MoeSeqState(const Qwen4MoeModel &model, int64_t capacity,
                                                        "MTP chain indexer tail " + std::to_string(k));
     }
 
-    STRIX_HIP_CHECK(hipStreamCreateWithFlags(&copy_stream, hipStreamNonBlocking), "Qwen4MoeSeqState: copy stream");
+    FAF_HIP_CHECK(hipStreamCreateWithFlags(&copy_stream, hipStreamNonBlocking), "Qwen4MoeSeqState: copy stream");
 }
 
 Qwen4MoeSeqState::~Qwen4MoeSeqState() {
@@ -603,26 +603,26 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
                                  int64_t pool_capacity)
     : m_(model), capacity_(capacity), max_tokens_(max_tokens), prefill_math_(prefill_math), kv_format_(kv),
       mtp_(mtp), ple_prefetcher_(2) {
-    STRIX_CHECK(kv == KvFormat::Act || kv == KvFormat::Q8, "Qwen4MoeSession: unknown KV format ", (int)kv);
-    STRIX_CHECK(prefill_math == PrefillMath::WmmaBf16,
+    FAF_CHECK(kv == KvFormat::Act || kv == KvFormat::Q8, "Qwen4MoeSession: unknown KV format ", (int)kv);
+    FAF_CHECK(prefill_math == PrefillMath::WmmaBf16,
                 "Qwen4MoeSession: unknown prefill math ", (int)prefill_math);
-    STRIX_CHECK(!mtp || model.has_mtp(), "Qwen4MoeSession: MTP asked for, but the loaded weights have no MTP head "
+    FAF_CHECK(!mtp || model.has_mtp(), "Qwen4MoeSession: MTP asked for, but the loaded weights have no MTP head "
                 "(no mtp.fc_embedding.weight)");
-    STRIX_CHECK(n_slots >= 1, "Qwen4MoeSession: n_slots = ", n_slots, ", expected >= 1");
+    FAF_CHECK(n_slots >= 1, "Qwen4MoeSession: n_slots = ", n_slots, ", expected >= 1");
     const Qwen4MoeDims &D = m_.dims();
-    STRIX_CHECK(capacity >= 1 && capacity <= (1ll << 24), "Qwen4MoeSession: capacity = ", capacity, ", expected 1..2^24");
-    STRIX_CHECK(capacity <= D.max_positions(), "Qwen4MoeSession: capacity = ", capacity, " is past the model's ",
+    FAF_CHECK(capacity >= 1 && capacity <= (1ll << 24), "Qwen4MoeSession: capacity = ", capacity, ", expected 1..2^24");
+    FAF_CHECK(capacity <= D.max_positions(), "Qwen4MoeSession: capacity = ", capacity, " is past the model's ",
                 D.max_positions(), " positions (", D.trained_positions, " trained x YaRN factor ", D.yarn_factor,
                 ") - positions beyond it aren't meaningful; load the model with a larger yarn_factor");
-    STRIX_CHECK(max_tokens >= 1 && max_tokens <= capacity && max_tokens <= 16384, "Qwen4MoeSession: max_tokens = ",
+    FAF_CHECK(max_tokens >= 1 && max_tokens <= capacity && max_tokens <= 16384, "Qwen4MoeSession: max_tokens = ",
                 max_tokens, ", expected 1..min(capacity = ", capacity, ", 16384)");
-    STRIX_HIP_CHECK(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "Qwen4MoeSession: stream");
+    FAF_HIP_CHECK(hipStreamCreateWithFlags(&stream_, hipStreamNonBlocking), "Qwen4MoeSession: stream");
     const size_t e = es(m_.act());
     const int64_t M = max_tokens, n4 = D.H * D.d, A = D.top_k + 1;
     if (m_.shared_separate()) {
-        STRIX_HIP_CHECK(hipStreamCreateWithFlags(&sh_stream_, hipStreamNonBlocking), "Qwen4MoeSession: sh_stream");
-        STRIX_HIP_CHECK(hipEventCreateWithFlags(&sh_start_ev_, hipEventDisableTiming), "Qwen4MoeSession: sh_start_ev");
-        STRIX_HIP_CHECK(hipEventCreateWithFlags(&sh_done_ev_, hipEventDisableTiming), "Qwen4MoeSession: sh_done_ev");
+        FAF_HIP_CHECK(hipStreamCreateWithFlags(&sh_stream_, hipStreamNonBlocking), "Qwen4MoeSession: sh_stream");
+        FAF_HIP_CHECK(hipEventCreateWithFlags(&sh_start_ev_, hipEventDisableTiming), "Qwen4MoeSession: sh_start_ev");
+        FAF_HIP_CHECK(hipEventCreateWithFlags(&sh_done_ev_, hipEventDisableTiming), "Qwen4MoeSession: sh_done_ev");
         const int64_t sh_rows = 64;
         sh_hh_ = DeviceBuffer<uint8_t>((size_t)(sh_rows * D.inter) * e, "shared expert h");
     }
@@ -666,7 +666,7 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
     if (m_.shared_separate()) sh_y_ = act_buf(D.d, "shared expert output");
     proj_ = act_buf(std::max(D.gstride, D.astride), "projection");
     qkv_ = act_buf(D.conv_c, "gdn q|k|v");
-    STRIX_CHECK(D.gz == D.gv * kHD, "Qwen4MoeSession: GDN z width ", D.gz, " != ", D.gv, " value heads x ", kHD,
+    FAF_CHECK(D.gz == D.gv * kHD, "Qwen4MoeSession: GDN z width ", D.gz, " != ", D.gv, " value heads x ", kHD,
                 " (rmsnorm_gated reads z in place as gv heads of kHD a token)");
     core_ = act_buf(std::max(D.gz, D.hq * D.hd), "mixer core");
     gnorm_ = act_buf(D.gz, "gdn normed");
@@ -688,7 +688,7 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
                                           "logits candidates + NaN flags");
         cand_ws_bytes_ = kernels::logits_topk_workspace_bytes(rows, D.vocab);
         cand_ws_ = DeviceBuffer<uint8_t>(cand_ws_bytes_, "logits_topk workspace");
-        STRIX_CHECK(cand_dev_.size() <= logits_.size() * 4, "Qwen4MoeSession: the candidates (", cand_dev_.size(),
+        FAF_CHECK(cand_dev_.size() <= logits_.size() * 4, "Qwen4MoeSession: the candidates (", cand_dev_.size(),
                     " bytes) don't fit the logits read-back area (", logits_.size() * 4, ")");
     }
     if (D.ple_layer >= 0) {
@@ -723,17 +723,17 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
         qsa_nsel_ = DeviceBuffer<int32_t>((size_t)M, "QSA kept block counts");
         qsa_topk_ws_bytes_ = kernels::qsa_topk_workspace_bytes(qsa_tile);
         qsa_topk_ws_ = DeviceBuffer<uint8_t>(qsa_topk_ws_bytes_, "QSA top-k workspace");
-        STRIX_HIP_CHECK(hipMemset(qsa_topk_ws_.get(), 0, qsa_topk_ws_bytes_), "zero the QSA top-k workspace");
+        FAF_HIP_CHECK(hipMemset(qsa_topk_ws_.get(), 0, qsa_topk_ws_bytes_), "zero the QSA top-k workspace");
     }
     const size_t err_words = err_slots() * 3, err_bytes = err_slots() * 12;
     attn_err_ = DeviceBuffer<uint32_t>(err_words, "attention error");
-    STRIX_HIP_CHECK(hipMemset(attn_err_.get(), 0, err_bytes), "zero attention error");
+    FAF_HIP_CHECK(hipMemset(attn_err_.get(), 0, err_bytes), "zero attention error");
     if (q8 && prefill_math_ == PrefillMath::WmmaBf16 && m_.act() == Act::BF16 && max_tokens >= kKv8StageMinTokens)
         kv8_stage_ = DeviceBuffer<uint8_t>((size_t)(2 * kv8_cap_ * W) * 2, "staged K | V (8-bit prefill)");
     if (q8) {
         kv_new_ = act_buf(2 * W, "new K | V rows");
         kv8_err_ = DeviceBuffer<uint32_t>(err_words, "8-bit K/V error");
-        STRIX_HIP_CHECK(hipMemset(kv8_err_.get(), 0, err_bytes), "zero 8-bit K/V error");
+        FAF_HIP_CHECK(hipMemset(kv8_err_.get(), 0, err_bytes), "zero 8-bit K/V error");
     }
     // The batched path's logits-row workspace (feat/multi-sequence): the compacted logits rows of a
     // multi-run forward, so the LM head's weights are read once for the batch. (A batched verify's q8 new
@@ -770,9 +770,9 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
     router_err_ = DeviceBuffer<uint32_t>(err_words, "router error");
     router_done_ = DeviceBuffer<uint32_t>(1, "router done counter");
     emb_err_ = DeviceBuffer<kernels::EmbeddingError>(1, "embedding error");
-    STRIX_HIP_CHECK(hipMemset(expert_err_.get(), 0, err_bytes), "zero expert error");
-    STRIX_HIP_CHECK(hipMemset(router_err_.get(), 0, err_bytes), "zero router error");
-    STRIX_HIP_CHECK(hipMemset(router_done_.get(), 0, sizeof(uint32_t)), "zero router done");
+    FAF_HIP_CHECK(hipMemset(expert_err_.get(), 0, err_bytes), "zero expert error");
+    FAF_HIP_CHECK(hipMemset(router_err_.get(), 0, err_bytes), "zero router error");
+    FAF_HIP_CHECK(hipMemset(router_done_.get(), 0, sizeof(uint32_t)), "zero router done");
     mtp_vocab_ = D.vocab;
     if (mtp_) {
         mtp_emb_ = act_buf(D.d, "MTP embedding");
@@ -782,7 +782,7 @@ Qwen4MoeSession::Qwen4MoeSession(const Qwen4MoeModel &model, int64_t capacity, i
         mtp_x_ = act_buf(n4, "MTP streams");
         std::vector<float> ones((size_t)(M * D.H), 1.0f);
         mtp_ones_ = DeviceBuffer<float>(ones.size(), "MTP ones");
-        STRIX_HIP_CHECK(hipMemcpy(mtp_ones_.get(), ones.data(), ones.size() * 4, hipMemcpyHostToDevice), "MTP ones");
+        FAF_HIP_CHECK(hipMemcpy(mtp_ones_.get(), ones.data(), ones.size() * 4, hipMemcpyHostToDevice), "MTP ones");
         mtp_batch_picks_ = DeviceBuffer<kernels::MtpPick>((size_t)n_slots, "batched MTP picks");
         host_batch_picks_ = PinnedHostBuffer((size_t)n_slots * sizeof(kernels::MtpPick), "batched host MTP picks");
         host_mtp_inputs_ = PinnedHostBuffer(2 * (size_t)n_slots * sizeof(int32_t), "batched host MTP inputs");
@@ -822,7 +822,7 @@ Qwen4MoeSession::~Qwen4MoeSession() {
 }
 
 Qwen4MoeSession::PleWorker::PleWorker(size_t n_threads) {
-    STRIX_CHECK(n_threads >= 1, "Qwen4MoeSession::PleWorker: n_threads = ", n_threads);
+    FAF_CHECK(n_threads >= 1, "Qwen4MoeSession::PleWorker: n_threads = ", n_threads);
     threads_.reserve(n_threads);
     for (size_t i = 0; i < n_threads; ++i) threads_.emplace_back([this] { loop(); });
 }
@@ -837,7 +837,7 @@ Qwen4MoeSession::PleWorker::~PleWorker() {
 }
 
 std::future<void> Qwen4MoeSession::PleWorker::submit_alone(std::function<void()> job) {
-    STRIX_CHECK(job != nullptr, "Qwen4MoeSession::PleWorker::submit_alone: empty job");
+    FAF_CHECK(job != nullptr, "Qwen4MoeSession::PleWorker::submit_alone: empty job");
     std::packaged_task<void()> task(std::move(job));
     std::future<void> f = task.get_future();
     {
@@ -852,8 +852,8 @@ std::future<void> Qwen4MoeSession::PleWorker::submit_alone(std::function<void()>
 }
 
 bool Qwen4MoeSession::PleWorker::post(std::function<void()> job, size_t max_queued) {
-    STRIX_CHECK(job != nullptr, "Qwen4MoeSession::PleWorker::post: empty job");
-    STRIX_CHECK(max_queued >= 1, "Qwen4MoeSession::PleWorker::post: max_queued = 0");
+    FAF_CHECK(job != nullptr, "Qwen4MoeSession::PleWorker::post: empty job");
+    FAF_CHECK(max_queued >= 1, "Qwen4MoeSession::PleWorker::post: max_queued = 0");
     {
         std::lock_guard<std::mutex> lock(mu_);
         if (jobs_.size() >= max_queued) return false;
@@ -911,7 +911,7 @@ Qwen4MoeSession::PleStats Qwen4MoeSession::ple_stats() const {
 }
 
 Qwen4MoeSession::PleStats Qwen4MoeSession::ple_stats(int seq) const {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::ple_stats: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::ple_stats: seq ", seq, ", expected 0..", n_slots() - 1);
     const auto &c = seqs_[(size_t)seq]->ple_counters;
     PleStats s;
     s.gathers = c.gathers.load(), s.waits = c.waits.load();
@@ -926,7 +926,7 @@ Qwen4MoeSession::PleStats Qwen4MoeSession::ple_stats(int seq) const {
 }
 
 void Qwen4MoeSession::reset_ple_wait_max(int seq) {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::reset_ple_wait_max: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::reset_ple_wait_max: seq ", seq, ", expected 0..", n_slots() - 1);
     seqs_[(size_t)seq]->ple_counters.wait_max_ns.store(0);
 }
 
@@ -941,11 +941,11 @@ Qwen4MoeSession::VisionStats Qwen4MoeSession::vision_stats() const {
 void Qwen4MoeSession::prefetch_ple(const std::vector<int32_t> &ids, int64_t first) { prefetch_ple(0, ids, first); }
 
 void Qwen4MoeSession::prefetch_ple(int seq, const std::vector<int32_t> &ids, int64_t first) {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::prefetch_ple: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::prefetch_ple: seq ", seq, ", expected 0..", n_slots() - 1);
     const Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
     const int64_t T = (int64_t)ids.size();
-    STRIX_CHECK(T >= 1 && T <= max_tokens_, "Qwen4MoeSession::prefetch_ple: ", T, " ids, expected 1..", max_tokens_);
-    STRIX_CHECK(first >= 0 && first < T, "Qwen4MoeSession::prefetch_ple: first = ", first, ", expected 0..", T - 1);
+    FAF_CHECK(T >= 1 && T <= max_tokens_, "Qwen4MoeSession::prefetch_ple: ", T, " ids, expected 1..", max_tokens_);
+    FAF_CHECK(first >= 0 && first < T, "Qwen4MoeSession::prefetch_ple: first = ", first, ", expected 0..", T - 1);
     if (m_.dims().ple_layer < 0) return;
     // Rows of every id (the history runs through them), then the ones asked for. While a verify awaits its outcome
     // the ids start where the verify did (a rejection's kept prefix + the corrected token).
@@ -996,9 +996,9 @@ void Qwen4MoeSession::prefetch_ple(int seq, const std::vector<int32_t> &ids, int
 std::future<void> Qwen4MoeSession::start_ple_gather(std::vector<int64_t> rows, int64_t T, PinnedHostBuffer &dst,
                                                     PleRun run, std::vector<std::pair<int, int64_t>> seq_tokens) {
     const int64_t pe = m_.dims().ple_e;
-    STRIX_CHECK(T >= 1 && T <= max_tokens_ && (int64_t)rows.size() == T * 16, "Qwen4MoeSession: PLE gather of ", T,
+    FAF_CHECK(T >= 1 && T <= max_tokens_ && (int64_t)rows.size() == T * 16, "Qwen4MoeSession: PLE gather of ", T,
                 " tokens with ", rows.size(), " row ids, expected 1..", max_tokens_, " tokens x 16");
-    STRIX_CHECK(dst.size() >= (size_t)(T * pe) * es(m_.act()), "Qwen4MoeSession: PLE host buffer of ", dst.size(),
+    FAF_CHECK(dst.size() >= (size_t)(T * pe) * es(m_.act()), "Qwen4MoeSession: PLE host buffer of ", dst.size(),
                 " bytes, needs ", (size_t)(T * pe) * es(m_.act()));
     void *dstp = dst.get();
     auto job = [this, rows = std::move(rows), T, pe, dstp, seq_tokens = std::move(seq_tokens)] {
@@ -1061,7 +1061,7 @@ void Qwen4MoeSession::drop_ple_pending() {
 }
 
 void Qwen4MoeSession::set_lookahead(int seq, std::vector<int32_t> next_ids) {
-    STRIX_CHECK((int64_t)next_ids.size() <= max_tokens_, "Qwen4MoeSession::set_lookahead: ", next_ids.size(),
+    FAF_CHECK((int64_t)next_ids.size() <= max_tokens_, "Qwen4MoeSession::set_lookahead: ", next_ids.size(),
                 " ids, expected 0..", max_tokens_);
     std::lock_guard<std::mutex> lock(ple_lookahead_mu_);
     if (seq >= 0 && (size_t)seq < ple_lookahead_.size()) {
@@ -1157,7 +1157,7 @@ Cont continuation_of(const int64_t *last, const int64_t *hist, int64_t nrows) {
 std::array<int64_t, 3> continuation_value_of(const int64_t *last, const int64_t *hist, int64_t nrows,
                                              const char *fn) {
     const Cont c = continuation_of(last, hist, nrows);
-    STRIX_CHECK(c.kind != ContKind::kCell, fn, ": the saved rows end at ", triple_str(last), ", inside a block "
+    FAF_CHECK(c.kind != ContKind::kCell, fn, ": the saved rows end at ", triple_str(last), ", inside a block "
                 "row - can't derive a continuation to persist (a snapshot taken after the image's last "
                 "block row can resume; resuming mid-image isn't implemented)");
     return c.exact;
@@ -1170,27 +1170,27 @@ void Qwen4MoeSession::set_positions(std::vector<int64_t> pos3) {
 
 void Qwen4MoeSession::set_positions(int seq, std::vector<int64_t> pos3) {
     const char *fn = "Qwen4MoeSession::set_positions";
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
     Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
-    STRIX_CHECK(pos3.size() % 3 == 0, fn, ": ", pos3.size(), " values, expected a whole number of (t,h,w) triples");
+    FAF_CHECK(pos3.size() % 3 == 0, fn, ": ", pos3.size(), " values, expected a whole number of (t,h,w) triples");
     if (pos3.empty()) {  // clear: the next forward is on the scalar path again (any text-only call may do this)
         sq.pending3.clear();
         return;
     }
     const int64_t rows = (int64_t)pos3.size() / 3;
-    STRIX_CHECK(!sq.verify_pending, fn, ": a forward_verify awaits keep_verify / drop_verify - the next forward's "
+    FAF_CHECK(!sq.verify_pending, fn, ": a forward_verify awaits keep_verify / drop_verify - the next forward's "
                 "rows are undefined until then");
-    STRIX_CHECK(sq.pending3.empty(), fn, ": positions for the next forward are already set (", sq.pending3.size() / 3,
+    FAF_CHECK(sq.pending3.empty(), fn, ": positions for the next forward are already set (", sq.pending3.size() / 3,
                 " rows) - forward them or clear with an empty vector");
-    STRIX_CHECK(rows >= 1 && rows <= max_tokens_, fn, ": ", rows, " rows, expected 1..", max_tokens_,
+    FAF_CHECK(rows >= 1 && rows <= max_tokens_, fn, ": ", rows, " rows, expected 1..", max_tokens_,
                 " (one forward of at most max_tokens rows)");
-    STRIX_CHECK(sq.pos + rows <= capacity_, fn, ": rows [", sq.pos, ", ", sq.pos + rows, ") exceed the capacity ",
+    FAF_CHECK(sq.pos + rows <= capacity_, fn, ": rows [", sq.pos, ", ", sq.pos + rows, ") exceed the capacity ",
                 capacity_);
     const int64_t max_pos = m_.dims().max_positions();
     for (int64_t r = 0; r < rows; ++r)
         for (int k = 0; k < 3; ++k) {
             const int64_t v = pos3[(size_t)(3 * r + k)];
-            STRIX_CHECK(v >= 0 && v < max_pos, fn, ": row ", r, " section ", (k == 0 ? "t" : k == 1 ? "h" : "w"),
+            FAF_CHECK(v >= 0 && v < max_pos, fn, ": row ", r, " section ", (k == 0 ? "t" : k == 1 ? "h" : "w"),
                         " = ", v, ", expected a position in [0, ", max_pos, ") (value ", 3 * r + k, " of ",
                         pos3.size(), ")");
         }
@@ -1202,11 +1202,11 @@ void Qwen4MoeSession::set_positions(int seq, std::vector<int64_t> pos3) {
     // to continue - the first interleaved span can start anywhere valid. Once non-empty it must reach sq.pos
     // (every forward extends it), and rows at or past sq.pos are the pending span's.
     if (!sq.pos3_host.empty()) {
-        STRIX_CHECK(sq.pos3Hend() == sq.pos, fn, ": the triple history covers [", sq.pos3_start, ", ", sq.pos3Hend(),
+        FAF_CHECK(sq.pos3Hend() == sq.pos, fn, ": the triple history covers [", sq.pos3_start, ", ", sq.pos3Hend(),
                     ") but the position is ", sq.pos, " (internal: every forward extends the history to sq.pos)");
         const int64_t *last = sq.pos3_host.data() + (size_t)((sq.pos3Hend() - sq.pos3_start - 1) * 3);
         const Cont want = continuation_of(last, sq.pos3_host.data(), (int64_t)sq.pos3_host.size() / 3);
-        STRIX_CHECK(accepts(want, pos3.data()), fn, ": row ", sq.pos, " is ", triple_str(pos3.data()), " but the "
+        FAF_CHECK(accepts(want, pos3.data()), fn, ": row ", sq.pos, " is ", triple_str(pos3.data()), " but the "
                     "history's row ", sq.pos - 1, " ", triple_str(last),
                     " continues at " + triple_str(want.exact.data()) +
                         (want.kind == ContKind::kEndOrImage ? " (or an image step at the block edge)"
@@ -1215,7 +1215,7 @@ void Qwen4MoeSession::set_positions(int seq, std::vector<int64_t> pos3) {
         // First interleaved span of a text-only (or after-image resumed) session: its first row continues the
         // uniform prefix, so it sits at the scalar continuation of the current position.
         const int64_t want[3] = {sq.pos + sq.rope_delta, sq.pos + sq.rope_delta, sq.pos + sq.rope_delta};
-        STRIX_CHECK(triple_eq(pos3.data(), want), fn, ": row ", sq.pos, " is ", triple_str(pos3.data()), " but the "
+        FAF_CHECK(triple_eq(pos3.data(), want), fn, ": row ", sq.pos, " is ", triple_str(pos3.data()), " but the "
                     "uniform prefix continues at ", triple_str(want), " (the first interleaved row must sit at "
                     "the walk's current position ", sq.pos, " + delta)");
     }
@@ -1238,11 +1238,11 @@ void Qwen4MoeSession::set_positions(int seq, std::vector<int64_t> pos3) {
 // rope_delta added by the callers, never here.
 void Qwen4MoeSession::prepare_positions(Qwen4MoeSeqState &sq, int64_t seq, int64_t n) {
     const char *fn = "Qwen4MoeSession::prepare_positions";
-    STRIX_CHECK(n >= 1 && seq >= 0 && seq + n <= capacity_, fn, ": span [", seq, ", ", seq + n, ") outside [0, ",
+    FAF_CHECK(n >= 1 && seq >= 0 && seq + n <= capacity_, fn, ": span [", seq, ", ", seq + n, ") outside [0, ",
                 capacity_, ")");
-    STRIX_CHECK(sq.pending3.empty(), fn, ": set_positions rows for the forward are not in the history yet "
+    FAF_CHECK(sq.pending3.empty(), fn, ": set_positions rows for the forward are not in the history yet "
                 "(forward consumes them first)");
-    STRIX_CHECK(sq.rope_delta <= 0, fn, ": sq.rope_delta = ", sq.rope_delta, ", expected <= 0 (internal: an image "
+    FAF_CHECK(sq.rope_delta <= 0, fn, ": sq.rope_delta = ", sq.rope_delta, ", expected <= 0 (internal: an image "
                 "block's h*w rows consume max(h,w) positions, so positions only ever pack ahead of sequence "
                 "indices)");
     // keep_verify_prefix and run_mtp come through here too, and the draft head's rows can run any number of steps
@@ -1288,13 +1288,13 @@ void Qwen4MoeSession::prepare_positions(Qwen4MoeSeqState &sq, int64_t seq, int64
     if (hs < he)
         stage3_.insert(stage3_.end(), sq.pos3_host.begin() + (hs - hstart) * 3, sq.pos3_host.begin() + (he - hstart) * 3);
     for (int64_t r = he; r < seq + n; ++r) push_scalar(r);
-    STRIX_CHECK((int64_t)stage3_.size() == rows * 3, fn, ": staged ", stage3_.size() / 3, " rows for the span [", t0,
+    FAF_CHECK((int64_t)stage3_.size() == rows * 3, fn, ": staged ", stage3_.size() / 3, " rows for the span [", t0,
                 ", ", seq + n, ")");
     if (pos3_dev_.size() == 0)  // (get() throws on the empty buffer - size() is the allocation test)
         pos3_dev_ = DeviceBuffer<int64_t>((size_t)capacity_ * 3, "mRoPE triples");
     // stage3_ is pageable, not pinned: moving it to a pinned buffer needs an event gate before its next write
     // (the gfx1151 pinned-reuse hazard).
-    STRIX_HIP_CHECK(hipMemcpyAsync(pos3_dev_.get(), stage3_.data(), (size_t)(rows * 3) * sizeof(int64_t),
+    FAF_HIP_CHECK(hipMemcpyAsync(pos3_dev_.get(), stage3_.data(), (size_t)(rows * 3) * sizeof(int64_t),
                                    hipMemcpyHostToDevice, stream_),
                     fn, ": uploading rows [", t0, ", ", seq + n, ")");
     finish();
@@ -1305,26 +1305,26 @@ void Qwen4MoeSession::trace_upload(const UploadTrace &p) const {
     if (dir == nullptr || dir[0] == 0) return;
     const std::string path = std::string(dir) + "/uploads.bin";
     FILE *f = std::fopen(path.c_str(), "ab");
-    STRIX_CHECK(f != nullptr, "Qwen4MoeSession::trace_upload: cannot append to '", path, "'");
+    FAF_CHECK(f != nullptr, "Qwen4MoeSession::trace_upload: cannot append to '", path, "'");
     const bool ok = std::fwrite(&p, sizeof(p), 1, f) == 1;
     std::fclose(f);
-    STRIX_CHECK(ok, "Qwen4MoeSession::trace_upload: short write to '", path, "'");
+    FAF_CHECK(ok, "Qwen4MoeSession::trace_upload: short write to '", path, "'");
 }
 
 void Qwen4MoeSession::reset() {
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::reset");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::reset");
     for (const auto &sq : seqs_)
-        if (sq->copy_stream) STRIX_HIP_CHECK(hipStreamSynchronize(sq->copy_stream), "Qwen4MoeSession::reset: copy stream");
+        if (sq->copy_stream) FAF_HIP_CHECK(hipStreamSynchronize(sq->copy_stream), "Qwen4MoeSession::reset: copy stream");
     // The kernels' error words are one-way flags (set by atomicCAS, never cleared by the readers or the
     // report that throws): left set, every later forward's read_back re-reports this stale error - the
     // engine resets after a failed request expecting a clean slate, so a reset must clear them (the
     // embedding slot has its own per-forward reset kernel).
     const size_t err_bytes = err_slots() * 12;
-    STRIX_HIP_CHECK(hipMemset(router_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero router error");
-    STRIX_HIP_CHECK(hipMemset(expert_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero expert error");
-    STRIX_HIP_CHECK(hipMemset(attn_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero attention error");
+    FAF_HIP_CHECK(hipMemset(router_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero router error");
+    FAF_HIP_CHECK(hipMemset(expert_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero expert error");
+    FAF_HIP_CHECK(hipMemset(attn_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero attention error");
     if (kv_format_ == KvFormat::Q8)
-        STRIX_HIP_CHECK(hipMemset(kv8_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero 8-bit K/V error");
+        FAF_HIP_CHECK(hipMemset(kv8_err_.get(), 0, err_bytes), "Qwen4MoeSession::reset: zero 8-bit K/V error");
     // Every state (the slots) back to position 0; the error words / position upload machinery above are per-forward.
     try {
         for (size_t k = 0; k < seqs_.size(); ++k) reset_seq_state(*seqs_[k]);
@@ -1342,12 +1342,12 @@ void Qwen4MoeSession::reset() {
 }
 
 void Qwen4MoeSession::reset(int seq) {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::reset: seq ", seq, ", expected 0..", n_slots() - 1);
-    STRIX_CHECK(!broken_, "Qwen4MoeSession::reset: seq ", seq, ": an earlier call failed midway - any slot's state may "
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::reset: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(!broken_, "Qwen4MoeSession::reset: seq ", seq, ": an earlier call failed midway - any slot's state may "
                 "be half-written, reset() them all");
-    STRIX_CHECK(!seqs_[(size_t)seq]->verify_pending, "Qwen4MoeSession::reset: seq ", seq,
+    FAF_CHECK(!seqs_[(size_t)seq]->verify_pending, "Qwen4MoeSession::reset: seq ", seq,
                 " has a verify pending - resolve it first (the other runs of its batch share the forward)");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::reset(seq)");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::reset(seq)");
     {
         std::lock_guard<std::mutex> lock(ple_lookahead_mu_);
         if (seq >= 0 && (size_t)seq < ple_lookahead_.size()) {
@@ -1368,7 +1368,7 @@ void Qwen4MoeSession::reset(int seq) {
 int Qwen4MoeSession::seq_index(const Qwen4MoeSeqState &s) const {
     for (size_t k = 0; k < seqs_.size(); ++k)
         if (seqs_[k].get() == &s) return (int)k;
-    STRIX_FAIL("Qwen4MoeSession::seq_index: the state is not one of this session's ", seqs_.size(), " slots");
+    FAF_FAIL("Qwen4MoeSession::seq_index: the state is not one of this session's ", seqs_.size(), " slots");
 }
 
 void Qwen4MoeSession::reset_seq_state(Qwen4MoeSeqState &s) {
@@ -1382,17 +1382,17 @@ void Qwen4MoeSession::reset_seq_state(Qwen4MoeSeqState &s) {
     s.pos3_host.clear(), s.pending3.clear(), s.verify_hist_before.clear();
     s.imported_at = -1;
     if (mtp_) {  // position 0's MTP row pairs its token with no trunk state: zeros
-        STRIX_HIP_CHECK(hipMemsetAsync(s.mtp_prev.get(), 0, s.mtp_prev.size(), stream_), "Qwen4MoeSession: zero MTP previous streams");
+        FAF_HIP_CHECK(hipMemsetAsync(s.mtp_prev.get(), 0, s.mtp_prev.size(), stream_), "Qwen4MoeSession: zero MTP previous streams");
     }
     if (m_.dims().ple_layer >= 0) {
-        STRIX_HIP_CHECK(hipMemsetAsync(s.ple_state.get(), 0, s.ple_state.size(), stream_), "Qwen4MoeSession: zero PLE state");
+        FAF_HIP_CHECK(hipMemsetAsync(s.ple_state.get(), 0, s.ple_state.size(), stream_), "Qwen4MoeSession: zero PLE state");
         s.ple_hist = PleHistory::fresh(m_.ngram_rows().hash_params());
     }
     s.rewind_to.push_back(0);
 }
 
 int64_t Qwen4MoeSession::pos(int seq) const {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::pos: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::pos: seq ", seq, ", expected 0..", n_slots() - 1);
     return seqs_[(size_t)seq]->pos;
 }
 
@@ -1403,7 +1403,7 @@ Qwen4MoeSnapshot Qwen4MoeSession::make_snapshot() const {
 // A snapshot of one slot's state (feat/multi-sequence): the buffers are that state's; saving / restoring
 // one never touches another's (the engine keeps a snapshot set per slot).
 Qwen4MoeSnapshot Qwen4MoeSession::make_snapshot(int seq) const {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::make_snapshot: seq ", seq, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::make_snapshot: seq ", seq, ", expected 0..",
                 n_slots() - 1);
     Qwen4MoeSeqState &st = *seqs_[(size_t)seq];
     const Qwen4MoeDims &D = m_.dims();
@@ -1431,10 +1431,10 @@ Qwen4MoeSnapshot Qwen4MoeSession::make_snapshot(int seq) const {
 namespace {
 template <typename T>
 void copy_state(const DeviceBuffer<T> &from, const DeviceBuffer<T> &to, hipStream_t stream, const char *what) {
-    STRIX_CHECK(from.size() == to.size(), "Qwen4MoeSession snapshot: ", what, " has ", from.size(), " elements, expected ",
+    FAF_CHECK(from.size() == to.size(), "Qwen4MoeSession snapshot: ", what, " has ", from.size(), " elements, expected ",
                 to.size(), " (a snapshot from another session?)");
     if (from.size())
-        STRIX_HIP_CHECK(hipMemcpyAsync(to.get(), from.get(), from.size() * sizeof(T), hipMemcpyDeviceToDevice, stream),
+        FAF_HIP_CHECK(hipMemcpyAsync(to.get(), from.get(), from.size() * sizeof(T), hipMemcpyDeviceToDevice, stream),
                         "Qwen4MoeSession snapshot: copying ", what);
 }
 }  // namespace
@@ -1445,13 +1445,13 @@ void Qwen4MoeSession::save(Qwen4MoeSnapshot &s) {
 
 void Qwen4MoeSession::save(int seq, Qwen4MoeSnapshot &s) {
     const char *fn = "Qwen4MoeSession::save";
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
     Qwen4MoeSeqState &st = *seqs_[(size_t)seq];
-    STRIX_CHECK(!broken_, "Qwen4MoeSession::save: an earlier call failed midway; the state is not worth saving");
-    STRIX_CHECK(!st.verify_pending, "Qwen4MoeSession::save: a forward_verify awaits keep_verify / drop_verify");
-    STRIX_CHECK(st.pending3.empty(), "Qwen4MoeSession::save: set_positions holds ", st.pending3.size() / 3,
+    FAF_CHECK(!broken_, "Qwen4MoeSession::save: an earlier call failed midway; the state is not worth saving");
+    FAF_CHECK(!st.verify_pending, "Qwen4MoeSession::save: a forward_verify awaits keep_verify / drop_verify");
+    FAF_CHECK(st.pending3.empty(), "Qwen4MoeSession::save: set_positions holds ", st.pending3.size() / 3,
                 " interleaved rows the position doesn't include yet - forward them first");
-    STRIX_CHECK(s.conv_.size() == st.conv_state.size(), "Qwen4MoeSession::save: snapshot has ", s.conv_.size(),
+    FAF_CHECK(s.conv_.size() == st.conv_state.size(), "Qwen4MoeSession::save: snapshot has ", s.conv_.size(),
                 " layers, the session ", st.conv_state.size(), " (make it with make_snapshot)");
     for (size_t l = 0; l < st.conv_state.size(); ++l) {
         copy_state(st.conv_state[l], s.conv_[l], stream_, "conv state");
@@ -1462,7 +1462,7 @@ void Qwen4MoeSession::save(int seq, Qwen4MoeSnapshot &s) {
     copy_state(st.ple_state, s.ple_state_, stream_, "PLE conv state");
     copy_state(st.tail_mtp[st.mtp_tail_cur], s.mtp_tail_, stream_, "MTP indexer tail");
     copy_state(st.mtp_prev, s.mtp_prev_, stream_, "MTP previous streams");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::save");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::save");
     s.ple_hist_ = st.ple_hist;
     s.pos_ = st.pos;
     s.epoch_ = st.rewind_to.size() - 1;
@@ -1503,11 +1503,11 @@ void Qwen4MoeSession::restore(const Qwen4MoeSnapshot &s) {
 // belongs to the state it was made against; the epoch check is that state's rewind history).
 void Qwen4MoeSession::restore(int seq, const Qwen4MoeSnapshot &s) {
     const char *fn = "Qwen4MoeSession::restore";
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
     Qwen4MoeSeqState &st = *seqs_[(size_t)seq];
-    STRIX_CHECK(st.pending3.empty(), "Qwen4MoeSession::restore: set_positions holds ", st.pending3.size() / 3,
+    FAF_CHECK(st.pending3.empty(), "Qwen4MoeSession::restore: set_positions holds ", st.pending3.size() / 3,
                 " interleaved rows the snapshot doesn't cover - forward them or clear first");
-    STRIX_CHECK(s.pos_ >= 0, "Qwen4MoeSession::restore: the snapshot was never saved");
+    FAF_CHECK(s.pos_ >= 0, "Qwen4MoeSession::restore: the snapshot was never saved");
     // Image-position resumes are refused: a snapshot saved inside or
     // at the end of an image span can't continue as scalar rows. The block end (the max-position + 1 rule)
     // can't be told from a next image block row when only one block row of the block is saved - those resume
@@ -1517,13 +1517,13 @@ void Qwen4MoeSession::restore(int seq, const Qwen4MoeSnapshot &s) {
         !resume_ok && (s.first_continuation()[0] == s.first_continuation()[1] &&
                        s.first_continuation()[1] == s.first_continuation()[2]) &&
         s.first_continuation()[0] == s.pos() + s.rope_delta();
-    STRIX_CHECK(resume_ok || needs_tail,
+    FAF_CHECK(resume_ok || needs_tail,
                 "Qwen4MoeSession::restore: the snapshot at position ", s.pos(), " was saved inside an image "
                 "span (its last saved row ", triple_str(s.triples() + (s.ntriples_ - 1) * 3),
                 " continues at ", triple_str(s.first_continuation()),
                 ", not uniformly) - resuming mid-image isn't implemented; rewind or restart the prompt");
     st.verify_pending = false;  // a restore replaces all state a pending verify could have left
-    STRIX_CHECK(can_restore(seq, s), "Qwen4MoeSession::restore: the session rewound below the snapshot's position ", s.pos_,
+    FAF_CHECK(can_restore(seq, s), "Qwen4MoeSession::restore: the session rewound below the snapshot's position ", s.pos_,
                 " since it was saved, so its KV cache no longer matches");
     for (size_t l = 0; l < st.conv_state.size(); ++l) {
         copy_state(s.conv_[l], st.conv_state[l], stream_, "conv state");
@@ -1534,7 +1534,7 @@ void Qwen4MoeSession::restore(int seq, const Qwen4MoeSnapshot &s) {
     copy_state(s.ple_state_, st.ple_state, stream_, "PLE conv state");
     copy_state(s.mtp_tail_, st.tail_mtp[st.mtp_tail_cur], stream_, "MTP indexer tail");
     copy_state(s.mtp_prev_, st.mtp_prev, stream_, "MTP previous streams");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::restore");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::restore");
     st.ple_hist = s.ple_hist_;
     st.pos = s.pos_;
     // mRoPE: the scalar continuation state; with a needs_tail resume also the last saved rows, so the first
@@ -1544,7 +1544,7 @@ void Qwen4MoeSession::restore(int seq, const Qwen4MoeSnapshot &s) {
     st.pos3_host.clear();
     if (needs_tail) st.pos3_host = s.triples_;
     st.pos3_start = st.pos - (int64_t)st.pos3_host.size() / 3;
-    STRIX_CHECK(st.pos3Hend() == st.pos, "Qwen4MoeSession::restore: history [", st.pos3_start, ", ", st.pos3Hend(),
+    FAF_CHECK(st.pos3Hend() == st.pos, "Qwen4MoeSession::restore: history [", st.pos3_start, ", ", st.pos3Hend(),
                 ") doesn't end at the restored position ", st.pos, " (internal)");
     broken_ = false, st.mtp_chain_step = -1;
     truncate_rows(st, st.pos);
@@ -1552,8 +1552,8 @@ void Qwen4MoeSession::restore(int seq, const Qwen4MoeSnapshot &s) {
 }
 
 size_t Qwen4MoeSession::state_bytes(int64_t n, int64_t from) const {
-    STRIX_CHECK(n >= 0 && n <= capacity_, "Qwen4MoeSession::state_bytes: n = ", n, ", expected 0..", capacity_);
-    STRIX_CHECK(from >= 0 && from <= n, "Qwen4MoeSession::state_bytes: from = ", from, ", expected 0..n = ", n);
+    FAF_CHECK(n >= 0 && n <= capacity_, "Qwen4MoeSession::state_bytes: n = ", n, ", expected 0..", capacity_);
+    FAF_CHECK(from >= 0 && from <= n, "Qwen4MoeSession::state_bytes: from = ", from, ", expected 0..n = ", n);
     const Qwen4MoeDims &D = m_.dims();
     const size_t e = es(m_.act());
     // Compute sizes from model geometry rather than st()'s vectors (keep_verify_full swaps seq 0's conv_state /
@@ -1581,18 +1581,18 @@ namespace {
 void host_copy(uint8_t *&cur, const void *dev, size_t bytes, bool to_host, hipStream_t stream, const char *what) {
     if (!bytes) return;
     if (to_host)
-        STRIX_HIP_CHECK(hipMemcpyAsync(cur, dev, bytes, hipMemcpyDeviceToHost, stream), "Qwen4MoeSession export: ", what);
+        FAF_HIP_CHECK(hipMemcpyAsync(cur, dev, bytes, hipMemcpyDeviceToHost, stream), "Qwen4MoeSession export: ", what);
     else
-        STRIX_HIP_CHECK(hipMemcpyAsync(const_cast<void *>(dev), cur, bytes, hipMemcpyHostToDevice, stream),
+        FAF_HIP_CHECK(hipMemcpyAsync(const_cast<void *>(dev), cur, bytes, hipMemcpyHostToDevice, stream),
                         "Qwen4MoeSession import: ", what);
     cur += bytes;
 }
 }  // namespace
 
 size_t Qwen4MoeSession::kv8_state_bytes(int64_t n, int64_t from) const {
-    STRIX_CHECK(kv_format_ == KvFormat::Q8, "Qwen4MoeSession::kv8_state_bytes: the session's K/V is ",
+    FAF_CHECK(kv_format_ == KvFormat::Q8, "Qwen4MoeSession::kv8_state_bytes: the session's K/V is ",
                 kv_format_name(kv_format_), ", not q8");
-    STRIX_CHECK(from >= 0 && from <= n && n <= kv8_cap_, "Qwen4MoeSession::kv8_state_bytes: rows [", from, ", ", n,
+    FAF_CHECK(from >= 0 && from <= n && n <= kv8_cap_, "Qwen4MoeSession::kv8_state_bytes: rows [", from, ", ", n,
                 ") outside the 8-bit capacity ", kv8_cap_);
     const Qwen4MoeDims &D = m_.dims();
     const int64_t W = D.hkv * D.hd, G = kernels::kKv8Group, ga = from / G, gb = n / G, rows = (gb - ga) * G;
@@ -1606,8 +1606,8 @@ void Qwen4MoeSession::kv8_copy(const Qwen4MoeSeqState &sq, uint8_t *&cur, size_t
     const Qwen4MoeDims &D = m_.dims();
     const int64_t W = D.hkv * D.hd;
     const int ai = attn_idx_[layer];
-    STRIX_CHECK(ai >= 0, "Qwen4MoeSession::kv8_copy: layer ", layer, " is not attention");
-    STRIX_CHECK(tail.size() == kernels::kv8_tail_bytes(W, m_.act()), "Qwen4MoeSession::kv8_copy: tail of ",
+    FAF_CHECK(ai >= 0, "Qwen4MoeSession::kv8_copy: layer ", layer, " is not attention");
+    FAF_CHECK(tail.size() == kernels::kv8_tail_bytes(W, m_.act()), "Qwen4MoeSession::kv8_copy: tail of ",
                 tail.size(), " bytes, expected ", kernels::kv8_tail_bytes(W, m_.act()));
     if (paged) {
         kv_pool_->copy_kv8(sq.block_table, ai, cur, n, from, W, to_host, stream);
@@ -1625,15 +1625,15 @@ void Qwen4MoeSession::export_state(const Qwen4MoeSnapshot &s, uint8_t *out, size
 }
 
 void Qwen4MoeSession::export_state(int seq, const Qwen4MoeSnapshot &s, uint8_t *out, size_t bytes, int64_t from) {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::export_state: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::export_state: seq ", seq, ", expected 0..", n_slots() - 1);
     const Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
-    STRIX_CHECK(out != nullptr, "Qwen4MoeSession::export_state: null output");
-    STRIX_CHECK(can_restore(seq, s), "Qwen4MoeSession::export_state: the snapshot (position ", s.pos(),
+    FAF_CHECK(out != nullptr, "Qwen4MoeSession::export_state: null output");
+    FAF_CHECK(can_restore(seq, s), "Qwen4MoeSession::export_state: the snapshot (position ", s.pos(),
                 ") is not valid for this session's KV cache any more");
     const int64_t n = s.pos();
-    STRIX_CHECK(from >= 0 && from < n, "Qwen4MoeSession::export_state: from = ", from, ", expected 0..", n - 1,
+    FAF_CHECK(from >= 0 && from < n, "Qwen4MoeSession::export_state: from = ", from, ", expected 0..", n - 1,
                 " (the snapshot's position - 1)");
-    STRIX_CHECK(bytes == state_bytes(n, from), "Qwen4MoeSession::export_state: buffer ", bytes, " bytes, the state at ",
+    FAF_CHECK(bytes == state_bytes(n, from), "Qwen4MoeSession::export_state: buffer ", bytes, " bytes, the state at ",
                 n, from > 0 ? " (a delta from " + std::to_string(from) + ")" : std::string(), " is ", state_bytes(n, from));
     // Rows [from, n), blocks [from / 4, n / 4).
     const int64_t b0 = from / kernels::kQsaBlock, b1 = n / kernels::kQsaBlock;
@@ -1675,7 +1675,7 @@ void Qwen4MoeSession::export_state(int seq, const Qwen4MoeSnapshot &s, uint8_t *
                 }
                 kv_pool_->copy_block_keys(sq.block_table, kv_pool_->attn_bk_base(ai), cur, b0, b1, D.idx_d, e, true,
                                           sq.copy_stream);
-                STRIX_CHECK(s.tail_[l].size() >= tail_valid, "Qwen4MoeSession::export_state: indexer tail of ",
+                FAF_CHECK(s.tail_[l].size() >= tail_valid, "Qwen4MoeSession::export_state: indexer tail of ",
                             s.tail_[l].size(), " bytes, ", tail_valid, " valid");
                 tail_unused.emplace_back(cur + tail_valid, s.tail_[l].size() - tail_valid);
                 host_copy(cur, s.tail_[l].get(), s.tail_[l].size(), true, sq.copy_stream, "indexer tail");
@@ -1694,19 +1694,19 @@ void Qwen4MoeSession::export_state(int seq, const Qwen4MoeSnapshot &s, uint8_t *
                                     "MTP V cache");
             kv_pool_->copy_block_keys(sq.block_table, kv_pool_->mtp_bk_base(), cur, b0, b1, D.idx_d, e, true,
                                       sq.copy_stream);
-            STRIX_CHECK(s.mtp_tail_.size() >= tail_valid, "Qwen4MoeSession::export_state: MTP indexer tail of ",
+            FAF_CHECK(s.mtp_tail_.size() >= tail_valid, "Qwen4MoeSession::export_state: MTP indexer tail of ",
                         s.mtp_tail_.size(), " bytes, ", tail_valid, " valid");
             tail_unused.emplace_back(cur + tail_valid, s.mtp_tail_.size() - tail_valid);
             host_copy(cur, s.mtp_tail_.get(), s.mtp_tail_.size(), true, sq.copy_stream, "MTP indexer tail");
             host_copy(cur, s.mtp_prev_.get(), s.mtp_prev_.size(), true, sq.copy_stream, "MTP previous streams");
         }
-        STRIX_HIP_CHECK(hipStreamSynchronize(sq.copy_stream), "Qwen4MoeSession::export_state");
+        FAF_HIP_CHECK(hipStreamSynchronize(sq.copy_stream), "Qwen4MoeSession::export_state");
     } catch (...) {
         (void)hipStreamSynchronize(sq.copy_stream);  // ensure no queued DMA still targets `out` on unwind
         throw;
     }
     for (const auto &[at, len] : tail_unused) std::memset(at, 0, len);
-    STRIX_CHECK((size_t)(cur - out) == bytes, "Qwen4MoeSession::export_state: wrote ", cur - out, " of ", bytes, " bytes");
+    FAF_CHECK((size_t)(cur - out) == bytes, "Qwen4MoeSession::export_state: wrote ", cur - out, " of ", bytes, " bytes");
 }
 
 void Qwen4MoeSession::import_state(const uint8_t *in, size_t bytes, int64_t n, int64_t from) {
@@ -1714,18 +1714,18 @@ void Qwen4MoeSession::import_state(const uint8_t *in, size_t bytes, int64_t n, i
 }
 
 void Qwen4MoeSession::import_state(int seq, const uint8_t *in, size_t bytes, int64_t n, int64_t from) {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::import_state: seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::import_state: seq ", seq, ", expected 0..", n_slots() - 1);
     Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
-    STRIX_CHECK(in != nullptr, "Qwen4MoeSession::import_state: null input");
-    STRIX_CHECK(n >= 1 && n < capacity_, "Qwen4MoeSession::import_state: n = ", n, ", expected 1..", capacity_ - 1);
-    STRIX_CHECK(from >= 0 && from < n, "Qwen4MoeSession::import_state: from = ", from, ", expected 0..", n - 1);
-    STRIX_CHECK(bytes >= sizeof(Qwen4MoeStateHeader), "Qwen4MoeSession::import_state: ", bytes,
+    FAF_CHECK(in != nullptr, "Qwen4MoeSession::import_state: null input");
+    FAF_CHECK(n >= 1 && n < capacity_, "Qwen4MoeSession::import_state: n = ", n, ", expected 1..", capacity_ - 1);
+    FAF_CHECK(from >= 0 && from < n, "Qwen4MoeSession::import_state: from = ", from, ", expected 0..", n - 1);
+    FAF_CHECK(bytes >= sizeof(Qwen4MoeStateHeader), "Qwen4MoeSession::import_state: ", bytes,
                 " bytes, shorter than a state header (", sizeof(Qwen4MoeStateHeader), ")");
     // A delta lands on the base it was cut from: the rows below `from` must be that base's, imported just before.
-    STRIX_CHECK(from == 0 || (sq.pos == from && sq.imported_at == from), "Qwen4MoeSession::import_state: a delta from ",
+    FAF_CHECK(from == 0 || (sq.pos == from && sq.imported_at == from), "Qwen4MoeSession::import_state: a delta from ",
                 from, " needs its base imported just before (position ", sq.pos, ", last import ended at ", sq.imported_at,
                 ")");
-    STRIX_CHECK(sq.pending3.empty(), "Qwen4MoeSession::import_state: set_positions holds ", sq.pending3.size() / 3,
+    FAF_CHECK(sq.pending3.empty(), "Qwen4MoeSession::import_state: set_positions holds ", sq.pending3.size() / 3,
                 " interleaved rows the state doesn't cover - forward them or clear first");
     // The mRoPE header comes first; a blob without it (version 0, exported before this header existed) is
     // named as such and refused - never guessed at (no fallback path). Checked before the exact-size test so a
@@ -1733,38 +1733,38 @@ void Qwen4MoeSession::import_state(int seq, const uint8_t *in, size_t bytes, int
     Qwen4MoeStateHeader hdr;
     std::memcpy(&hdr, in, sizeof(hdr));
     const int64_t max_pos = m_.dims().max_positions();
-    STRIX_CHECK(hdr.magic == Qwen4MoeStateHeader::kMagic && hdr.version == Qwen4MoeStateHeader::kVersion,
+    FAF_CHECK(hdr.magic == Qwen4MoeStateHeader::kMagic && hdr.version == Qwen4MoeStateHeader::kVersion,
                 "Qwen4MoeSession::import_state: blob has no mRoPE state header (magic 0x",
                 std::hex, hdr.magic, " version ", std::dec, hdr.version, ") - a state exported before the header "
                 "existed: drop the prompt cache entries made by that version");
-    STRIX_CHECK(bytes == state_bytes(n, from), "Qwen4MoeSession::import_state: ", bytes, " bytes, the state at ", n,
+    FAF_CHECK(bytes == state_bytes(n, from), "Qwen4MoeSession::import_state: ", bytes, " bytes, the state at ", n,
                 from > 0 ? " (a delta from " + std::to_string(from) + ")" : std::string(), " is ", state_bytes(n, from),
                 " (from another model, layout or activation dtype?)");
     // The header's fields.
-    STRIX_CHECK(hdr.rope_delta <= 0 && hdr.rope_delta >= -max_pos, "Qwen4MoeSession::import_state: header "
+    FAF_CHECK(hdr.rope_delta <= 0 && hdr.rope_delta >= -max_pos, "Qwen4MoeSession::import_state: header "
                 "rope_delta = ", hdr.rope_delta, ", expected ", -max_pos, "..0 (image blocks pack positions "
                 "ahead of sequence indices)");
     const int64_t cont[3] = {hdr.cont_t, hdr.cont_h, hdr.cont_w};
     for (int k = 0; k < 3; ++k)
-        STRIX_CHECK(cont[k] >= 0 && cont[k] <= max_pos, "Qwen4MoeSession::import_state: header continuation ",
+        FAF_CHECK(cont[k] >= 0 && cont[k] <= max_pos, "Qwen4MoeSession::import_state: header continuation ",
                     (k == 0 ? "t" : k == 1 ? "h" : "w"), " = ", cont[k], ", expected 0..", max_pos);
-    STRIX_CHECK(hdr.has_image == 0 || hdr.has_image == 1, "Qwen4MoeSession::import_state: header has_image = ",
+    FAF_CHECK(hdr.has_image == 0 || hdr.has_image == 1, "Qwen4MoeSession::import_state: header has_image = ",
                 hdr.has_image, ", expected 0 or 1");
-    STRIX_CHECK(hdr.ntriples >= 0 && hdr.ntriples <= 3 && (hdr.ntriples > 0 ? hdr.has_image == 1 : true),
+    FAF_CHECK(hdr.ntriples >= 0 && hdr.ntriples <= 3 && (hdr.ntriples > 0 ? hdr.has_image == 1 : true),
                 "Qwen4MoeSession::import_state: header carries ", hdr.ntriples, " triples with has_image = ",
                 hdr.has_image);
     // The resume rule: rows at or past n must continue uniformly at
     // rope_delta - the state's continuation rule; image-tail states carry their last rows so the first forward
     // can rope its block window with them.
     const bool cont_uniform = cont[0] == cont[1] && cont[1] == cont[2];
-    STRIX_CHECK(cont_uniform && cont[0] == n + hdr.rope_delta,
+    FAF_CHECK(cont_uniform && cont[0] == n + hdr.rope_delta,
                 "Qwen4MoeSession::import_state: row ", n, " continues at ", triple_str(cont),
                 ", not uniformly at n + rope_delta = ", n + hdr.rope_delta, " - the state ends inside an image "
                 "span (image rows whose block's end isn't its continuation): resuming mid-image from an "
                 "exported state isn't implemented (the prompt cache should only save whole turns)");
     const bool carry_tail = hdr.has_image == 1 && hdr.ntriples > 0 && !triple_uniform(hdr.triples + (hdr.ntriples - 1) * 3);
     const int64_t b0 = from / kernels::kQsaBlock, b1 = n / kernels::kQsaBlock;
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::import_state");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::import_state");
     // Paged K/V: maps what rows [0, n) need; a deeper previous conversation's pages stay mapped (never released).
     ensure_rows(sq, n);
     const Qwen4MoeDims &D = m_.dims();
@@ -1806,14 +1806,14 @@ void Qwen4MoeSession::import_state(int seq, const uint8_t *in, size_t bytes, int
                   "MTP indexer tail");
         host_copy(cur, sq.mtp_prev.get(), sq.mtp_prev.size(), false, stream_, "MTP previous streams");
     }
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::import_state");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::import_state");
     sq.ple_hist = hist;
     sq.rope_delta = hdr.rope_delta;
     sq.history_ever_interleaved = hdr.has_image == 1;
     sq.pos3_host.clear();
     if (carry_tail) sq.pos3_host.assign(hdr.triples, hdr.triples + (size_t)(hdr.ntriples * 3));
     sq.pos3_start = n - (int64_t)sq.pos3_host.size() / 3;
-    STRIX_CHECK((size_t)(cur - in) == bytes, "Qwen4MoeSession::import_state: read ", cur - in, " of ", bytes, " bytes");
+    FAF_CHECK((size_t)(cur - in) == bytes, "Qwen4MoeSession::import_state: read ", cur - in, " of ", bytes, " bytes");
     sq.pos = n, broken_ = false, sq.mtp_chain_step = -1, sq.verify_pending = false;
     sq.imported_at = n;
     sq.rewind_to.push_back(0);  // the KV cache below n was rewritten (or completed): no older snapshot matches it
@@ -1827,12 +1827,12 @@ void Qwen4MoeSession::import_state(int seq, const uint8_t *in, size_t bytes, int
 std::vector<float> Qwen4MoeSession::read_back(size_t n_floats, const char *what, int64_t n_cand_rows) {
     const size_t err_slots_n = err_slots(), err_bytes = err_slots_n * 12;
     const size_t emb_off = readback_emb_off(), logits_off = readback_logits_off();
-    STRIX_CHECK(n_floats * 4 <= readback_.size() - logits_off, "Qwen4MoeSession::read_back: ", n_floats,
+    FAF_CHECK(n_floats * 4 <= readback_.size() - logits_off, "Qwen4MoeSession::read_back: ", n_floats,
                 " logits, the pinned area holds ", (readback_.size() - logits_off) / 4);
-    STRIX_CHECK(n_cand_rows >= 0 && (n_cand_rows == 0 || n_floats == 0), "Qwen4MoeSession::read_back: ", n_cand_rows,
+    FAF_CHECK(n_cand_rows >= 0 && (n_cand_rows == 0 || n_floats == 0), "Qwen4MoeSession::read_back: ", n_cand_rows,
                 " candidate rows with ", n_floats, " logits (one or the other)");
     const size_t cand_bytes = (size_t)n_cand_rows * kernels::kLogitCands * sizeof(kernels::LogitCand);
-    STRIX_CHECK(cand_bytes + (size_t)n_cand_rows * 4 <= cand_dev_.size(), "Qwen4MoeSession::read_back: ", n_cand_rows,
+    FAF_CHECK(cand_bytes + (size_t)n_cand_rows * 4 <= cand_dev_.size(), "Qwen4MoeSession::read_back: ", n_cand_rows,
                 " candidate rows, the device area holds ", cand_dev_.size(), " bytes");
     auto *host = static_cast<uint8_t *>(readback_.get());
     auto *words = reinterpret_cast<uint32_t *>(host);  // 4 blocks of err_slots_n * 3 words: router, experts, attn, kv8
@@ -1841,7 +1841,7 @@ std::vector<float> Qwen4MoeSession::read_back(size_t n_floats, const char *what,
              *k_words = words + 3 * err_words;
     auto *emb = reinterpret_cast<kernels::EmbeddingError *>(host + emb_off);
     auto d2h = [&](void *to, const void *from, size_t bytes, const char *name) {
-        STRIX_HIP_CHECK(hipMemcpyAsync(to, from, bytes, hipMemcpyDeviceToHost, stream_), "Qwen4MoeSession::read_back",
+        FAF_HIP_CHECK(hipMemcpyAsync(to, from, bytes, hipMemcpyDeviceToHost, stream_), "Qwen4MoeSession::read_back",
                         what, ": ", name);
     };
     d2h(r_words, router_err_.get(), err_bytes, "router error");
@@ -1852,7 +1852,7 @@ std::vector<float> Qwen4MoeSession::read_back(size_t n_floats, const char *what,
     d2h(emb, emb_err_.get(), sizeof(kernels::EmbeddingError), "embedding error");
     if (n_floats) d2h(host + logits_off, logits_.get(), n_floats * 4, "logits");
     if (n_cand_rows) d2h(host + logits_off, cand_dev_.get(), cand_bytes + (size_t)n_cand_rows * 4, "candidates");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::read_back", what, ": end of the forward");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::read_back", what, ": end of the forward");
     const std::string tag = std::string("Qwen4MoeSession") + what;
     // Check in causal pipeline order (embedding -> per-layer kv8 -> QSA attention -> experts -> router) so a downstream
     // router NaN cannot mask the originating layer or kernel; log any extra active errors before throwing on the first.
@@ -1894,47 +1894,47 @@ void Qwen4MoeSession::want_candidates(int64_t n_valid, const uint32_t *masks, in
                                       const kernels::LogitBiasEntry *bias, int64_t bias_n) {
     const char *fn = "Qwen4MoeSession::want_candidates";
     const int64_t vocab = m_.dims().vocab;
-    STRIX_CHECK(n_valid >= 1 && n_valid <= vocab, fn, ": n_valid = ", n_valid, ", expected 1..", vocab);
+    FAF_CHECK(n_valid >= 1 && n_valid <= vocab, fn, ": n_valid = ", n_valid, ", expected 1..", vocab);
     if (masks == nullptr) {
-        STRIX_CHECK(mask_rows == 0 && mask_words == 0, fn, ": mask_rows = ", mask_rows, ", mask_words = ", mask_words,
+        FAF_CHECK(mask_rows == 0 && mask_words == 0, fn, ": mask_rows = ", mask_rows, ", mask_words = ", mask_words,
                     " without masks (pass 0 for both)");
     } else {
-        STRIX_CHECK(mask_rows >= 1 && mask_rows <= kMaxLogits, fn, ": mask_rows = ", mask_rows, ", expected 1..",
+        FAF_CHECK(mask_rows >= 1 && mask_rows <= kMaxLogits, fn, ": mask_rows = ", mask_rows, ", expected 1..",
                     kMaxLogits);
-        STRIX_CHECK(mask_words >= (vocab + 31) / 32, fn, ": mask_words = ", mask_words, " covers ", mask_words * 32,
+        FAF_CHECK(mask_words >= (vocab + 31) / 32, fn, ": mask_words = ", mask_words, " covers ", mask_words * 32,
                     " ids, the vocabulary has ", vocab);
         const size_t bytes = (size_t)(mask_rows * mask_words) * 4;
         if (mask_host_.size() < bytes) {
-            STRIX_CHECK(!mask_upload_recorded_ || hipEventSynchronize(mask_uploaded_) == hipSuccess, fn,
+            FAF_CHECK(!mask_upload_recorded_ || hipEventSynchronize(mask_uploaded_) == hipSuccess, fn,
                         ": waiting for the last mask upload before replacing its buffer");
             mask_upload_recorded_ = false;
             const size_t capacity = (size_t)(kMaxLogits * mask_words) * 4;
             mask_host_ = PinnedHostBuffer(capacity, "structured-output masks (host)");
             mask_dev_ = DeviceBuffer<uint32_t>(capacity / 4, "structured-output masks");
             if (mask_uploaded_ == nullptr)
-                STRIX_HIP_CHECK(hipEventCreateWithFlags(&mask_uploaded_, hipEventDisableTiming), fn, ": mask upload event");
+                FAF_HIP_CHECK(hipEventCreateWithFlags(&mask_uploaded_, hipEventDisableTiming), fn, ": mask upload event");
         }
         // The gate: the previous upload from this pinned buffer has completed before it is written again.
-        if (mask_upload_recorded_) STRIX_HIP_CHECK(hipEventSynchronize(mask_uploaded_), fn, ": last mask upload");
+        if (mask_upload_recorded_) FAF_HIP_CHECK(hipEventSynchronize(mask_uploaded_), fn, ": last mask upload");
         std::memcpy(mask_host_.get(), masks, bytes);
     }
     int64_t rows_end = 0;
     if (bias == nullptr) {
-        STRIX_CHECK(bias_n == 0, fn, ": bias_n = ", bias_n, " without bias entries (pass 0)");
+        FAF_CHECK(bias_n == 0, fn, ": bias_n = ", bias_n, " without bias entries (pass 0)");
     } else {
-        STRIX_CHECK(bias_n >= 1 && bias_n <= kMaxLogits * vocab, fn, ": bias_n = ", bias_n, ", expected 1..",
+        FAF_CHECK(bias_n >= 1 && bias_n <= kMaxLogits * vocab, fn, ": bias_n = ", bias_n, ", expected 1..",
                     kMaxLogits * vocab);
         // The order the kernel's race-freedom rests on (no two entries on one logit), checked in one pass.
         for (int64_t i = 0; i < bias_n; ++i) {
             const kernels::LogitBiasEntry &e = bias[i];
-            STRIX_CHECK(e.row0 >= 0 && e.rows >= 1 && (int64_t)e.row0 + e.rows <= kMaxLogits && e.id >= 0 &&
+            FAF_CHECK(e.row0 >= 0 && e.rows >= 1 && (int64_t)e.row0 + e.rows <= kMaxLogits && e.id >= 0 &&
                             e.id < vocab && std::isfinite(e.v),
                         fn, ": logit bias entry ", i, " (rows ", e.row0, "+", e.rows, ", id ", e.id, ", bias ", e.v,
                         "), expected rows inside 0..", kMaxLogits, ", id 0..", vocab - 1, ", a finite bias");
             if (i > 0) {
                 const kernels::LogitBiasEntry &p = bias[i - 1];
                 const bool same_run = e.row0 == p.row0 && e.rows == p.rows;
-                STRIX_CHECK(same_run ? e.id > p.id : e.row0 >= p.row0 + p.rows, fn, ": logit bias entry ", i, " (rows ",
+                FAF_CHECK(same_run ? e.id > p.id : e.row0 >= p.row0 + p.rows, fn, ": logit bias entry ", i, " (rows ",
                             e.row0, "+", e.rows, ", id ", e.id, ") after (rows ", p.row0, "+", p.rows, ", id ", p.id,
                             "): expected a higher id in the same run, or a run starting past the last one's rows");
             }
@@ -1942,17 +1942,17 @@ void Qwen4MoeSession::want_candidates(int64_t n_valid, const uint32_t *masks, in
         }
         const size_t bytes = (size_t)bias_n * sizeof(kernels::LogitBiasEntry);
         if (bias_host_.size() < bytes) {
-            STRIX_CHECK(!bias_upload_recorded_ || hipEventSynchronize(bias_uploaded_) == hipSuccess, fn,
+            FAF_CHECK(!bias_upload_recorded_ || hipEventSynchronize(bias_uploaded_) == hipSuccess, fn,
                         ": waiting for the last logit bias upload before replacing its buffer");
             bias_upload_recorded_ = false;
             const size_t capacity = std::max(bytes, 2 * bias_host_.size());
             bias_host_ = PinnedHostBuffer(capacity, "logit bias (host)");
             bias_dev_ = DeviceBuffer<kernels::LogitBiasEntry>(capacity / sizeof(kernels::LogitBiasEntry), "logit bias");
             if (bias_uploaded_ == nullptr)
-                STRIX_HIP_CHECK(hipEventCreateWithFlags(&bias_uploaded_, hipEventDisableTiming), fn,
+                FAF_HIP_CHECK(hipEventCreateWithFlags(&bias_uploaded_, hipEventDisableTiming), fn,
                                 ": logit bias upload event");
         }
-        if (bias_upload_recorded_) STRIX_HIP_CHECK(hipEventSynchronize(bias_uploaded_), fn, ": last logit bias upload");
+        if (bias_upload_recorded_) FAF_HIP_CHECK(hipEventSynchronize(bias_uploaded_), fn, ": last logit bias upload");
         std::memcpy(bias_host_.get(), bias, bytes);
     }
     mask_rows_ = masks == nullptr ? 0 : mask_rows;
@@ -1975,7 +1975,7 @@ void Qwen4MoeSession::run_tower_and_scatter(const std::vector<int32_t> &ids, con
     const Qwen4MoeDims &D = m_.dims();
     const Act act = m_.act();
     const int64_t n = image.grid_h * image.grid_w, m2 = V.dims().merge * V.dims().merge;
-    STRIX_CHECK(V.dims().out_hidden == D.d, fn, ": the tower outputs ", V.dims().out_hidden, " columns, the "
+    FAF_CHECK(V.dims().out_hidden == D.d, fn, ": the tower outputs ", V.dims().out_hidden, " columns, the "
                 "trunk's embedding width is ", D.d, " (the model load checked this)");
 
     // Host-side per-grid arrays: the position-table taps (grid_taps) and the image_token_id rows in
@@ -1988,35 +1988,35 @@ void Qwen4MoeSession::run_tower_and_scatter(const std::vector<int32_t> &ids, con
     rows.reserve((size_t)(n / m2));
     for (size_t i = 0; i < ids.size(); ++i)
         if (ids[i] == kQwen4MoeVisionImageTokenId) rows.push_back((int32_t)i);
-    STRIX_CHECK((int64_t)rows.size() == n / m2, fn, ": internal: ", rows.size(), " image_token_id rows vs "
+    FAF_CHECK((int64_t)rows.size() == n / m2, fn, ": internal: ", rows.size(), " image_token_id rows vs "
                 "the merged row count ", n / m2, " (forward counted them before the launch)");
 
     vis_.ensure(V, image.grid_h, image.grid_w, act);
     if (act == Act::F32) {
-        STRIX_HIP_CHECK(hipMemcpyAsync(vis_.pv.get(), image.pixel_values.data(),
+        FAF_HIP_CHECK(hipMemcpyAsync(vis_.pv.get(), image.pixel_values.data(),
                                         (size_t)(n * V.dims().patch_in) * 4, hipMemcpyHostToDevice, stream_),
                         fn, ": uploading ", n * V.dims().patch_in, " FP32 pixel values");
     } else {
         std::vector<uint16_t> bits((size_t)(n * V.dims().patch_in));
         for (size_t i = 0; i < bits.size(); ++i) bits[i] = f32_to_bf16_bits(image.pixel_values[i]);
-        STRIX_HIP_CHECK(hipMemcpyAsync(vis_.pv.get(), bits.data(), bits.size() * 2, hipMemcpyHostToDevice,
+        FAF_HIP_CHECK(hipMemcpyAsync(vis_.pv.get(), bits.data(), bits.size() * 2, hipMemcpyHostToDevice,
                                         stream_),
                         fn, ": uploading ", bits.size(), " BF16-rounded pixel values");
     }
-    STRIX_HIP_CHECK(hipMemcpyAsync(vis_.idx.get(), idx.data(), (size_t)(n * 4) * 4, hipMemcpyHostToDevice,
+    FAF_HIP_CHECK(hipMemcpyAsync(vis_.idx.get(), idx.data(), (size_t)(n * 4) * 4, hipMemcpyHostToDevice,
                                     stream_),
                     fn, ": uploading ", n * 4, " tap indices");
-    STRIX_HIP_CHECK(hipMemcpyAsync(vis_.w.get(), wts.data(), (size_t)(n * 4) * 4, hipMemcpyHostToDevice,
+    FAF_HIP_CHECK(hipMemcpyAsync(vis_.w.get(), wts.data(), (size_t)(n * 4) * 4, hipMemcpyHostToDevice,
                                     stream_),
                     fn, ": uploading ", n * 4, " tap weights");
-    STRIX_HIP_CHECK(hipMemcpyAsync(vis_.rows.get(), rows.data(), (size_t)rows.size() * 4,
+    FAF_HIP_CHECK(hipMemcpyAsync(vis_.rows.get(), rows.data(), (size_t)rows.size() * 4,
                                     hipMemcpyHostToDevice, stream_),
                     fn, ": uploading ", rows.size(), " scatter row indices");
 
     V.forward(image.grid_h, image.grid_w, vis_.idx.get(), vis_.w.get(), vis_.scratch(), stream_);
     kernels::vision_embedding_scatter(x_.get(), vis_.rows.get(), (int64_t)rows.size(), vis_.merged.get(), D.d,
                                       (int64_t)ids.size(), D.H, D.H * D.d, act, stream_);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), fn, ": tower timing sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), fn, ": tower timing sync");
     const int64_t elapsed_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_start).count();
     ++vision_images_, vision_patches_ += n, vision_merged_ += (int64_t)rows.size(), vision_ns_ += elapsed_ns;
@@ -2042,25 +2042,25 @@ std::vector<float> Qwen4MoeSession::forward(const std::vector<int32_t> &ids, int
 // rows, no mRoPE state (checked below); the verify mechanism is per state (forward_batch_verify).
 std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, const ImageInput *image,
                                                   const Qwen4MoeProbe &probe) {
-    STRIX_CHECK(!broken_, "Qwen4MoeSession::forward: an earlier call failed midway; reset() the session first");
-    STRIX_CHECK(!batch.empty() && batch.size() <= (size_t)n_slots(), "Qwen4MoeSession::forward: ", batch.size(),
+    FAF_CHECK(!broken_, "Qwen4MoeSession::forward: an earlier call failed midway; reset() the session first");
+    FAF_CHECK(!batch.empty() && batch.size() <= (size_t)n_slots(), "Qwen4MoeSession::forward: ", batch.size(),
                 " runs, expected 1..", n_slots());
     // A verify awaiting resolution anywhere blocks the session: its replay state (verify_in / ple_hist_buf_ /
     // the projection rows keep_verify_prefix needs) lives in the shared workspaces a forward overwrites.
     for (size_t k = 0; k < seqs_.size(); ++k)
-        STRIX_CHECK(!seqs_[k]->verify_pending, "Qwen4MoeSession::forward: a forward_verify on seq ", k,
+        FAF_CHECK(!seqs_[k]->verify_pending, "Qwen4MoeSession::forward: a forward_verify on seq ", k,
                     " awaits keep_verify / drop_verify - resolve every run of the pending batch before the next forward");
     for (size_t k = 0; k < batch.size(); ++k) {
-        STRIX_CHECK(batch[k].seq >= 0 && batch[k].seq < n_slots(), "Qwen4MoeSession::forward: run ", k, " on seq ",
+        FAF_CHECK(batch[k].seq >= 0 && batch[k].seq < n_slots(), "Qwen4MoeSession::forward: run ", k, " on seq ",
                     batch[k].seq, ", expected 0..", n_slots() - 1);
         for (size_t j = 0; j < k; ++j)
-            STRIX_CHECK(batch[j].seq != batch[k].seq, "Qwen4MoeSession::forward: seq ", batch[k].seq,
+            FAF_CHECK(batch[j].seq != batch[k].seq, "Qwen4MoeSession::forward: seq ", batch[k].seq,
                         " carries two runs (", j, " and ", k, ") - one state runs one row group per forward");
         // keep_verify(seq, .., carry)'s owed token: a run of a state that carries one must start with it (the
         // MTP cycle's rejection sample - the run's rows continue right after the kept prefix with it at row 0).
         const int32_t carry = seqs_[(size_t)batch[k].seq]->verify_carry;
         if (carry != 0)
-            STRIX_CHECK(!batch[k].ids.empty() && batch[k].ids[0] == carry, "Qwen4MoeSession::forward: seq ",
+            FAF_CHECK(!batch[k].ids.empty() && batch[k].ids[0] == carry, "Qwen4MoeSession::forward: seq ",
                         batch[k].seq, " carries token ", carry, " from keep_verify - its run ", k, " of the next "
                         "forward must start with it (its ids[0] is ",
                         batch[k].ids.empty() ? std::string("nothing)") : std::to_string(batch[k].ids[0]) + ")");
@@ -2102,26 +2102,26 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     for (auto &br : batch) {
         Qwen4MoeSeqState &sq = *seqs_[(size_t)br.seq];
         const int64_t Tr = (int64_t)br.ids.size();
-        STRIX_CHECK(Tr >= 1 && (int64_t)all_ids.size() + Tr <= max_tokens_, "Qwen4MoeSession::forward: ", Tr,
+        FAF_CHECK(Tr >= 1 && (int64_t)all_ids.size() + Tr <= max_tokens_, "Qwen4MoeSession::forward: ", Tr,
                     " tokens in a run of a forward of at most ", max_tokens_, " rows");
-        STRIX_CHECK(sq.pos + Tr <= capacity_, "Qwen4MoeSession::forward: positions [", sq.pos, ", ", sq.pos + Tr,
+        FAF_CHECK(sq.pos + Tr <= capacity_, "Qwen4MoeSession::forward: positions [", sq.pos, ", ", sq.pos + Tr,
                     ") exceed the capacity ", capacity_);
-        STRIX_CHECK(br.n_logits >= 0 && br.n_logits <= std::min(Tr, kMaxLogits),
+        FAF_CHECK(br.n_logits >= 0 && br.n_logits <= std::min(Tr, kMaxLogits),
                     "Qwen4MoeSession::forward: n_logits = ", br.n_logits, ", expected 0..", std::min(Tr, kMaxLogits));
         runs.push_back({br.seq, &sq, (int64_t)all_ids.size(), Tr, br.n_logits, sq.pos, sq.pos == 0, 0});
         all_ids.insert(all_ids.end(), br.ids.begin(), br.ids.end());
         nL_total += br.n_logits;
     }
     const int64_t T = (int64_t)all_ids.size();  // the stateless sublayers' row count = every run's rows
-    STRIX_CHECK(nL_total <= kMaxLogits, "Qwen4MoeSession::forward: ", nL_total, " logits rows across ", runs.size(),
+    FAF_CHECK(nL_total <= kMaxLogits, "Qwen4MoeSession::forward: ", nL_total, " logits rows across ", runs.size(),
                 " runs, expected <=", kMaxLogits);
     if (runs.size() > 1) {  // the batch's decode-size row contract (the header's forward_batch: the batch-wide
                             // path choice stays a decode-sized forward, and the kMaxLogits-row logits
                             // workspace (lg_src_) and the saved verify rows cover it)
-        STRIX_CHECK(T <= kMaxLogits, "Qwen4MoeSession::forward: ", T, " rows across ", runs.size(),
+        FAF_CHECK(T <= kMaxLogits, "Qwen4MoeSession::forward: ", T, " rows across ", runs.size(),
                     " runs - a multi-run forward is decode-sized, expected <=", kMaxLogits, " total");
         if (D.ple_layer >= 0)  // the PLE history windows are laid end to end in ple_hist_buf_ [S + rows]
-            STRIX_CHECK((int64_t)runs.size() * ((D.ple_taps - 1) * D.ple_dil) + T <=
+            FAF_CHECK((int64_t)runs.size() * ((D.ple_taps - 1) * D.ple_dil) + T <=
                             (D.ple_taps - 1) * D.ple_dil + max_tokens_,
                         "Qwen4MoeSession::forward: ", runs.size(), " runs x the PLE state window + ", T,
                         " rows exceed the history buffer's ", (D.ple_taps - 1) * D.ple_dil + max_tokens_);
@@ -2130,20 +2130,20 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     const int64_t mask_rows = mask_rows_, mask_words = mask_words_;
     const int64_t bias_n = bias_n_, bias_rows_end = bias_rows_end_;
     cand_n_valid_ = 0, mask_rows_ = 0, mask_words_ = 0, bias_n_ = 0, bias_rows_end_ = 0;
-    STRIX_CHECK(mask_rows == 0 || (cand_n_valid > 0 && mask_rows == nL_total), "Qwen4MoeSession::forward: ",
+    FAF_CHECK(mask_rows == 0 || (cand_n_valid > 0 && mask_rows == nL_total), "Qwen4MoeSession::forward: ",
                 mask_rows, " structured-output mask rows for a forward of ", nL_total, " logits rows");
-    STRIX_CHECK(bias_n == 0 || (cand_n_valid > 0 && bias_rows_end <= nL_total), "Qwen4MoeSession::forward: ",
+    FAF_CHECK(bias_n == 0 || (cand_n_valid > 0 && bias_rows_end <= nL_total), "Qwen4MoeSession::forward: ",
                 "logit bias rows up to ", bias_rows_end, " for a forward of ", nL_total, " logits rows");
-    STRIX_TRACE_RANGE(std::string(batch.size() == 1 && runs[0].sq->gdn_to_spare ? "verify"
+    FAF_TRACE_RANGE(std::string(batch.size() == 1 && runs[0].sq->gdn_to_spare ? "verify"
                                 : T == 1 ? "decode" : "prefill") + " T=" + std::to_string(T) +
                       " runs=" + std::to_string(batch.size()));
-    STRIX_TRACE_STAGE(stage);
-    STRIX_TRACE_SET(stage, "embed");
+    FAF_TRACE_STAGE(stage);
+    FAF_TRACE_SET(stage, "embed");
     if (runs.size() > 1) {  // the batch's decode-size scalar contract (see the header's forward_batch)
-        STRIX_CHECK(image == nullptr, "Qwen4MoeSession::forward: ", runs.size(),
+        FAF_CHECK(image == nullptr, "Qwen4MoeSession::forward: ", runs.size(),
                     " runs and an image forward - image rows run alone (vision's one-forward-one-image contract)");
         for (const Run &r : runs)
-            STRIX_CHECK(r.sq->pending3.empty(),
+            FAF_CHECK(r.sq->pending3.empty(),
                         "Qwen4MoeSession::forward: run on seq ", r.seq,
                         " carries in-flight mRoPE 3D positions - a multi-run forward is scalar positions only");
     }
@@ -2154,29 +2154,29 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     const VisionTower *tower = nullptr;
     if (image != nullptr) {
         const char *ifn = "Qwen4MoeSession::forward(image)";
-        STRIX_CHECK(m_.has_vision(), ifn, ": the model was loaded without a vision tower - construct "
+        FAF_CHECK(m_.has_vision(), ifn, ": the model was loaded without a vision tower - construct "
                     "Qwen4MoeModel with the vision.faf path to enable image input");
         tower = &m_.vision();
-        STRIX_CHECK(image->grid_t == 1, ifn, ": grid_t = ", image->grid_t, ", expected 1 (a single image; "
+        FAF_CHECK(image->grid_t == 1, ifn, ": grid_t = ", image->grid_t, ", expected 1 (a single image; "
                     "the tower runs one temporal segment)");
-        STRIX_CHECK(image->grid_h >= tower->dims().merge && image->grid_w >= tower->dims().merge &&
+        FAF_CHECK(image->grid_h >= tower->dims().merge && image->grid_w >= tower->dims().merge &&
                         image->grid_h % tower->dims().merge == 0 && image->grid_w % tower->dims().merge == 0,
                     ifn, ": grid ", image->grid_h, "x", image->grid_w, ", expected multiples of the merge "
                     "side ", tower->dims().merge);
         const int64_t np = image->grid_h * image->grid_w;
-        STRIX_CHECK(np <= kernels::kMaxVisionSeq, ifn, ": ", np, " patches exceeds the dense-attention cap ",
+        FAF_CHECK(np <= kernels::kMaxVisionSeq, ifn, ": ", np, " patches exceeds the dense-attention cap ",
                     kernels::kMaxVisionSeq);
-        STRIX_CHECK((int64_t)image->pixel_values.size() == np * tower->dims().patch_in, ifn, ": ",
+        FAF_CHECK((int64_t)image->pixel_values.size() == np * tower->dims().patch_in, ifn, ": ",
                     image->pixel_values.size(), " pixel values, expected ", np, " patches x ",
                     tower->dims().patch_in, " columns");
-        STRIX_CHECK(batch[0].seq >= 0 && batch[0].seq < n_slots(), ifn, ": an image forward on seq ", batch[0].seq,
+        FAF_CHECK(batch[0].seq >= 0 && batch[0].seq < n_slots(), ifn, ": an image forward on seq ", batch[0].seq,
                     ", expected seq in 0..", n_slots() - 1);
-        STRIX_CHECK(!runs[0].sq->pending3.empty(), ifn, ": an image forward carries its set_positions triples (the "
+        FAF_CHECK(!runs[0].sq->pending3.empty(), ifn, ": an image forward carries its set_positions triples (the "
                     "image rows' (t,h,w) section positions) - set them first");
-        STRIX_CHECK((int64_t)runs[0].sq->pending3.size() / 3 == T, ifn, ": set_positions holds ",
+        FAF_CHECK((int64_t)runs[0].sq->pending3.size() / 3 == T, ifn, ": set_positions holds ",
                     runs[0].sq->pending3.size() / 3, " rows, this forward runs ", T);
         const int64_t n_img = std::count(ids.begin(), ids.end(), kQwen4MoeVisionImageTokenId);
-        STRIX_CHECK(n_img == np / (tower->dims().merge * tower->dims().merge), ifn, ": ids carry ", n_img,
+        FAF_CHECK(n_img == np / (tower->dims().merge * tower->dims().merge), ifn, ": ids carry ", n_img,
                     " image_token_id rows (", kQwen4MoeVisionImageTokenId, "), the image produces ", np, " patches / ",
                     tower->dims().merge * tower->dims().merge, " = ",
                     np / (tower->dims().merge * tower->dims().merge), " merged rows - expand the placeholder "
@@ -2192,7 +2192,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     for (Run &r : runs) {
         Qwen4MoeSeqState &sq = *r.sq;
         if (!sq.pending3.empty()) {
-            STRIX_CHECK((int64_t)sq.pending3.size() / 3 == r.Tr, "Qwen4MoeSession::forward: set_positions holds ",
+            FAF_CHECK((int64_t)sq.pending3.size() / 3 == r.Tr, "Qwen4MoeSession::forward: set_positions holds ",
                         sq.pending3.size() / 3, " rows, its run forwards ", r.Tr, " - the triples cover exactly one forward");
             // The history holds rows [sq.pos3_start, sq.pos); a text-only prefix needs no rows (their triples are
             // the scalar rope_pos values), so the first interleaved forward starts the history at its own row 0.
@@ -2240,7 +2240,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     const ProbeType pt = act == Act::F32 ? ProbeType::F32 : ProbeType::BF16;
     auto show = [&](const std::string &name, const void *dev, int64_t cols, ProbeType type) {
         if (!probe) return;
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "before probe '", name, "'");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream_), "before probe '", name, "'");
         probe(name, dev, T, cols, type);
     };
     // inv_ready: inv_ already holds X's inverse RMS (the preceding injection was hc_inject_inv). xb: the streams
@@ -2249,7 +2249,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         PrefillSpanGuard pg(prof, PrefillProfiler::kHcMix);
         float *w_in = inject ? w_in_.get() : nullptr;
         uint8_t *X = xb ? xb : x_.get();
-        STRIX_CHECK((hc.down.bits == 4 || hc.down.bits == 8) && (hc.up.bits == 4 || hc.up.bits == 8),
+        FAF_CHECK((hc.down.bits == 4 || hc.down.bits == 8) && (hc.up.bits == 4 || hc.up.bits == 8),
                     "Qwen4MoeSession: HC weights not loaded (down Q", hc.down.bits, ", up Q", hc.up.bits, ")");
         if (wmma && T >= kWmmaMinTokens) {  // the prefill path on the matrix units (kernels/hc_wmma)
             float *ws = hc_ws_.get();
@@ -2420,7 +2420,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     prof.begin("qwen4moe", T, stream_);
     // Embedding, written straight into all 4 streams (one launch over every run's rows). all_ids is pageable, not
     // pinned: a pinned buffer here would need an event gate before its next write (the gfx1151 pinned-reuse hazard).
-    STRIX_HIP_CHECK(hipMemcpyAsync(ids_.get(), all_ids.data(), (size_t)T * 4, hipMemcpyHostToDevice, stream_),
+    FAF_HIP_CHECK(hipMemcpyAsync(ids_.get(), all_ids.data(), (size_t)T * 4, hipMemcpyHostToDevice, stream_),
                     "uploading ", T, " token ids");
     kernels::reset_embedding_error(emb_err_.get(), stream_);
     if (m_.is_embed_q8()) {
@@ -2437,7 +2437,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     for (int64_t i = 0; i < D.layers; ++i) {
         const Qwen4MoeModel::Layer &l = m_.layer(i);
         const std::string L = "L" + std::to_string(i) + ".";
-        if (i == D.ple_layer) STRIX_TRACE_SET(stage, "L" + std::to_string(i) + " ple");
+        if (i == D.ple_layer) FAF_TRACE_SET(stage, "L" + std::to_string(i) + " ple");
         if (i == D.ple_layer) {
             // n-gram rows (gathered on the host since the forward started), key|value projection, gate + conv into X.
             show(L + "ple_in", x_.get(), n4, pt);
@@ -2462,7 +2462,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
             join_wait(ple_ready, T, nullptr);
             {
                 PrefillSpanGuard pg(prof, PrefillProfiler::kPleH2D);
-                STRIX_HIP_CHECK(hipMemcpyAsync(ple_e_.get(), ple_host_[ple_buf].get(), (size_t)(T * D.ple_e) * e,
+                FAF_HIP_CHECK(hipMemcpyAsync(ple_e_.get(), ple_host_[ple_buf].get(), (size_t)(T * D.ple_e) * e,
                                                hipMemcpyHostToDevice, stream_),
                                 "uploading PLE rows");
             }
@@ -2507,7 +2507,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         }
 
         if (i == D.ple_layer) inv_ready = false;  // the PLE changed X after the last injection
-        STRIX_TRACE_SET(stage, "L" + std::to_string(i) + (D.is_attention[(size_t)i] ? " attn" : " gdn"));
+        FAF_TRACE_SET(stage, "L" + std::to_string(i) + (D.is_attention[(size_t)i] ? " attn" : " gdn"));
         hc_mix(l.hc_attn, true, inv_ready);
         show(L + "attn_in", u_.get(), D.d, pt);
         show(L + "attn_w_in", w_in_.get(), D.H, ProbeType::F32);
@@ -2521,7 +2521,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
             if (!direct_verify_rows)
                 for (Run &r : runs)
                     if (r.sq->gdn_to_spare && r.Tr > 1)
-                        STRIX_HIP_CHECK(hipMemcpyAsync(r.sq->verify_in[(size_t)i].get(),
+                        FAF_HIP_CHECK(hipMemcpyAsync(r.sq->verify_in[(size_t)i].get(),
                                                        gp + (size_t)(r.base * D.gstride) * e,
                                                        (size_t)(r.Tr * D.gstride) * e, hipMemcpyDeviceToDevice, stream_),
                                         "Qwen4MoeSession::forward: the batched verify's in_proj rows");
@@ -2718,7 +2718,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
                     const int64_t rows = kernels::kv8_exact_from(r.p + r.Tr - 1);
                     if (!(wmma_attn && q8 && rows > 0 && kv8_stage_pays(r.Tr, keys_per_query, rows))) return;
                     PrefillSpanGuard pg(prof, PrefillProfiler::kKvDequant);
-                    STRIX_CHECK(kv8_stage_.size() >= (size_t)(2 * kv8_cap_ * W) * 2, "Qwen4MoeSession::forward: ",
+                    FAF_CHECK(kv8_stage_.size() >= (size_t)(2 * kv8_cap_ * W) * 2, "Qwen4MoeSession::forward: ",
                                 "8-bit staging buffer of ", kv8_stage_.size(), " bytes for a ", r.Tr, "-token forward");
                     uint8_t *sk = kv8_stage_.get(), *sv = sk + (size_t)(kv8_cap_ * W) * 2;
                     kernels::kv8_dequant(kv8.store, kKvPageSize, W, 0, rows, sk, sv, act, true, stream_, bt,
@@ -2798,12 +2798,12 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         uint32_t *const l_expert_err = expert_err_.get() + (size_t)i * 3;
         const bool fused_strip_router = fuse_inv && wmma && T >= 2048;
         if (fused_strip_router) {
-            STRIX_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
+            FAF_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
             hc_inject_and_mix(l.hc_mlp, true, l.router, sep, l_router_err);
             inv_ready = true;
         } else {
             inv_ready = inject_y();
-            STRIX_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
+            FAF_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
             hc_mix(l.hc_mlp, true, inv_ready);
         }
         show(L + "mlp_in", u_.get(), D.d, pt);
@@ -2818,12 +2818,12 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         const bool overlap_shared = sep && !probe && fused_gather && T <= 64 && sh_stream_ != nullptr &&
                                     l.shared_gate_up.bits != 10 && l.shared_down.bits != 10;
         if (overlap_shared) {
-            STRIX_HIP_CHECK(hipEventRecord(sh_start_ev_, stream_), "sh_start_ev record");
-            STRIX_HIP_CHECK(hipStreamWaitEvent(sh_stream_, sh_start_ev_, 0), "sh_stream wait start");
+            FAF_HIP_CHECK(hipEventRecord(sh_start_ev_, stream_), "sh_start_ev record");
+            FAF_HIP_CHECK(hipStreamWaitEvent(sh_stream_, sh_start_ev_, 0), "sh_stream wait start");
             lin_s(u_.get(), l.shared_gate_up, gu_.get(), T, act, sh_stream_);
             kernels::swiglu(gu_.get(), sh_hh_.get(), T, D.inter, act, sh_stream_);
             lin_s(sh_hh_.get(), l.shared_down, sh_y_.get(), T, act, sh_stream_);
-            STRIX_HIP_CHECK(hipEventRecord(sh_done_ev_, sh_stream_), "sh_done_ev record");
+            FAF_HIP_CHECK(hipEventRecord(sh_done_ev_, sh_stream_), "sh_done_ev record");
         }
         // Router: logits FP32, 512 routed + the shared gate in one [T, 513] output; prefill-sized
         // forwards on the matrix units (exact BF16 products, FP32 sums - only the summation order differs).
@@ -2897,7 +2897,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
                 kernels::swiglu(gu_.get(), hh_.get(), T * A, D.inter, act, stream_);
             }
             if (overlap_shared && fold_shared) {
-                STRIX_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "stream wait sh_done (fold)");
+                FAF_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "stream wait sh_done (fold)");
             }
             kernels::linear_qw_experts_combine_grouped(hh_.get(), l.down, Estack, route_ids_.get(), route_coef_.get(),
                                                        group_ws_.get(), group_ws_bytes_, group_partial_.get(), T, A,
@@ -2922,7 +2922,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         }
         show(L + "experts_h", hh_.get(), A * D.inter, h_f16 ? ProbeType::F16 : pt);  // the routed experts' down input, T rows of A slots
         if (overlap_shared && !fold_shared) {
-            STRIX_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "stream wait sh_done");
+            FAF_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "stream wait sh_done");
         } else if (sep && !fold_shared && !overlap_shared) {
             shared_expert();  // then y += sigmoid(its gate logit) * its output
         }
@@ -2948,7 +2948,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     // Indexer tails: every attention layer wrote tail_out = the other buffer this call, per run.
     for (Run &r : runs) r.sq->tail_cur = 1 - r.sq->tail_cur;
 
-    STRIX_TRACE_SET(stage, "head");
+    FAF_TRACE_SET(stage, "head");
     hc_mix(m_.final_mix(), false, inv_ready);
     show("final_mixed", u_.get(), D.d, pt);
     // The logits rows: each run's last nL rows. One run whose rows end the batch (today's serving, and every
@@ -2963,7 +2963,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     } else if (nL_total > 0) {
         for (const Run &r : runs) {
             if (r.nL == 0) continue;
-            STRIX_HIP_CHECK(hipMemcpyAsync(lg_src_.get() + (size_t)(lrow * D.d) * e,
+            FAF_HIP_CHECK(hipMemcpyAsync(lg_src_.get() + (size_t)(lrow * D.d) * e,
                                            at(u_, (r.base + r.Tr - r.nL) * D.d), (size_t)(r.nL * D.d) * e,
                                            hipMemcpyDeviceToDevice, stream_),
                             "Qwen4MoeSession::forward: logits-row compaction");
@@ -2997,18 +2997,18 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         if (cands) {
             auto *cd = reinterpret_cast<kernels::LogitCand *>(cand_dev_.get());
             if (mask_rows > 0) {
-                STRIX_HIP_CHECK(hipMemcpyAsync(mask_dev_.get(), mask_host_.get(), (size_t)(mask_rows * mask_words) * 4,
+                FAF_HIP_CHECK(hipMemcpyAsync(mask_dev_.get(), mask_host_.get(), (size_t)(mask_rows * mask_words) * 4,
                                                hipMemcpyHostToDevice, stream_),
                                 "Qwen4MoeSession::forward: structured-output masks upload");
-                STRIX_HIP_CHECK(hipEventRecord(mask_uploaded_, stream_), "Qwen4MoeSession::forward: mask upload event");
+                FAF_HIP_CHECK(hipEventRecord(mask_uploaded_, stream_), "Qwen4MoeSession::forward: mask upload event");
                 mask_upload_recorded_ = true;
             }
             if (bias_n > 0) {
-                STRIX_HIP_CHECK(hipMemcpyAsync(bias_dev_.get(), bias_host_.get(),
+                FAF_HIP_CHECK(hipMemcpyAsync(bias_dev_.get(), bias_host_.get(),
                                                (size_t)bias_n * sizeof(kernels::LogitBiasEntry), hipMemcpyHostToDevice,
                                                stream_),
                                 "Qwen4MoeSession::forward: logit bias upload");
-                STRIX_HIP_CHECK(hipEventRecord(bias_uploaded_, stream_), "Qwen4MoeSession::forward: logit bias upload event");
+                FAF_HIP_CHECK(hipEventRecord(bias_uploaded_, stream_), "Qwen4MoeSession::forward: logit bias upload event");
                 bias_upload_recorded_ = true;
                 kernels::logits_bias(logits_.get(), n_logits, D.vocab, bias_dev_.get(), bias_n, stream_);
             }
@@ -3036,8 +3036,8 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         const int64_t mtp_k_offset = 0;
         const int64_t mtp_v_offset = D.hkv * hd;
         const int64_t mtp_idx_k_offset = (D.idx_col + D.idx_h * D.idx_d) - mtp_row0;
-        STRIX_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0, "MTP catch-up offsets invalid");
-        STRIX_CHECK(mtp_row0 + mtp_qkv_stride == D.astride, "MTP qkv slice bounds mismatch");
+        FAF_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0, "MTP catch-up offsets invalid");
+        FAF_CHECK(mtp_row0 + mtp_qkv_stride == D.astride, "MTP qkv slice bounds mismatch");
         lin(u_.get(), slice_rows(ml.qkv, mtp_row0, mtp_qkv_stride), proj_.get(), T, act);
         const int64_t page_stride = (int64_t)kv_pool_->page_bytes();
         for (Run &r : runs) {
@@ -3057,7 +3057,7 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
                                     m_.inv_freq(), D.rot, kv_pool_->mtp_bk_base(), kKvPageQsaBlocks, act, stream_,
                                     m_.rope_scale(), mk_block_, sq.rope_delta, bt, page_stride);
             sq.mtp_tail_cur = 1 - sq.mtp_tail_cur;
-            STRIX_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), at(x_, (r.base + r.Tr - 1) * n4), (size_t)n4 * e,
+            FAF_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), at(x_, (r.base + r.Tr - 1) * n4), (size_t)n4 * e,
                                            hipMemcpyDeviceToDevice, stream_),
                             "MTP previous streams");
         }
@@ -3074,19 +3074,19 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
 }std::vector<float> Qwen4MoeSession::forward_verify(const std::vector<int32_t> &ids, int64_t n_logits,
                                                    const std::vector<int64_t> &pos3) {
     const int64_t pending = pending_verify_seq();
-    STRIX_CHECK(pending < 0, "Qwen4MoeSession::forward_verify: a forward_verify on seq ", pending,
+    FAF_CHECK(pending < 0, "Qwen4MoeSession::forward_verify: a forward_verify on seq ", pending,
                 " awaits keep_verify / drop_verify");
-    STRIX_CHECK(!broken_, "Qwen4MoeSession::forward_verify: an earlier call failed midway; reset() the session first");
+    FAF_CHECK(!broken_, "Qwen4MoeSession::forward_verify: an earlier call failed midway; reset() the session first");
     // mRoPE: the verify's rows go through the same pending path as a forward's (set_positions validates them);
     // the forward below appends them (and materializes the scalar ones) to the history, and keep / drop
     // finalize or truncate it. A scalar verify with an interleaved span pending would silently drop it - refused.
-    STRIX_CHECK(pos3.empty() || (int64_t)pos3.size() / 3 == (int64_t)ids.size(),
+    FAF_CHECK(pos3.empty() || (int64_t)pos3.size() / 3 == (int64_t)ids.size(),
                 "Qwen4MoeSession::forward_verify: pos3 has ", pos3.size() / 3, " rows, the verify runs ",
                 ids.size(), " - one triple per row");
     if (!pos3.empty()) set_positions(pos3);
-    else STRIX_CHECK(st().pending3.empty(), "Qwen4MoeSession::forward_verify: scalar verify while set_positions holds ",
+    else FAF_CHECK(st().pending3.empty(), "Qwen4MoeSession::forward_verify: scalar verify while set_positions holds ",
                      st().pending3.size() / 3, " interleaved rows - pass them as pos3, or clear first");
-    STRIX_CHECK((int64_t)ids.size() <= kMaxLogits, "Qwen4MoeSession::forward_verify: ", ids.size(), " tokens, expected <= ",
+    FAF_CHECK((int64_t)ids.size() <= kMaxLogits, "Qwen4MoeSession::forward_verify: ", ids.size(), " tokens, expected <= ",
                 kMaxLogits, " (the saved rows for keep_verify_prefix)");
     verify_prep(st());
     st().verify_ids = ids;
@@ -3160,18 +3160,18 @@ void Qwen4MoeSession::verify_prep(Qwen4MoeSeqState &sq) {
 std::vector<float> Qwen4MoeSession::forward_batch_verify(std::vector<BatchRun> &runs) {
     const char *fn = "Qwen4MoeSession::forward_batch_verify";
     const int64_t pending = pending_verify_seq();
-    STRIX_CHECK(pending < 0, fn, ": a forward_verify on seq ", pending, " awaits keep_verify / drop_verify - "
+    FAF_CHECK(pending < 0, fn, ": a forward_verify on seq ", pending, " awaits keep_verify / drop_verify - "
                 "resolve the pending batch first");
-    STRIX_CHECK(!broken_, fn, ": an earlier call failed midway; reset() the session first");
-    STRIX_CHECK(!runs.empty() && runs.size() <= (size_t)n_slots(), fn, ": ", runs.size(), " runs, expected 1..",
+    FAF_CHECK(!broken_, fn, ": an earlier call failed midway; reset() the session first");
+    FAF_CHECK(!runs.empty() && runs.size() <= (size_t)n_slots(), fn, ": ", runs.size(), " runs, expected 1..",
                 n_slots());
     for (size_t k = 0; k < runs.size(); ++k) {
-        STRIX_CHECK(runs[k].seq >= 0 && runs[k].seq < n_slots(), fn, ": run ", k, " on seq ", runs[k].seq,
+        FAF_CHECK(runs[k].seq >= 0 && runs[k].seq < n_slots(), fn, ": run ", k, " on seq ", runs[k].seq,
                     ", expected 0..", n_slots() - 1);
         for (size_t j = 0; j < k; ++j)
-            STRIX_CHECK(runs[j].seq != runs[k].seq, fn, ": seq ", runs[k].seq, " carries two runs (", j,
+            FAF_CHECK(runs[j].seq != runs[k].seq, fn, ": seq ", runs[k].seq, " carries two runs (", j,
                         " and ", k, ")");
-        STRIX_CHECK((int64_t)runs[k].ids.size() <= kMaxLogits, fn, ": run ", k, " has ", runs[k].ids.size(),
+        FAF_CHECK((int64_t)runs[k].ids.size() <= kMaxLogits, fn, ": run ", k, " has ", runs[k].ids.size(),
                     " rows, expected <=", kMaxLogits, " (the saved rows for keep_verify)");
         // (forward_batch checks the row budget, the capacity, and the scalar / no-image multi-run contract)
     }
@@ -3209,7 +3209,7 @@ std::vector<float> Qwen4MoeSession::forward_batch_verify(std::vector<BatchRun> &
 }
 
 void Qwen4MoeSession::keep_verify() {
-    STRIX_CHECK(st().verify_pending, "Qwen4MoeSession::keep_verify: no forward_verify to keep");
+    FAF_CHECK(st().verify_pending, "Qwen4MoeSession::keep_verify: no forward_verify to keep");
     keep_verify_full(st());
 }
 
@@ -3224,24 +3224,24 @@ void Qwen4MoeSession::keep_verify_full(Qwen4MoeSeqState &sq) {
 }
 
 void Qwen4MoeSession::drop_verify() {
-    STRIX_CHECK(st().verify_pending, "Qwen4MoeSession::drop_verify: no forward_verify to drop");
+    FAF_CHECK(st().verify_pending, "Qwen4MoeSession::drop_verify: no forward_verify to drop");
     drop_verify_seq(st());
 }
 
 // The batched resolution's none-kept: seq's rows never happened, its states roll back to before the verify
 // (the other runs of the batch resolve on their own - their acceptance differs).
 void Qwen4MoeSession::drop_verify(int seq) {
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::drop_verify: seq ", seq, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::drop_verify: seq ", seq, ", expected 0..",
                 n_slots() - 1);
     Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
-    STRIX_CHECK(sq.verify_pending, "Qwen4MoeSession::drop_verify: seq ", seq, " has no pending verify");
+    FAF_CHECK(sq.verify_pending, "Qwen4MoeSession::drop_verify: seq ", seq, " has no pending verify");
     drop_verify_seq(sq);
 }
 
 void Qwen4MoeSession::drop_verify_seq(Qwen4MoeSeqState &sq) {
     copy_state(sq.ple_state_kept, sq.ple_state, stream_, "PLE conv state");
     copy_state(sq.mtp_prev_kept, sq.mtp_prev, stream_, "MTP previous streams");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::drop_verify");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::drop_verify");
     sq.pos = sq.verify_pos, sq.tail_cur = sq.verify_tail_cur, sq.mtp_tail_cur = sq.verify_mtp_tail_cur,
         sq.ple_hist = sq.verify_hist;
     truncate_rows(sq, sq.pos);
@@ -3265,16 +3265,16 @@ void Qwen4MoeSession::drop_verify_seq(Qwen4MoeSeqState &sq) {
 // the run's PLE rows reach it through prefetch_ple as today). The last resolution frees the session.
 void Qwen4MoeSession::keep_verify(int seq, int64_t rows, int32_t carry) {
     const char *fn = "Qwen4MoeSession::keep_verify";
-    STRIX_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
-    STRIX_CHECK(carry >= 0 && carry < m_.dims().vocab, fn, ": carried token ", carry, ", expected 0..",
+    FAF_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
+    FAF_CHECK(carry >= 0 && carry < m_.dims().vocab, fn, ": carried token ", carry, ", expected 0..",
                 m_.dims().vocab - 1, " (0: the caller forwards nothing)");
     Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
-    STRIX_CHECK(sq.verify_pending, fn, ": seq ", seq, " has no pending verify");
+    FAF_CHECK(sq.verify_pending, fn, ": seq ", seq, " has no pending verify");
     const int64_t R = sq.verify_rows;
-    STRIX_CHECK(R >= 1, fn, ": seq ", seq, "'s pending verify recorded ", R, " rows (internal)");
-    STRIX_CHECK(rows >= 1 && rows <= R, fn, ": keep ", rows, " rows of seq ", seq, "'s ", R,
+    FAF_CHECK(R >= 1, fn, ": seq ", seq, "'s pending verify recorded ", R, " rows (internal)");
+    FAF_CHECK(rows >= 1 && rows <= R, fn, ": keep ", rows, " rows of seq ", seq, "'s ", R,
                 "-row verify, expected 1..", R, " (none: drop_verify)");
-    STRIX_CHECK(sq.pending3.empty(), fn, ": seq ", seq, "'s set_positions holds ", sq.pending3.size() / 3,
+    FAF_CHECK(sq.pending3.empty(), fn, ": seq ", seq, "'s set_positions holds ", sq.pending3.size() / 3,
                 " interleaved rows while a verify is pending - resolve the verify first");
     if (rows < R)
         keep_verify_prefix_seq(sq, rows);
@@ -3298,16 +3298,16 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
             drop_verify(r.seq);
             continue;
         }
-        STRIX_CHECK(r.seq >= 0 && r.seq < n_slots(), fn, ": seq ", r.seq, ", expected 0..", n_slots() - 1);
-        STRIX_CHECK(r.carry >= 0 && r.carry < D.vocab, fn, ": carried token ", r.carry, ", expected 0..",
+        FAF_CHECK(r.seq >= 0 && r.seq < n_slots(), fn, ": seq ", r.seq, ", expected 0..", n_slots() - 1);
+        FAF_CHECK(r.carry >= 0 && r.carry < D.vocab, fn, ": carried token ", r.carry, ", expected 0..",
                     D.vocab - 1);
         Qwen4MoeSeqState &sq = *seqs_[(size_t)r.seq];
-        STRIX_CHECK(sq.verify_pending, fn, ": seq ", r.seq, " has no pending verify");
+        FAF_CHECK(sq.verify_pending, fn, ": seq ", r.seq, " has no pending verify");
         const int64_t R = sq.verify_rows;
-        STRIX_CHECK(R >= 1, fn, ": seq ", r.seq, "'s pending verify recorded ", R, " rows (internal)");
-        STRIX_CHECK(r.rows >= 1 && r.rows <= R, fn, ": keep ", r.rows, " rows of seq ", r.seq, "'s ", R,
+        FAF_CHECK(R >= 1, fn, ": seq ", r.seq, "'s pending verify recorded ", R, " rows (internal)");
+        FAF_CHECK(r.rows >= 1 && r.rows <= R, fn, ": keep ", r.rows, " rows of seq ", r.seq, "'s ", R,
                     "-row verify, expected 1..", R);
-        STRIX_CHECK(sq.pending3.empty(), fn, ": seq ", r.seq, "'s set_positions holds ", sq.pending3.size() / 3,
+        FAF_CHECK(sq.pending3.empty(), fn, ": seq ", r.seq, "'s set_positions holds ", sq.pending3.size() / 3,
                     " interleaved rows while a verify is pending - resolve the verify first");
         if (r.rows == R) {
             keep_verify_full(sq);
@@ -3336,7 +3336,7 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
                 const int64_t mtp_row0 = D.hq * 2 * D.hd;
                 const int64_t mtp_qkv_stride = D.astride - mtp_row0;
                 const int64_t mtp_idx_k_offset = (D.idx_col + D.idx_h * D.idx_d) - mtp_row0;
-                STRIX_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0,
+                FAF_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0,
                             "MTP keep_verify_batch offsets invalid");
                 for (int k = 0; k < cnt; ++k) {
                     const KeepRun &r = prefix_batch[off + (size_t)k];
@@ -3350,7 +3350,7 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
                                             m_.inv_freq(), D.rot, kv_pool_->mtp_bk_base(), kKvPageQsaBlocks, act, stream_,
                                             m_.rope_scale(), mk_block_, sq.rope_delta, sq.d_block_table.get(),
                                             page_stride);
-                    STRIX_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), x_.get() + (size_t)((rbase + r.rows - 1) * n4) * e,
+                    FAF_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), x_.get() + (size_t)((rbase + r.rows - 1) * n4) * e,
                                                    (size_t)n4 * e, hipMemcpyDeviceToDevice, stream_),
                                     "Qwen4MoeSession::keep_verify_batch: MTP previous streams");
                 }
@@ -3404,7 +3404,7 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
                 const int64_t p0 = sq.verify_pos;
                 if (D.ple_layer >= 0) {
                     const int64_t S = (D.ple_taps - 1) * D.ple_dil;
-                    STRIX_HIP_CHECK(hipMemcpyAsync(sq.ple_state.get(),
+                    FAF_HIP_CHECK(hipMemcpyAsync(sq.ple_state.get(),
                                                    ple_hist_buf_.get() + (size_t)((sq.verify_ple_wbase + r.rows) * n4) * e,
                                                    (size_t)(S * n4) * e, hipMemcpyDeviceToDevice, stream_),
                                     "Qwen4MoeSession::keep_verify_batch: PLE state");
@@ -3434,11 +3434,11 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
 }
 
 void Qwen4MoeSession::keep_verify_prefix(int64_t rows) {
-    STRIX_CHECK(st().verify_pending, "Qwen4MoeSession::keep_verify_prefix: no forward_verify pending");
+    FAF_CHECK(st().verify_pending, "Qwen4MoeSession::keep_verify_prefix: no forward_verify pending");
     const int64_t T = (int64_t)st().verify_ids.size();
-    STRIX_CHECK(rows >= 1 && rows < T, "Qwen4MoeSession::keep_verify_prefix: keep ", rows, " rows of a ", T,
+    FAF_CHECK(rows >= 1 && rows < T, "Qwen4MoeSession::keep_verify_prefix: keep ", rows, " rows of a ", T,
                 "-row verify, expected 1..", T - 1, " (all of them: keep_verify; none: drop_verify)");
-    STRIX_CHECK(st().pending3.empty(), "Qwen4MoeSession::keep_verify_prefix: set_positions holds ", st().pending3.size() / 3,
+    FAF_CHECK(st().pending3.empty(), "Qwen4MoeSession::keep_verify_prefix: set_positions holds ", st().pending3.size() / 3,
                 " interleaved rows while a verify is pending - resolve the verify first");
     keep_verify_prefix_seq(st(), rows);
 }
@@ -3466,7 +3466,7 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
         const int64_t mtp_row0 = D.hq * 2 * D.hd;
         const int64_t mtp_qkv_stride = D.astride - mtp_row0;
         const int64_t mtp_idx_k_offset = (D.idx_col + D.idx_h * D.idx_d) - mtp_row0;
-        STRIX_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0, "MTP keep_verify_prefix offsets invalid");
+        FAF_CHECK(mtp_row0 > 0 && mtp_qkv_stride > 0 && mtp_idx_k_offset >= 0, "MTP keep_verify_prefix offsets invalid");
         const int64_t page_stride = (int64_t)kv_pool_->page_bytes();
         kernels::qsa_block_keys(proj_.get() + (size_t)(rbase * mtp_qkv_stride + mtp_idx_k_offset) * e,
                                 mtp_qkv_stride, rows, p0,
@@ -3474,7 +3474,7 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
                                 sq.tail_mtp[1 - sq.verify_mtp_tail_cur].get(), D.idx_d, ml.idx_k_norm, D.eps, m_.inv_freq(),
                                 D.rot, kv_pool_->mtp_bk_base(), kKvPageQsaBlocks, act, stream_, m_.rope_scale(),
                                 mk_block_, sq.rope_delta, sq.d_block_table.get(), page_stride);
-        STRIX_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), x_.get() + (size_t)((rbase + rows - 1) * n4) * e,
+        FAF_HIP_CHECK(hipMemcpyAsync(sq.mtp_prev.get(), x_.get() + (size_t)((rbase + rows - 1) * n4) * e,
                                        (size_t)n4 * e, hipMemcpyDeviceToDevice, stream_),
                         "Qwen4MoeSession::keep_verify_prefix: MTP previous streams");
     }
@@ -3532,13 +3532,13 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
         // end to end in ple_hist_buf_ (the batched forward's order), so sq.verify_ple_wbase is this state's window
         // start (0 for a single-sequence verify). The state after row rows - 1 is its window rows [rows, rows + S).
         const int64_t S = (D.ple_taps - 1) * D.ple_dil;
-        STRIX_HIP_CHECK(hipMemcpyAsync(sq.ple_state.get(),
+        FAF_HIP_CHECK(hipMemcpyAsync(sq.ple_state.get(),
                                        ple_hist_buf_.get() + (size_t)((sq.verify_ple_wbase + rows) * n4) * e,
                                        (size_t)(S * n4) * e, hipMemcpyDeviceToDevice, stream_),
                         "Qwen4MoeSession::keep_verify_prefix: PLE state");
     }
     if (mk_block_.pos3 != nullptr) {
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::keep_verify_prefix");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4MoeSession::keep_verify_prefix");
     }
     // The n-gram history: the one before the verify, advanced over the kept ids.
     PleHistory h = sq.verify_hist;
@@ -3554,7 +3554,7 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
     // otherwise sit at sequence indices the next forward overwrites with different tokens (and triples).
     if (!sq.pos3_host.empty()) {
         const int64_t keep_len = sq.pos - sq.pos3_start;
-        STRIX_CHECK(keep_len >= 0 && keep_len * 3 <= (int64_t)sq.pos3_host.size(),
+        FAF_CHECK(keep_len >= 0 && keep_len * 3 <= (int64_t)sq.pos3_host.size(),
                     "Qwen4MoeSession::keep_verify_prefix: keeping ", sq.pos, " sequence rows from a history of [",
                     sq.pos3_start, ", ", sq.pos3Hend(), ") - internal mismatch");
         sq.pos3_host.resize((size_t)(keep_len * 3));
@@ -3571,17 +3571,17 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
 
 void Qwen4MoeSession::set_ablit(const AblitSpec &spec) {
     const Qwen4MoeDims &D = m_.dims();
-    STRIX_CHECK(spec.hidden == D.d, "Qwen4MoeSession::set_ablit: spec hidden ", spec.hidden,
+    FAF_CHECK(spec.hidden == D.d, "Qwen4MoeSession::set_ablit: spec hidden ", spec.hidden,
                 " != model hidden ", D.d);
-    STRIX_CHECK((int64_t)spec.r.size() == D.d, "Qwen4MoeSession::set_ablit: direction length ", spec.r.size(),
+    FAF_CHECK((int64_t)spec.r.size() == D.d, "Qwen4MoeSession::set_ablit: direction length ", spec.r.size(),
                 " != model hidden ", D.d);
-    STRIX_CHECK((int64_t)spec.attn_w.size() >= D.layers && (int64_t)spec.mlp_w.size() >= D.layers,
+    FAF_CHECK((int64_t)spec.attn_w.size() >= D.layers && (int64_t)spec.mlp_w.size() >= D.layers,
                 "Qwen4MoeSession::set_ablit: spec layer weights shorter than model layers (", D.layers, ")");
     AblitState st_ablit;
     st_ablit.attn_w.assign(spec.attn_w.begin(), spec.attn_w.begin() + (size_t)D.layers);
     st_ablit.mlp_w.assign(spec.mlp_w.begin(), spec.mlp_w.begin() + (size_t)D.layers);
     st_ablit.r = DeviceBuffer<float>((size_t)D.d, "ablit refusal direction");
-    STRIX_HIP_CHECK(hipMemcpy(st_ablit.r.get(), spec.r.data(), (size_t)D.d * sizeof(float), hipMemcpyHostToDevice),
+    FAF_HIP_CHECK(hipMemcpy(st_ablit.r.get(), spec.r.data(), (size_t)D.d * sizeof(float), hipMemcpyHostToDevice),
                     "Qwen4MoeSession::set_ablit: upload direction");
     ablit_ = std::move(st_ablit);
 }
@@ -3589,7 +3589,7 @@ void Qwen4MoeSession::set_ablit(const AblitSpec &spec) {
 void Qwen4MoeSession::clear_ablit() { ablit_.reset(); }
 
 void Qwen4MoeSession::set_mtp_vocab(int64_t n) {
-    STRIX_CHECK(n >= 1 && n <= m_.dims().vocab, "Qwen4MoeSession::set_mtp_vocab: ", n, ", expected 1..",
+    FAF_CHECK(n >= 1 && n <= m_.dims().vocab, "Qwen4MoeSession::set_mtp_vocab: ", n, ", expected 1..",
                 m_.dims().vocab);
     mtp_vocab_ = n;
 }
@@ -3600,8 +3600,8 @@ void Qwen4MoeSession::set_mtp_vocab(int64_t n) {
 // call's rows must all belong to one state (their prev0 is that state's): the drafts and the catch-up of a
 // multi-run batch call it once per run at the run's row base.
 void Qwen4MoeSession::mtp_input(int64_t row_base, int64_t T, const void *prev0) {
-    STRIX_CHECK(mtp_, "Qwen4MoeSession::mtp_input: MTP is off");
-    STRIX_CHECK(T >= 1 && row_base >= 0 && row_base + T <= max_tokens_, "Qwen4MoeSession::mtp_input: rows [",
+    FAF_CHECK(mtp_, "Qwen4MoeSession::mtp_input: MTP is off");
+    FAF_CHECK(T >= 1 && row_base >= 0 && row_base + T <= max_tokens_, "Qwen4MoeSession::mtp_input: rows [",
                 row_base, ", ", row_base + T, "), expected inside the workspace's ", max_tokens_);
     const Qwen4MoeDims &D = m_.dims();
     const Act act = m_.act();
@@ -3625,7 +3625,7 @@ void Qwen4MoeSession::mtp_input(int64_t row_base, int64_t T, const void *prev0) 
                                   emb_err_.get(), stream_);
     kernels::rmsnorm_zc(mtp_emb_.get() + de, mtp.pre_fc_norm_embedding, mtp_norm_emb_.get() + de, T, D.d, D.eps, act,
                         stream_);
-    STRIX_CHECK(prev0 != nullptr, "Qwen4MoeSession::mtp_input: null previous streams");
+    FAF_CHECK(prev0 != nullptr, "Qwen4MoeSession::mtp_input: null previous streams");
     kernels::group_rmsnorm_zc(prev0, mtp.pre_fc_norm_hidden, mtp_norm_hid_.get() + hde, 1, D.H, D.d, D.eps, act,
                               stream_);
     if (T > 1)
@@ -3647,10 +3647,10 @@ std::vector<float> Qwen4MoeSession::forward_mtp(int32_t token_id, int64_t step) 
 std::vector<float> Qwen4MoeSession::forward_mtp_seq(int seq, int32_t token_id, int64_t step) {
     const int64_t rows = mtp_batch_body({{seq, token_id, step, 1.0f}});
     std::vector<float> logits((size_t)rows);
-    STRIX_HIP_CHECK(hipMemcpyAsync(logits.data(), logits_.get(), (size_t)rows * sizeof(float),
+    FAF_HIP_CHECK(hipMemcpyAsync(logits.data(), logits_.get(), (size_t)rows * sizeof(float),
                                    hipMemcpyDeviceToHost, stream_),
                     "reading back MTP logits");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "syncing MTP stream");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "syncing MTP stream");
     mtp_done(seq, step);
     return logits;
 }
@@ -3662,14 +3662,14 @@ Qwen4MoeSession::MtpTop2 Qwen4MoeSession::forward_mtp_top2(int32_t token_id, int
 Qwen4MoeSession::MtpTop2 Qwen4MoeSession::forward_mtp_top2_seq(int seq, int32_t token_id, int64_t step, float inv_T) {
     std::vector<MtpDraftRun> runs = {{seq, token_id, step, inv_T}};
     std::vector<MtpTop2> res = forward_mtp_top2_batch(runs);
-    STRIX_CHECK(res.size() == 1, "forward_mtp_top2_seq: expected 1 result");
+    FAF_CHECK(res.size() == 1, "forward_mtp_top2_seq: expected 1 result");
     return res[0];
 }
 
 void Qwen4MoeSession::ensure_draft2s_ws(int64_t max_T, int64_t max_V, int64_t max_R, int32_t max_cap) {
     const size_t need = kernels::draft2s_workspace_bytes(max_T, max_V, max_R, max_cap);
     if (need > draft2s_ws_bytes_) {
-        if (stream_) STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "ensure_draft2s_ws sync");
+        if (stream_) FAF_HIP_CHECK(hipStreamSynchronize(stream_), "ensure_draft2s_ws sync");
         draft2s_ws_ = DeviceBuffer<uint8_t>(need, "draft2s workspace");
         draft2s_ws_bytes_ = need;
     }
@@ -3677,7 +3677,7 @@ void Qwen4MoeSession::ensure_draft2s_ws(int64_t max_T, int64_t max_V, int64_t ma
 
 kernels::LogitsLora Qwen4MoeSession::lm_head_lora_rows(const void *h, int64_t rows) {
     const LmHeadLoraDevice &l = m_.lm_head_lora();
-    STRIX_CHECK(rows >= 1 && rows <= kMaxLogits, "Qwen4MoeSession::lm_head_lora_rows: ", rows, " rows, expected 1..",
+    FAF_CHECK(rows >= 1 && rows <= kMaxLogits, "Qwen4MoeSession::lm_head_lora_rows: ", rows, " rows, expected 1..",
                 kMaxLogits);
     const size_t need = (size_t)(kMaxLogits * l.rank);
     if (lora_z_.size() < need) lora_z_ = DeviceBuffer<float>(need, "lm_head LoRA z");
@@ -3687,8 +3687,8 @@ kernels::LogitsLora Qwen4MoeSession::lm_head_lora_rows(const void *h, int64_t ro
 
 std::vector<uint16_t> Qwen4MoeSession::capture_calibration_hidden_states(const std::vector<int32_t> &prompt_ids,
                                                                         int mtp_probe_steps) {
-    STRIX_CHECK(m_.act() == Act::BF16, "capture_calibration_hidden_states: BF16 activations required");
-    STRIX_CHECK(!prompt_ids.empty(), "capture_calibration_hidden_states: empty prompt");
+    FAF_CHECK(m_.act() == Act::BF16, "capture_calibration_hidden_states: BF16 activations required");
+    FAF_CHECK(!prompt_ids.empty(), "capture_calibration_hidden_states: empty prompt");
     reset();
     std::vector<uint16_t> captured;
     const int64_t d = m_.dims().d;
@@ -3696,7 +3696,7 @@ std::vector<uint16_t> Qwen4MoeSession::capture_calibration_hidden_states(const s
         if (name != "final_mixed" || type != ProbeType::BF16 || cols != d) return;
         const size_t off = captured.size();
         captured.resize(off + (size_t)(rows * cols));
-        STRIX_HIP_CHECK(hipMemcpy(captured.data() + off, dev, (size_t)(rows * cols) * sizeof(uint16_t),
+        FAF_HIP_CHECK(hipMemcpy(captured.data() + off, dev, (size_t)(rows * cols) * sizeof(uint16_t),
                                   hipMemcpyDeviceToHost),
                         "calibration final_mixed readback");
     };
@@ -3741,10 +3741,10 @@ std::vector<uint16_t> Qwen4MoeSession::capture_calibration_hidden_states(const s
 const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &runs, bool draft2s) {
     const char *fn = "Qwen4MoeSession::mtp_batch_trunk";
     if (runs.empty()) return nullptr;
-    STRIX_CHECK(mtp_, fn, ": the session was made without MTP");
-    STRIX_CHECK(!broken_, fn, ": an earlier session call failed midway; reset() the session first");
+    FAF_CHECK(mtp_, fn, ": the session was made without MTP");
+    FAF_CHECK(!broken_, fn, ": an earlier session call failed midway; reset() the session first");
     const int64_t T = (int64_t)runs.size();
-    STRIX_CHECK(T <= n_slots(), fn, ": ", T, " runs, expected <= ", n_slots());
+    FAF_CHECK(T <= n_slots(), fn, ": ", T, " runs, expected <= ", n_slots());
     const Qwen4MoeDims &D = m_.dims();
     const Act act = m_.act();
     const size_t e = es(act);
@@ -3754,27 +3754,27 @@ const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &ru
     const Qwen4MoeModel::MtpHead &mtp = m_.mtp();
     const Qwen4MoeModel::Layer &l = mtp.layer;
 
-    STRIX_TRACE_RANGE("draft_batch T=" + std::to_string(T));
+    FAF_TRACE_RANGE("draft_batch T=" + std::to_string(T));
 
     // 1. Validate runs and ensure per-slot state rows
     for (size_t r = 0; r < (size_t)T; ++r) {
         const int seq = runs[r].seq;
         const int32_t token_id = runs[r].token_id;
         const int64_t step = runs[r].step;
-        STRIX_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
+        FAF_CHECK(seq >= 0 && seq < n_slots(), fn, ": seq ", seq, ", expected 0..", n_slots() - 1);
         for (size_t j = 0; j < r; ++j) {
-            STRIX_CHECK(runs[j].seq != seq, fn, ": duplicate seq ", seq, " in batch");
+            FAF_CHECK(runs[j].seq != seq, fn, ": duplicate seq ", seq, " in batch");
         }
         Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
-        STRIX_CHECK(!sq.verify_pending, fn, ": seq ", seq, " awaits keep_verify / drop_verify - resolve before drafting");
-        STRIX_CHECK(token_id >= 0 && token_id < D.vocab, fn, ": token ", token_id, " outside [0, ", D.vocab, ")");
-        STRIX_CHECK(step >= 0, fn, ": step ", step, ", expected >= 0");
-        STRIX_CHECK(step == 0 || (sq.mtp_chain_pos == sq.pos && sq.mtp_chain_step == step - 1), fn, ": step ",
+        FAF_CHECK(!sq.verify_pending, fn, ": seq ", seq, " awaits keep_verify / drop_verify - resolve before drafting");
+        FAF_CHECK(token_id >= 0 && token_id < D.vocab, fn, ": token ", token_id, " outside [0, ", D.vocab, ")");
+        FAF_CHECK(step >= 0, fn, ": step ", step, ", expected >= 0");
+        FAF_CHECK(step == 0 || (sq.mtp_chain_pos == sq.pos && sq.mtp_chain_step == step - 1), fn, ": step ",
                     step, " doesn't continue a chain (last step ", sq.mtp_chain_step, " at position ", sq.mtp_chain_pos,
                     ", now at ", sq.pos, ")");
         const int64_t p = sq.pos + step;
-        STRIX_CHECK(p < capacity_, fn, ": position ", p, " is at capacity ", capacity_);
-        STRIX_CHECK(sq.pending3.empty(), fn, ": seq ", seq, " carries in-flight mRoPE 3D positions");
+        FAF_CHECK(p < capacity_, fn, ": position ", p, " is at capacity ", capacity_);
+        FAF_CHECK(sq.pending3.empty(), fn, ": seq ", seq, " carries in-flight mRoPE 3D positions");
         ensure_rows(sq, p + 1);
         sync_block_table(sq, stream_);
         sq.mtp_chain_step = -1;
@@ -3799,7 +3799,7 @@ const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &ru
     for (size_t r = 0; r < (size_t)T; ++r) {
         Qwen4MoeSeqState &sq = *seqs_[(size_t)runs[r].seq];
         const void *prev0_r = (runs[r].step == 0) ? sq.mtp_prev.get() : sq.mtp_chain_prev.get();
-        STRIX_CHECK(prev0_r != nullptr, fn, ": null previous streams for seq ", runs[r].seq);
+        FAF_CHECK(prev0_r != nullptr, fn, ": null previous streams for seq ", runs[r].seq);
         uint8_t *dst_norm_hid = mtp_norm_hid_.get() + (size_t)(r * n4) * e;
         kernels::group_rmsnorm_zc(prev0_r, mtp.pre_fc_norm_hidden, dst_norm_hid, 1, D.H, D.d, D.eps, act, stream_);
     }
@@ -3904,12 +3904,12 @@ const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &ru
     const bool overlap_shared = sep && sh_stream_ != nullptr && T <= 16 &&
                                 l.shared_gate_up.bits != 10 && l.shared_down.bits != 10;
     if (overlap_shared) {
-        STRIX_HIP_CHECK(hipEventRecord(sh_start_ev_, stream_), "mtp sh_start_ev record");
-        STRIX_HIP_CHECK(hipStreamWaitEvent(sh_stream_, sh_start_ev_, 0), "mtp sh_stream wait start");
+        FAF_HIP_CHECK(hipEventRecord(sh_start_ev_, stream_), "mtp sh_start_ev record");
+        FAF_HIP_CHECK(hipStreamWaitEvent(sh_stream_, sh_start_ev_, 0), "mtp sh_stream wait start");
         kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), ht4_sc_, T, act, act, sh_stream_);
         kernels::swiglu(gu_.get(), sh_hh_.get(), T, D.inter, act, sh_stream_);
         kernels::linear_qw(sh_hh_.get(), l.shared_down, sh_y_.get(), ht4_sc_, T, act, act, sh_stream_);
-        STRIX_HIP_CHECK(hipEventRecord(sh_done_ev_, sh_stream_), "mtp sh_done_ev record");
+        FAF_HIP_CHECK(hipEventRecord(sh_done_ev_, sh_stream_), "mtp sh_done_ev record");
     }
     kernels::linear_bf16w(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act, Act::F32, stream_);
     kernels::moe_router(router_logits_.get(), D.experts + 1, T, D.experts, D.top_k,
@@ -3924,7 +3924,7 @@ const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &ru
                                        act, expert_err_.get(), stream_);
     if (sep) {
         if (overlap_shared) {
-            STRIX_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "mtp stream wait sh_done");
+            FAF_HIP_CHECK(hipStreamWaitEvent(stream_, sh_done_ev_, 0), "mtp stream wait sh_done");
         } else {
             kernels::linear_qw(u_.get(), l.shared_gate_up, gu_.get(), ht4_sc_, T, act, act, stream_);
             kernels::swiglu(gu_.get(), hh_.get(), T, D.inter, act, stream_);
@@ -3940,7 +3940,7 @@ const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &ru
     // 10. Copy each run's output streams to its mtp_chain_prev for the next step
     for (size_t r = 0; r < (size_t)T; ++r) {
         Qwen4MoeSeqState &sq = *seqs_[(size_t)runs[r].seq];
-        STRIX_HIP_CHECK(hipMemcpyAsync(sq.mtp_chain_prev.get(), mtp_x_.get() + (size_t)(r * n4) * e,
+        FAF_HIP_CHECK(hipMemcpyAsync(sq.mtp_chain_prev.get(), mtp_x_.get() + (size_t)(r * n4) * e,
                                        (size_t)n4 * e, hipMemcpyDeviceToDevice, stream_),
                         "saving MTP chain prev streams");
     }
@@ -3948,11 +3948,11 @@ const float *Qwen4MoeSession::mtp_batch_trunk(const std::vector<MtpDraftRun> &ru
     // 11. Final HC mixer & optional calibration sink, followed by dense LM head projection when mtp_batch_body runs
     hc_mix(mtp.hc_mixer, false, mtp_x_.get(), u_.get());
     if (mtp_calib_sink_ != nullptr) {
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "mtp_calib_sink sync");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream_), "mtp_calib_sink sync");
         const size_t off = mtp_calib_sink_->size();
         const size_t add = (size_t)(T * D.d);
         mtp_calib_sink_->resize(off + add);
-        STRIX_HIP_CHECK(hipMemcpy(mtp_calib_sink_->data() + off, u_.get(), add * sizeof(uint16_t), hipMemcpyDeviceToHost),
+        FAF_HIP_CHECK(hipMemcpy(mtp_calib_sink_->data() + off, u_.get(), add * sizeof(uint16_t), hipMemcpyDeviceToHost),
                         "mtp_calib_sink copy");
     }
     return inv_t;
@@ -3970,7 +3970,7 @@ int64_t Qwen4MoeSession::mtp_batch_body(const std::vector<MtpDraftRun> &runs) {
     // proposes, the verify's corrected row decides the token - and a draft step keeps its launches.
     QWeightView head = (draft.bits != 0 && (is_compact || mtp_vocab_ <= draft.N())) ? draft : m_.lm_head();
     const int64_t target_rows = is_compact ? draft.N() : mtp_vocab_;
-    STRIX_CHECK(head.K() == m_.lm_head().K() && target_rows <= head.N(),
+    FAF_CHECK(head.K() == m_.lm_head().K() && target_rows <= head.N(),
                 fn, ": draft head [", head.N(), ", ", head.K(), "] for target_rows ", target_rows,
                 " and the LM head's K ", m_.lm_head().K());
     switch (head.bits) {
@@ -3978,7 +3978,7 @@ int64_t Qwen4MoeSession::mtp_batch_body(const std::vector<MtpDraftRun> &runs) {
         case 6: head.q6.N = target_rows; break;
         case 5: head.q5.N = target_rows; break;
         case 4: head.q4.N = target_rows; break;
-        default: STRIX_FAIL(fn, ": LM head has ", head.bits, " bits, expected 4, 5, 6 or 8");
+        default: FAF_FAIL(fn, ": LM head has ", head.bits, " bits, expected 4, 5, 6 or 8");
     }
     kernels::linear_qw(u_.get(), head, logits_.get(), T, act, Act::F32, stream_);
 
@@ -4006,21 +4006,21 @@ std::vector<Qwen4MoeSession::MtpTop2> Qwen4MoeSession::mtp_batch_reduce(const st
                           emb_err_.get(), dev_pick, stream_);
     }
     auto *host_picks = reinterpret_cast<kernels::MtpPick *>(host_batch_picks_.get());
-    STRIX_HIP_CHECK(hipMemcpyAsync(host_picks, mtp_batch_picks_.get(),
+    FAF_HIP_CHECK(hipMemcpyAsync(host_picks, mtp_batch_picks_.get(),
                                    (size_t)T * sizeof(kernels::MtpPick),
                                    hipMemcpyDeviceToHost, stream_),
                     "reading batched MTP picks");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "syncing batched MTP draft");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "syncing batched MTP draft");
     // Decode picks and return MtpTop2 results.
     std::vector<MtpTop2> results((size_t)T);
     for (size_t r = 0; r < (size_t)T; ++r) {
         const kernels::MtpPick &p = host_picks[r];
         report_mtp_errors(p, m_.dims().vocab);
-        STRIX_CHECK(p.nan || (p.best >= 0 && p.best < pick_vocab),
+        FAF_CHECK(p.nan || (p.best >= 0 && p.best < pick_vocab),
                     fn, ": pick ", p.best, " outside the draft vocabulary [0, ", pick_vocab, ")");
         int32_t final_best = p.best;
         if (!m_.compact_to_vocab().empty() && !p.nan) {
-            STRIX_CHECK(final_best >= 0 && final_best < (int32_t)m_.compact_to_vocab().size(),
+            FAF_CHECK(final_best >= 0 && final_best < (int32_t)m_.compact_to_vocab().size(),
                         fn, ": compact index ", final_best, " out of range [0, ",
                         m_.compact_to_vocab().size(), ")");
             final_best = m_.compact_to_vocab()[(size_t)final_best];
@@ -4050,15 +4050,15 @@ std::vector<Qwen4MoeSession::MtpTop2> Qwen4MoeSession::forward_mtp_top2_batch(co
                                  expert_err_.get(), attn_err_.get(), emb_err_.get(), nullptr, nullptr,
                                  mtp_batch_picks_.get(), draft2s_ws_.get(), draft2s_ws_bytes_, stream_);
         auto *host_picks = reinterpret_cast<kernels::MtpPick *>(host_batch_picks_.get());
-        STRIX_HIP_CHECK(hipMemcpyAsync(host_picks, mtp_batch_picks_.get(), (size_t)T * sizeof(kernels::MtpPick),
+        FAF_HIP_CHECK(hipMemcpyAsync(host_picks, mtp_batch_picks_.get(), (size_t)T * sizeof(kernels::MtpPick),
                                        hipMemcpyDeviceToHost, stream_),
                         "reading draft2s MTP picks");
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "syncing draft2s MTP draft");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream_), "syncing draft2s MTP draft");
         std::vector<MtpTop2> results((size_t)T);
         for (size_t r = 0; r < (size_t)T; ++r) {
             const kernels::MtpPick &p = host_picks[r];
             report_mtp_errors(p, m_.dims().vocab);
-            STRIX_CHECK(p.nan || (p.best >= 0 && p.best < m_.dims().vocab), fn, ": pick ", p.best,
+            FAF_CHECK(p.nan || (p.best >= 0 && p.best < m_.dims().vocab), fn, ": pick ", p.best,
                         " outside [0, ", m_.dims().vocab, ")");
             mtp_done(runs[r].seq, runs[r].step);
             results[r] = {p.best, p.best_v, p.second_v, p.nan != 0, p.p_top1};
@@ -4116,20 +4116,20 @@ std::vector<Qwen4MoeSession::MtpCands> Qwen4MoeSession::forward_mtp_cands_batch(
         }
         auto *host_cands = reinterpret_cast<kernels::LogitCand *>(host_batch_cands_.get());
         auto *host_picks = reinterpret_cast<kernels::MtpPick *>(host_batch_picks_.get());
-        STRIX_HIP_CHECK(hipMemcpyAsync(host_cands, mtp_batch_cands_.get(),
+        FAF_HIP_CHECK(hipMemcpyAsync(host_cands, mtp_batch_cands_.get(),
                                        (size_t)T * kernels::kLogitCands * sizeof(kernels::LogitCand),
                                        hipMemcpyDeviceToHost, stream_),
                         "reading draft2s MTP candidates");
-        STRIX_HIP_CHECK(hipMemcpyAsync(host_picks, mtp_batch_picks_.get(), (size_t)T * sizeof(kernels::MtpPick),
+        FAF_HIP_CHECK(hipMemcpyAsync(host_picks, mtp_batch_picks_.get(), (size_t)T * sizeof(kernels::MtpPick),
                                        hipMemcpyDeviceToHost, stream_),
                         "reading draft2s MTP picks");
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream_), "syncing draft2s MTP cands");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream_), "syncing draft2s MTP cands");
 
         std::vector<MtpCands> out((size_t)T);
         for (size_t r = 0; r < (size_t)T; ++r) {
             const kernels::MtpPick &p = host_picks[r];
             report_mtp_errors(p, m_.dims().vocab);
-            STRIX_CHECK(p.nan || (p.best >= 0 && p.best < m_.dims().vocab), fn, ": pick ", p.best,
+            FAF_CHECK(p.nan || (p.best >= 0 && p.best < m_.dims().vocab), fn, ": pick ", p.best,
                         " outside [0, ", m_.dims().vocab, ")");
             mtp_done(runs[r].seq, runs[r].step);
 
@@ -4144,7 +4144,7 @@ std::vector<Qwen4MoeSession::MtpCands> Qwen4MoeSession::forward_mtp_cands_batch(
             }
             for (int64_t i = 0; i < kernels::kLogitCands; ++i) {
                 const kernels::LogitCand &k = host_cands[r * kernels::kLogitCands + (size_t)i];
-                STRIX_CHECK(k.id == INT32_MAX || (k.id >= 0 && k.id < m_.dims().vocab), fn, ": cand id ", k.id,
+                FAF_CHECK(k.id == INT32_MAX || (k.id >= 0 && k.id < m_.dims().vocab), fn, ": cand id ", k.id,
                             " out of range");
                 c.id[i] = k.id;
                 c.v[i] = k.v;
@@ -4179,7 +4179,7 @@ std::vector<Qwen4MoeSession::MtpCands> Qwen4MoeSession::forward_mtp_cands_batch(
         }
     }
     auto *host_cands = reinterpret_cast<kernels::LogitCand *>(host_batch_cands_.get());
-    STRIX_HIP_CHECK(hipMemcpyAsync(host_cands, mtp_batch_cands_.get(),
+    FAF_HIP_CHECK(hipMemcpyAsync(host_cands, mtp_batch_cands_.get(),
                                    (size_t)T * kernels::kLogitCands * sizeof(kernels::LogitCand),
                                    hipMemcpyDeviceToHost, stream_),
                     "reading batched MTP candidates");
@@ -4200,7 +4200,7 @@ std::vector<Qwen4MoeSession::MtpCands> Qwen4MoeSession::forward_mtp_cands_batch(
             const kernels::LogitCand &k = host_cands[(size_t)r * kernels::kLogitCands + (size_t)i];
             int32_t id = k.id;
             if (compact && id != INT32_MAX) {
-                STRIX_CHECK(id >= 0 && id < (int32_t)m_.compact_to_vocab().size(),
+                FAF_CHECK(id >= 0 && id < (int32_t)m_.compact_to_vocab().size(),
                             fn, ": compact candidate ", id, " out of range [0, ", m_.compact_to_vocab().size(), ")");
                 id = m_.compact_to_vocab()[(size_t)id];
             }
@@ -4219,7 +4219,7 @@ Qwen4MoeSession::MtpCands Qwen4MoeSession::forward_mtp_cands_seq(int seq, int32_
                                                                   float inv_T, int64_t n_valid) {
     std::vector<MtpDraftRun> runs = {{seq, token_id, step, inv_T, n_valid}};
     std::vector<MtpCands> res = forward_mtp_cands_batch(runs);
-    STRIX_CHECK(res.size() == 1, "forward_mtp_cands_seq: expected 1 result");
+    FAF_CHECK(res.size() == 1, "forward_mtp_cands_seq: expected 1 result");
     return res[0];
 }
 
@@ -4228,4 +4228,4 @@ void Qwen4MoeSession::mtp_done(int seq, int64_t step) {
     sq.mtp_chain_step = step, sq.mtp_chain_pos = sq.pos;
 }
 
-}  // namespace strix
+}  // namespace faf

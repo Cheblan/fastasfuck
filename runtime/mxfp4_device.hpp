@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace strix {
+namespace faf {
 
 struct Mxfp4DeviceView {
     const uint8_t *q = nullptr;
@@ -15,4 +15,4 @@ struct Mxfp4DeviceView {
     int64_t G = 32;
 };
 
-}  // namespace strix
+}  // namespace faf

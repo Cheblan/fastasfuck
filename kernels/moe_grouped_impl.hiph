@@ -12,7 +12,7 @@
 #include <cstdlib>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 
 namespace detail {
@@ -893,27 +893,27 @@ __global__ void __launch_bounds__(kWmmaThreads)
 
 void check_common(const char *fn, const void *x, const Q4DeviceView &w, int64_t E, int64_t M, int64_t A,
                   const void *ws, size_t ws_bytes, const void *y, Act act) {
-    STRIX_CHECK(x != nullptr && y != nullptr && ws != nullptr, fn, ": null pointer (x=", x, ", y=", y, ", ws=", ws, ")");
-    STRIX_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
+    FAF_CHECK(x != nullptr && y != nullptr && ws != nullptr, fn, ": null pointer (x=", x, ", y=", y, ", ws=", ws, ")");
+    FAF_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
                 (const void *)w.q, ", scale=", w.scale, ", min=", w.minv, ")");
-    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(w.K >= w.G && w.K % w.G == 0 && w.K <= (1 << 24), fn, ": K = ", w.K,
+    FAF_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(w.K >= w.G && w.K % w.G == 0 && w.K <= (1 << 24), fn, ": K = ", w.K,
                 " must be a positive multiple of group size ", w.G, " and <= 2^24");
-    STRIX_CHECK(E >= 1 && E <= kMoeMaxExperts && w.N % E == 0, fn, ": weight has ", w.N, " rows for E = ", E,
+    FAF_CHECK(E >= 1 && E <= kMoeMaxExperts && w.N % E == 0, fn, ": weight has ", w.N, " rows for E = ", E,
                 " experts (E must be 1..", kMoeMaxExperts, " and divide the rows)");
-    STRIX_CHECK(M >= 1 && A >= 1 && A <= 64 && A <= E && M * A <= kMoeMaxSlots, fn, ": M = ", M, " tokens x A = ", A,
+    FAF_CHECK(M >= 1 && A >= 1 && A <= 64 && A <= E && M * A <= kMoeMaxSlots, fn, ": M = ", M, " tokens x A = ", A,
                 " slots (A 1..min(64, E = ", E, "), M*A <= ", kMoeMaxSlots, ")");
-    STRIX_CHECK(ws_bytes >= moe_route_workspace_bytes(M, A, E), fn, ": workspace of ", ws_bytes, " bytes, needs ",
+    FAF_CHECK(ws_bytes >= moe_route_workspace_bytes(M, A, E), fn, ": workspace of ", ws_bytes, " bytes, needs ",
                 moe_route_workspace_bytes(M, A, E), " for M = ", M, ", A = ", A, ", E = ", E);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0, fn,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0 && reinterpret_cast<uintptr_t>(x) % 16 == 0, fn,
                 ": code array ", (const void *)w.q, " and input ", x, " must be 16-byte aligned");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
 }
 
 void check_no_overlap(const char *fn, const char *a_name, const void *a, int64_t a_bytes, const char *b_name,
                       const void *b, int64_t b_bytes) {
     const auto ab = reinterpret_cast<uintptr_t>(a), bb = reinterpret_cast<uintptr_t>(b);
-    STRIX_CHECK(ab + (uintptr_t)a_bytes <= bb || bb + (uintptr_t)b_bytes <= ab, fn, ": ", a_name, " [", a, ", +",
+    FAF_CHECK(ab + (uintptr_t)a_bytes <= bb || bb + (uintptr_t)b_bytes <= ab, fn, ": ", a_name, " [", a, ", +",
                 a_bytes, " B) overlaps ", b_name, " [", b, ", +", b_bytes, " B)");
 }
 
@@ -947,23 +947,23 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
                     float *partial, MoeMath math, hipStream_t stream, bool p16 = false, bool linear_h = false) {
     static_assert(BITS == 4 || BITS == 5 || BITS == 8, "launch_grouped: Q4/Q5/Q8");
     const int64_t N = w.N / E;
-    STRIX_CHECK(!p16 || (N % 16 == 0 && (BITS != 8 || w.K % 64 == 0)),
+    FAF_CHECK(!p16 || (N % 16 == 0 && (BITS != 8 || w.K % 64 == 0)),
                 "moe grouped: Panel16 requires N % 16 == 0 (and K % 64 == 0 for Q8)");
     if (math == MoeMath::WmmaF16)
         math = COMBINE ? (M >= kWideMinMCombine ? MoeMath::WmmaF16Wide256 : MoeMath::WmmaF16Narrow)
                        : (M >= kWideMinMGather ? MoeMath::WmmaF16Wide256 : MoeMath::WmmaF16Narrow);
-    STRIX_CHECK(!SWI || (is_f16(math) && N % 2 == 0), "moe grouped (SwiGLU): needs a MoeMath::WmmaF16 kind and an ",
+    FAF_CHECK(!SWI || (is_f16(math) && N % 2 == 0), "moe grouped (SwiGLU): needs a MoeMath::WmmaF16 kind and an ",
                 "even gate_up width, got math ", (int)math, ", N = ", N);
-    STRIX_CHECK(!XH || is_f16(math), "moe grouped (F16 h): needs a MoeMath::WmmaF16 kind, got math ", (int)math);
+    FAF_CHECK(!XH || is_f16(math), "moe grouped (F16 h): needs a MoeMath::WmmaF16 kind, got math ", (int)math);
     const auto *wsi = static_cast<const int32_t *>(ws);
     if (math == MoeMath::WmmaF16Wide256) {
-        STRIX_CHECK(w.K % 32 == 0, "moe grouped (WMMA F16 wide256): K = ", w.K, ", expected a multiple of 32 (its K step)");
-        STRIX_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA F16 wide256): needs wave32 (gfx11 WMMA)");
+        FAF_CHECK(w.K % 32 == 0, "moe grouped (WMMA F16 wide256): K = ", w.K, ", expected a multiple of 32 (its K step)");
+        FAF_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA F16 wide256): needs wave32 (gfx11 WMMA)");
         // Single-pass monotonic eid-ordered launch over xtile: adjacent full (128) and tail (<128) tiles
         // of the same expert reuse ~1.5 MiB weights directly from hot 32 MiB MALL without a second DRAM pass.
         const RouteLayout rl = route_layout(M, A, E);
         const int64_t tiles = rl.XTmax;
-        STRIX_CHECK(tiles <= 65535, "moe grouped (WMMA F16 wide256): ", tiles, " tile slots exceed the grid");
+        FAF_CHECK(tiles <= 65535, "moe grouped (WMMA F16 wide256): ", tiles, " tile slots exceed the grid");
         // a block: 256 staged weight rows - output columns, or SWI 128 h columns' gate and up rows
         const int64_t cols = SWI ? N / 2 : N, per_block = SWI ? kWmmaThreads / 2 : kWmmaThreads;
         dim3 grid((unsigned)((cols + per_block - 1) / per_block), (unsigned)tiles), block(kWmmaThreads);
@@ -980,10 +980,10 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
         return;
     }
     if (math == MoeMath::WmmaF16Narrow) {
-        STRIX_CHECK(w.K % kWmmaKC == 0, "moe grouped (WMMA F16): K = ", w.K, ", expected a multiple of ", kWmmaKC);
-        STRIX_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA F16): needs wave32 (gfx11 WMMA)");
+        FAF_CHECK(w.K % kWmmaKC == 0, "moe grouped (WMMA F16): K = ", w.K, ", expected a multiple of ", kWmmaKC);
+        FAF_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA F16): needs wave32 (gfx11 WMMA)");
         const int64_t tiles = route_layout(M, A, E).WTmax;
-        STRIX_CHECK(tiles <= 65535, "moe grouped (WMMA F16): ", tiles, " tile slots exceed the grid");
+        FAF_CHECK(tiles <= 65535, "moe grouped (WMMA F16): ", tiles, " tile slots exceed the grid");
         const int64_t cols = SWI ? N / 2 : N, per_block = SWI ? kWmmaBN / 2 : kWmmaBN;  // SWI: h columns
         dim3 grid((unsigned)((cols + per_block - 1) / per_block), (unsigned)tiles), block(kWmmaThreads);
         auto go = [&](auto tr_c, auto p16_c) {
@@ -1006,11 +1006,11 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
     }
     if constexpr (!SWI && !XH) {
         if (math == MoeMath::WmmaBf16) {
-            STRIX_CHECK(!p16, "moe grouped (WMMA BF16): Panel16 unsupported");
-            STRIX_CHECK(w.K % kWmmaKC == 0, "moe grouped (WMMA): K = ", w.K, ", expected a multiple of ", kWmmaKC);
-            STRIX_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA): needs wave32 (gfx11 WMMA)");
+            FAF_CHECK(!p16, "moe grouped (WMMA BF16): Panel16 unsupported");
+            FAF_CHECK(w.K % kWmmaKC == 0, "moe grouped (WMMA): K = ", w.K, ", expected a multiple of ", kWmmaKC);
+            FAF_CHECK(device_warp_size(kWmmaThreads) == 32, "moe grouped (WMMA): needs wave32 (gfx11 WMMA)");
             const int64_t tiles = route_layout(M, A, E).WTmax;
-            STRIX_CHECK(tiles <= 65535, "moe grouped (WMMA): ", tiles, " tile slots exceed the grid");
+            FAF_CHECK(tiles <= 65535, "moe grouped (WMMA): ", tiles, " tile slots exceed the grid");
             dim3 grid((unsigned)((N + kWmmaBN - 1) / kWmmaBN), (unsigned)tiles), block(kWmmaThreads);
             switch (w.G) {
                 case 32: grouped_wmma_kernel<T, 32, COMBINE, BITS><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, wsi, A, N, w.K, y, partial); break;
@@ -1019,12 +1019,12 @@ void launch_grouped(const T *x, const Q4DeviceView &w, int64_t E, const void *ws
             }
             return;
         }
-        STRIX_CHECK(math == MoeMath::F32, "moe grouped: unknown math ", (int)math);
+        FAF_CHECK(math == MoeMath::F32, "moe grouped: unknown math ", (int)math);
         const int KS = split_k(w.K);
         const int waves = kThreads / device_warp_size(kThreads);
-        STRIX_CHECK(waves % KS == 0, "moe grouped: split-K factor ", KS, " must divide the ", waves, " waves");
+        FAF_CHECK(waves % KS == 0, "moe grouped: split-K factor ", KS, " must divide the ", waves, " waves");
         const int64_t rows_per_block = waves / KS, Tmax = route_layout(M, A, E).Tmax;
-        STRIX_CHECK(Tmax <= 65535, "moe grouped (F32): ", Tmax, " tile slots exceed grid.y's 65535 (Tmax = ",
+        FAF_CHECK(Tmax <= 65535, "moe grouped (F32): ", Tmax, " tile slots exceed grid.y's 65535 (Tmax = ",
                     "M*A/16 + E + 2 = ", M, "*", A, "/16 + ", E, " + 2)");
         dim3 grid((unsigned)((N + rows_per_block - 1) / rows_per_block), (unsigned)Tmax), block(kThreads);
         auto go = [&](auto p16_c) {
@@ -1044,7 +1044,7 @@ template <int BITS>
 void experts_gather_grouped(const char *fn, const void *x, const Q4DeviceView &w, int64_t E, const void *ws,
                             size_t ws_bytes, int64_t M, int64_t A, void *y, Act act, MoeMath math, hipStream_t stream,
                             bool p16 = false) {
-    STRIX_CHECK(BITS != 5 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
+    FAF_CHECK(BITS != 5 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
     check_common(fn, x, w, E, M, A, ws, ws_bytes, y, act);
     const int64_t es = act == Act::F32 ? 4 : 2, N = w.N / E;
     check_no_overlap(fn, "y", y, M * A * N * es, "x", x, M * w.K * es);
@@ -1054,7 +1054,7 @@ void experts_gather_grouped(const char *fn, const void *x, const Q4DeviceView &w
     else
         launch_grouped<uint16_t, false, BITS>(static_cast<const uint16_t *>(x), w, E, ws, M, A, static_cast<uint16_t *>(y),
                                               nullptr, math, stream, p16);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), math_label(math), " M=", M, " A=", A, " E=",
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), math_label(math), " M=", M, " A=", A, " E=",
                            E, " N=", N, " K=", w.K, " G=", w.G);
 }
 
@@ -1062,14 +1062,14 @@ template <int BITS>
 void experts_gather_grouped_swiglu(const char *fn, const void *x, const Q4DeviceView &w, int64_t E, const void *ws,
                                    size_t ws_bytes, int64_t M, int64_t A, void *h, Act act, MoeMath math,
                                    hipStream_t stream, bool h_f16, bool p16 = false, bool linear_h = false) {
-    STRIX_CHECK(BITS != 5 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
+    FAF_CHECK(BITS != 5 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
     check_common(fn, x, w, E, M, A, ws, ws_bytes, h, act);
-    STRIX_CHECK(is_f16(math), fn, ": the fused SwiGLU runs on MoeMath::WmmaF16 (or its Narrow / Wide) only, got ",
+    FAF_CHECK(is_f16(math), fn, ": the fused SwiGLU runs on MoeMath::WmmaF16 (or its Narrow / Wide) only, got ",
                 (int)math);
     const int64_t es = act == Act::F32 ? 4 : 2, N = w.N / E;
-    STRIX_CHECK(N % 2 == 0, fn, ": gate_up has ", N, " rows an expert, expected an even count (gate rows then up rows)");
+    FAF_CHECK(N % 2 == 0, fn, ": gate_up has ", N, " rows an expert, expected an even count (gate rows then up rows)");
     check_no_overlap(fn, "h", h, M * A * (N / 2) * es, "x", x, M * w.K * es);
-    STRIX_CHECK(!h_f16 || act == Act::BF16, fn, ": F16 h needs BF16 activations, got ", act_name(act));
+    FAF_CHECK(!h_f16 || act == Act::BF16, fn, ": F16 h needs BF16 activations, got ", act_name(act));
     if (act == Act::F32)
         launch_grouped<float, false, BITS, true>(static_cast<const float *>(x), w, E, ws, M, A, static_cast<float *>(h),
                                                  nullptr, math, stream, p16, linear_h);
@@ -1080,7 +1080,7 @@ void experts_gather_grouped_swiglu(const char *fn, const void *x, const Q4Device
     else
         launch_grouped<uint16_t, false, BITS, true>(static_cast<const uint16_t *>(x), w, E, ws, M, A,
                                                     static_cast<uint16_t *>(h), nullptr, math, stream, p16, linear_h);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " wmma-f16", h_f16 ? " (F16 h)" : "", " M=", M, " A=", A, " E=", E,
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " wmma-f16", h_f16 ? " (F16 h)" : "", " M=", M, " A=", A, " E=", E,
                            " N=", N, " K=", w.K, " G=", w.G);
 }
 
@@ -1089,21 +1089,21 @@ void experts_combine_grouped(const char *fn, const void *h, const Q4DeviceView &
                              const float *coef, const void *ws, size_t ws_bytes, float *partial, int64_t M, int64_t A,
                              void *y, Act act, MoeMath math, hipStream_t stream, const MoeSharedAdd *shared,
                              bool h_f16, bool p16 = false, bool linear_h = false) {
-    STRIX_CHECK(BITS != 5 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
-    STRIX_CHECK(!h_f16 || (act == Act::BF16 && is_f16(math)), fn, ": F16 h needs BF16 ",
+    FAF_CHECK(BITS != 5 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
+    FAF_CHECK(!h_f16 || (act == Act::BF16 && is_f16(math)), fn, ": F16 h needs BF16 ",
                 "activations and a MoeMath::WmmaF16 kind, got Q", BITS, " ", act_name(act), " math ", (int)math);
     check_common(fn, h, w, E, M, A, ws, ws_bytes, y, act);
-    STRIX_CHECK(ids != nullptr && coef != nullptr && partial != nullptr, fn, ": null pointer (ids=",
+    FAF_CHECK(ids != nullptr && coef != nullptr && partial != nullptr, fn, ": null pointer (ids=",
                 (const void *)ids, ", coef=", (const void *)coef, ", partial=", (const void *)partial, ")");
     const int64_t es = act == Act::F32 ? 4 : 2, N = w.N / E;
     check_no_overlap(fn, "y", y, M * N * es, "h", h, M * A * w.K * es);
     check_no_overlap(fn, "y", y, M * N * es, "partial", partial, M * A * N * 4);
     check_no_overlap(fn, "partial", partial, M * A * N * 4, "h", h, M * A * w.K * es);
     if (shared != nullptr) {
-        STRIX_CHECK(shared->s != nullptr && shared->gate_logit != nullptr && shared->err != nullptr, fn,
+        FAF_CHECK(shared->s != nullptr && shared->gate_logit != nullptr && shared->err != nullptr, fn,
                     ": shared add with a null pointer (s=", shared->s, ", gate_logit=", (const void *)shared->gate_logit,
                     ", err=", (const void *)shared->err, ")");
-        STRIX_CHECK(shared->gate_ld >= 1, fn, ": shared add gate_ld = ", shared->gate_ld, ", expected >= 1");
+        FAF_CHECK(shared->gate_ld >= 1, fn, ": shared add gate_ld = ", shared->gate_ld, ", expected >= 1");
         check_no_overlap(fn, "y", y, M * N * es, "shared s", shared->s, M * N * es);
         check_no_overlap(fn, "partial", partial, M * A * N * 4, "shared s", shared->s, M * N * es);
     }
@@ -1120,11 +1120,11 @@ void experts_combine_grouped(const char *fn, const void *h, const Q4DeviceView &
                                              math, stream, p16, linear_h);
     }
     detail::moe_combine_reduce(partial, ids, coef, M, A, E, N, y, act, pbf16, shared, stream);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), math_label(math), shared ? " +shared" : "", h_f16 ? " (F16 h)" : "",
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), math_label(math), shared ? " +shared" : "", h_f16 ? " (F16 h)" : "",
                            " M=", M, " A=", A, " E=", E, " N=", N, " K=", w.K, " G=", w.G);
 }
 
 }  // namespace
 
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

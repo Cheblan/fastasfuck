@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 struct GdnBranchState {
     uint64_t chain_hash = 0;
@@ -78,14 +78,14 @@ private:
     std::unordered_map<uint64_t, std::list<GdnBranchState>::iterator> map_;
 };
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime
 
 // Shared device<->host small-state packing helpers for Qwen4ExpSeqState / Qwen4MoeSeqState.
 #include "common/check.hpp"
 #include "common/hip_check.hpp"
 #include <cstring>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 template <typename SeqState>
 inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chain_hash, hipStream_t stream) {
@@ -112,7 +112,7 @@ inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chai
     auto copy_out = [&](const auto &buf, const char *what) {
         const size_t bytes = buf.size() * sizeof(*buf.get());
         if (!bytes) return;
-        STRIX_HIP_CHECK(hipMemcpyAsync(cur, buf.get(), bytes, hipMemcpyDeviceToHost, stream), "capture branch: ", what);
+        FAF_HIP_CHECK(hipMemcpyAsync(cur, buf.get(), bytes, hipMemcpyDeviceToHost, stream), "capture branch: ", what);
         cur += bytes;
     };
     for (size_t l = 0; l < sq.conv_state.size(); ++l) {
@@ -124,13 +124,13 @@ inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chai
     copy_out(sq.ple_state, "ple_state");
     copy_out(sq.tail_mtp[sq.mtp_tail_cur], "tail_mtp");
     copy_out(sq.mtp_prev, "mtp_prev");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "capture_seq_branch_state sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "capture_seq_branch_state sync");
     return out;
 }
 
 template <typename SeqState>
 inline void apply_seq_branch_state(SeqState &sq, const GdnBranchState &in, hipStream_t stream) {
-    STRIX_CHECK(in.ple_hist_bytes.size() == sizeof(sq.ple_hist), "apply_seq_branch_state: ple_hist size mismatch");
+    FAF_CHECK(in.ple_hist_bytes.size() == sizeof(sq.ple_hist), "apply_seq_branch_state: ple_hist size mismatch");
     std::memcpy(&sq.ple_hist, in.ple_hist_bytes.data(), sizeof(sq.ple_hist));
 
     const uint8_t *cur = in.blob.data();
@@ -138,8 +138,8 @@ inline void apply_seq_branch_state(SeqState &sq, const GdnBranchState &in, hipSt
     auto copy_in = [&](auto &buf, const char *what) {
         const size_t bytes = buf.size() * sizeof(*buf.get());
         if (!bytes) return;
-        STRIX_CHECK((size_t)(end - cur) >= bytes, "apply_seq_branch_state: truncated ", what);
-        STRIX_HIP_CHECK(hipMemcpyAsync(buf.get(), cur, bytes, hipMemcpyHostToDevice, stream), "apply branch: ", what);
+        FAF_CHECK((size_t)(end - cur) >= bytes, "apply_seq_branch_state: truncated ", what);
+        FAF_HIP_CHECK(hipMemcpyAsync(buf.get(), cur, bytes, hipMemcpyHostToDevice, stream), "apply branch: ", what);
         cur += bytes;
     };
     for (size_t l = 0; l < sq.conv_state.size(); ++l) {
@@ -151,8 +151,8 @@ inline void apply_seq_branch_state(SeqState &sq, const GdnBranchState &in, hipSt
     copy_in(sq.ple_state, "ple_state");
     copy_in(sq.tail_mtp[sq.mtp_tail_cur], "tail_mtp");
     copy_in(sq.mtp_prev, "mtp_prev");
-    STRIX_CHECK(cur == end, "apply_seq_branch_state: trailing bytes");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "apply_seq_branch_state sync");
+    FAF_CHECK(cur == end, "apply_seq_branch_state: trailing bytes");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "apply_seq_branch_state sync");
 
     sq.pos = in.pos;
     sq.rope_delta = in.rope_delta;
@@ -164,4 +164,4 @@ inline void apply_seq_branch_state(SeqState &sq, const GdnBranchState &in, hipSt
     sq.rewind_to.push_back(sq.pos);
 }
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

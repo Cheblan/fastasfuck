@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class Mistral5Backend : public LmBackend {
 public:
@@ -163,4 +163,4 @@ private:
     std::vector<std::vector<bool>> snap_valid_;
 };
 
-}  // namespace strix
+}  // namespace faf

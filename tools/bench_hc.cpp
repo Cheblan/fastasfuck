@@ -6,32 +6,32 @@
 #include <cstdio>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 template <typename T>
 struct DevBuf {
     T *p = nullptr;
-    explicit DevBuf(size_t n) { STRIX_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc"); }
+    explicit DevBuf(size_t n) { FAF_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc"); }
     ~DevBuf() { if (p) (void)hipFree(p); }
 };
 
 static double bench_ms(hipEvent_t e0, hipEvent_t e1, int iters, auto fn) {
     fn();
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "warmup");
-    STRIX_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "warmup");
+    FAF_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
     for (int i = 0; i < iters; ++i) fn();
-    STRIX_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
-    STRIX_HIP_CHECK(hipEventSynchronize(e1), "sync");
+    FAF_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
+    FAF_HIP_CHECK(hipEventSynchronize(e1), "sync");
     float ms = 0.0f;
-    STRIX_HIP_CHECK(hipEventElapsedTime(&ms, e0, e1), "elapsed");
+    FAF_HIP_CHECK(hipEventElapsedTime(&ms, e0, e1), "elapsed");
     return (double)ms / iters;
 }
 
 int main() {
     hipEvent_t e0, e1;
-    STRIX_HIP_CHECK(hipEventCreate(&e0), "ev0");
-    STRIX_HIP_CHECK(hipEventCreate(&e1), "ev1");
+    FAF_HIP_CHECK(hipEventCreate(&e0), "ev0");
+    FAF_HIP_CHECK(hipEventCreate(&e1), "ev1");
 
     struct ModelShape {
         const char *name;
@@ -66,18 +66,18 @@ int main() {
         DevBuf<uint8_t> uq((size_t)(K * s.r));
         DevBuf<uint16_t> us((size_t)(K * groups_up)), um((size_t)(K * groups_up));
 
-        STRIX_HIP_CHECK(hipMemset(x.p, 0x3c, (size_t)(s.T * K) * 2), "mx");
-        STRIX_HIP_CHECK(hipMemset(y.p, 0x3c, (size_t)(s.T * s.d) * 2), "my");
-        STRIX_HIP_CHECK(hipMemset(h.p, 0x3c, (size_t)(s.T * s.r) * 4), "mh");
-        STRIX_HIP_CHECK(hipMemset(w_in.p, 0x3f, (size_t)(s.T * s.H) * 4), "mw");
-        STRIX_HIP_CHECK(hipMemset(inv.p, 0x3f, (size_t)(s.T * s.H) * 4), "mi");
-        STRIX_HIP_CHECK(hipMemset(norm_w.p, 0x3f, (size_t)K * 4), "mn");
-        STRIX_HIP_CHECK(hipMemset(dq.p, 0x33, dq.p ? (size_t)((R_pad / 16) * (K / 16) * 256) : 0), "mdq");
-        STRIX_HIP_CHECK(hipMemset(ds.p, 0x3c, (size_t)(R_pad * groups_down) * 2), "mds");
-        STRIX_HIP_CHECK(hipMemset(dm.p, 0x00, (size_t)(R_pad * groups_down) * 2), "mdm");
-        STRIX_HIP_CHECK(hipMemset(uq.p, 0x33, (size_t)(K * s.r)), "muq");
-        STRIX_HIP_CHECK(hipMemset(us.p, 0x3c, (size_t)(K * groups_up) * 2), "mus");
-        STRIX_HIP_CHECK(hipMemset(um.p, 0x00, (size_t)(K * groups_up) * 2), "mum");
+        FAF_HIP_CHECK(hipMemset(x.p, 0x3c, (size_t)(s.T * K) * 2), "mx");
+        FAF_HIP_CHECK(hipMemset(y.p, 0x3c, (size_t)(s.T * s.d) * 2), "my");
+        FAF_HIP_CHECK(hipMemset(h.p, 0x3c, (size_t)(s.T * s.r) * 4), "mh");
+        FAF_HIP_CHECK(hipMemset(w_in.p, 0x3f, (size_t)(s.T * s.H) * 4), "mw");
+        FAF_HIP_CHECK(hipMemset(inv.p, 0x3f, (size_t)(s.T * s.H) * 4), "mi");
+        FAF_HIP_CHECK(hipMemset(norm_w.p, 0x3f, (size_t)K * 4), "mn");
+        FAF_HIP_CHECK(hipMemset(dq.p, 0x33, dq.p ? (size_t)((R_pad / 16) * (K / 16) * 256) : 0), "mdq");
+        FAF_HIP_CHECK(hipMemset(ds.p, 0x3c, (size_t)(R_pad * groups_down) * 2), "mds");
+        FAF_HIP_CHECK(hipMemset(dm.p, 0x00, (size_t)(R_pad * groups_down) * 2), "mdm");
+        FAF_HIP_CHECK(hipMemset(uq.p, 0x33, (size_t)(K * s.r)), "muq");
+        FAF_HIP_CHECK(hipMemset(us.p, 0x3c, (size_t)(K * groups_up) * 2), "mus");
+        FAF_HIP_CHECK(hipMemset(um.p, 0x00, (size_t)(K * groups_up) * 2), "mum");
 
         const Q8DeviceView w_down_inj{dq.p, ds.p, dm.p, R_inj, K, s.G, WeightLayout::Panel16};
         const Q8DeviceView w_down_noinj{dq.p, ds.p, dm.p, s.r, K, s.G, WeightLayout::Panel16};

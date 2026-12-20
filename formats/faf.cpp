@@ -17,7 +17,7 @@
 #include <set>
 #include <thread>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -45,7 +45,7 @@ template <typename T> void put(std::vector<uint8_t> &b, T v) {
     std::memcpy(b.data() + at, &v, sizeof(T));
 }
 void put_str16(std::vector<uint8_t> &b, const std::string &s, const char *what) {
-    STRIX_CHECK(s.size() <= 0xffff, "faf: ", what, " '", s.substr(0, 64), "...' is ", s.size(),
+    FAF_CHECK(s.size() <= 0xffff, "faf: ", what, " '", s.substr(0, 64), "...' is ", s.size(),
                 " bytes, limit 65535");
     put<uint16_t>(b, (uint16_t)s.size());
     b.insert(b.end(), s.begin(), s.end());
@@ -56,7 +56,7 @@ struct Cursor {
     size_t n, at = 0;
     const std::string &path;
     template <typename T> T get(const char *what) {
-        STRIX_CHECK(n - at >= sizeof(T), "faf '", path, "': index ends inside ", what, " (at index byte ", at,
+        FAF_CHECK(n - at >= sizeof(T), "faf '", path, "': index ends inside ", what, " (at index byte ", at,
                     " of ", n, ")");
         T v;
         std::memcpy(&v, p + at, sizeof(T));
@@ -64,7 +64,7 @@ struct Cursor {
         return v;
     }
     std::string str(size_t len, const char *what) {
-        STRIX_CHECK(n - at >= len, "faf '", path, "': index ends inside ", what, " (", len, " bytes at index byte ",
+        FAF_CHECK(n - at >= len, "faf '", path, "': index ends inside ", what, " (", len, " bytes at index byte ",
                     at, " of ", n, ")");
         std::string s(reinterpret_cast<const char *>(p + at), len);
         at += len;
@@ -74,21 +74,21 @@ struct Cursor {
 
 // Checks what the writer and the reader both require of a record (components excluded).
 void validate_record(const FafTensor &t, const std::string &where) {
-    STRIX_CHECK(!t.name.empty(), where, ": tensor with an empty name");
-    STRIX_CHECK(!t.shape.empty() && t.shape.size() <= 8, where, ": tensor '", t.name, "' has ", t.shape.size(),
+    FAF_CHECK(!t.name.empty(), where, ": tensor with an empty name");
+    FAF_CHECK(!t.shape.empty() && t.shape.size() <= 8, where, ": tensor '", t.name, "' has ", t.shape.size(),
                 " dims, expected 1..8");
     for (int64_t d : t.shape)
-        STRIX_CHECK(d >= 1, where, ": tensor '", t.name, "' has shape ", shape_str(t.shape));
-    STRIX_CHECK(t.experts >= 0 && (t.experts == 0 || t.shape[0] % t.experts == 0), where, ": tensor '", t.name,
+        FAF_CHECK(d >= 1, where, ": tensor '", t.name, "' has shape ", shape_str(t.shape));
+    FAF_CHECK(t.experts >= 0 && (t.experts == 0 || t.shape[0] % t.experts == 0), where, ": tensor '", t.name,
                 "': ", t.shape[0], " rows don't split into ", t.experts, " experts");
     int64_t next = 0;
     for (const FafPart &p : t.parts) {
-        STRIX_CHECK(!p.source.empty() && p.rows >= 1 && p.row_offset == next, where, ": tensor '", t.name,
+        FAF_CHECK(!p.source.empty() && p.rows >= 1 && p.row_offset == next, where, ": tensor '", t.name,
                     "' part '", p.source, "' at row ", p.row_offset, " (", p.rows, " rows), expected to start at row ",
                     next);
         next += p.rows;
     }
-    STRIX_CHECK(t.parts.empty() || next == t.shape[0], where, ": tensor '", t.name, "' parts cover ", next,
+    FAF_CHECK(t.parts.empty() || next == t.shape[0], where, ": tensor '", t.name, "' parts cover ", next,
                 " rows of ", t.shape[0]);
 }
 
@@ -126,7 +126,7 @@ const char *faf_role_name(FafRole r) {
 int64_t FafTensor::numel() const {
     int64_t n = 1;
     for (int64_t d : shape) {
-        STRIX_CHECK(d >= 1 && n <= INT64_MAX / d, "faf tensor '", name, "': bad shape ", shape_str(shape));
+        FAF_CHECK(d >= 1 && n <= INT64_MAX / d, "faf tensor '", name, "': bad shape ", shape_str(shape));
         n *= d;
     }
     return n;
@@ -144,10 +144,10 @@ std::vector<FafComponent> faf_components(const FafTensor &t) {
     switch (t.encoding) {
     case FafEncoding::Q4RowMajor:
     case FafEncoding::Q4ChunkMajor: {
-        STRIX_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
+        FAF_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
                     " needs shape [N, K], got ", shape_str(t.shape));
         const int64_t N = t.shape[0], K = t.shape[1], G = t.group_size;
-        STRIX_CHECK(q4_group_size_supported(G) && K % G == 0, "faf tensor '", t.name, "': ",
+        FAF_CHECK(q4_group_size_supported(G) && K % G == 0, "faf tensor '", t.name, "': ",
                     faf_encoding_name(t.encoding), " with K = ", K, ", group size ", G,
                     " (must be 32/64/128 and divide K)");
         return {comp(FafRole::Q, N * K / 2), comp(FafRole::Scale, N * (K / G) * 2),
@@ -155,78 +155,78 @@ std::vector<FafComponent> faf_components(const FafTensor &t) {
     }
     case FafEncoding::Q8RowMajor:
     case FafEncoding::Q8ChunkMajor: {
-        STRIX_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
+        FAF_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
                     " needs shape [N, K], got ", shape_str(t.shape));
         const int64_t N = t.shape[0], K = t.shape[1], G = t.group_size;
-        STRIX_CHECK(q4_group_size_supported(G) && K % G == 0, "faf tensor '", t.name, "': ",
+        FAF_CHECK(q4_group_size_supported(G) && K % G == 0, "faf tensor '", t.name, "': ",
                     faf_encoding_name(t.encoding), " with K = ", K, ", group size ", G,
                     " (must be 32/64/128 and divide K)");
         return {comp(FafRole::Q, N * K), comp(FafRole::Scale, N * (K / G) * 2),
                 comp(FafRole::Min, N * (K / G) * 2)};
     }
     case FafEncoding::Q6RowMajor: {  // formats/q6.hpp: per row a low plane [K/2] then a high plane [K/4]
-        STRIX_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
+        FAF_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
                     " needs shape [N, K], got ", shape_str(t.shape));
         const int64_t N = t.shape[0], K = t.shape[1], G = t.group_size;
-        STRIX_CHECK(q4_group_size_supported(G) && K % G == 0 && K % 64 == 0, "faf tensor '", t.name, "': ",
+        FAF_CHECK(q4_group_size_supported(G) && K % G == 0 && K % 64 == 0, "faf tensor '", t.name, "': ",
                     faf_encoding_name(t.encoding), " with K = ", K, ", group size ", G,
                     " (must be 32/64/128 and divide K; K a multiple of 64)");
         return {comp(FafRole::Q, N * (K / 2 + K / 4)), comp(FafRole::Scale, N * (K / G) * 2),
                 comp(FafRole::Min, N * (K / G) * 2)};
     }
     case FafEncoding::Q5RowMajor: {  // formats/q5.hpp: per row a low plane [K/2] then a high plane [K/8]
-        STRIX_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
+        FAF_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
                     " needs shape [N, K], got ", shape_str(t.shape));
         const int64_t N = t.shape[0], K = t.shape[1], G = t.group_size;
-        STRIX_CHECK(q4_group_size_supported(G) && K % G == 0 && K % 128 == 0, "faf tensor '", t.name, "': ",
+        FAF_CHECK(q4_group_size_supported(G) && K % G == 0 && K % 128 == 0, "faf tensor '", t.name, "': ",
                     faf_encoding_name(t.encoding), " with K = ", K, ", group size ", G,
                     " (must be 32/64/128 and divide K; K a multiple of 128)");
         return {comp(FafRole::Q, N * (K / 2 + K / 8)), comp(FafRole::Scale, N * (K / G) * 2),
                 comp(FafRole::Min, N * (K / G) * 2)};
     }
     case FafEncoding::HT4: {  // kernels/linear_ht4.hpp: 4-bit tail-biting Hadamard-trellis codes + Rademacher signs
-        STRIX_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ht4 needs shape [N, K], got ", shape_str(t.shape));
+        FAF_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': ht4 needs shape [N, K], got ", shape_str(t.shape));
         const int64_t N = t.shape[0], K = t.shape[1], E = std::max<int64_t>(t.experts, 1);
-        STRIX_CHECK(t.group_size == 0, "faf tensor '", t.name, "': ht4 has group size ", t.group_size, ", expected 0");
-        STRIX_CHECK(N % 128 == 0 && K % 128 == 0, "faf tensor '", t.name, "': ht4 needs N % 128 == 0 and K % 128 == 0, got ",
+        FAF_CHECK(t.group_size == 0, "faf tensor '", t.name, "': ht4 has group size ", t.group_size, ", expected 0");
+        FAF_CHECK(N % 128 == 0 && K % 128 == 0, "faf tensor '", t.name, "': ht4 needs N % 128 == 0 and K % 128 == 0, got ",
                     shape_str(t.shape));
         // q: [N/16, K/16, 128] bytes = N*K/2 (4-bit codes, [E*N, K] + experts=E for stacked MoE);
         // su: FP32 [K] shared or [E, K] per-expert; sv: FP32 [N] / [E, N] (N = rows/E per expert).
         return {comp(FafRole::Q, N * K / 2), comp(FafRole::Su, E * K * 4), comp(FafRole::Sv, N * 4)};
     }
     case FafEncoding::MXFP4: {  // OCP MXFP4: packed E2M1 nibbles [N, K/2] + UE8M0 uint8 scales [N, K/32]
-        STRIX_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': mxfp4 needs shape [N, K], got ", shape_str(t.shape));
+        FAF_CHECK(t.shape.size() == 2, "faf tensor '", t.name, "': mxfp4 needs shape [N, K], got ", shape_str(t.shape));
         const int64_t N = t.shape[0], K = t.shape[1];
-        STRIX_CHECK(t.group_size == 32 && K % 32 == 0, "faf tensor '", t.name, "': mxfp4 with K = ", K,
+        FAF_CHECK(t.group_size == 32 && K % 32 == 0, "faf tensor '", t.name, "': mxfp4 with K = ", K,
                     ", group size ", t.group_size, " (expected group_size=32 and K % 32 == 0)");
         return {comp(FafRole::Q, N * (K / 2)), comp(FafRole::Scale, N * (K / 32))};
     }
     case FafEncoding::BF16:
     case FafEncoding::F32:
     case FafEncoding::I64: {
-        STRIX_CHECK(t.group_size == 0, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
+        FAF_CHECK(t.group_size == 0, "faf tensor '", t.name, "': ", faf_encoding_name(t.encoding),
                     " has group size ", t.group_size, ", expected 0");
         const int64_t es = t.encoding == FafEncoding::BF16 ? 2 : t.encoding == FafEncoding::F32 ? 4 : 8;
-        STRIX_CHECK(n <= INT64_MAX / es, "faf tensor '", t.name, "': ", n, " elements overflow");
+        FAF_CHECK(n <= INT64_MAX / es, "faf tensor '", t.name, "': ", n, " elements overflow");
         return {comp(FafRole::Data, n * es)};
     }
     }
-    STRIX_CHECK(false, "faf tensor '", t.name, "': unknown encoding ", (int)t.encoding);
+    FAF_CHECK(false, "faf tensor '", t.name, "': unknown encoding ", (int)t.encoding);
     return {};
 }
 
-StrixHasher::StrixHasher(size_t n) : total_(n) {
+FafHasher::FafHasher(size_t n) : total_(n) {
     h_[0] = n ^ kK1, h_[1] = n ^ kK2, h_[2] = ~n ^ kK1, h_[3] = ~n ^ kK2;
 }
 
-void StrixHasher::consume_block(const uint8_t *p) {
+void FafHasher::consume_block(const uint8_t *p) {
     uint64_t w[4];
     std::memcpy(w, p, 32);
     h_[0] = mix(h_[0], w[0]), h_[1] = mix(h_[1], w[1]), h_[2] = mix(h_[2], w[2]), h_[3] = mix(h_[3], w[3]);
 }
 
-void StrixHasher::update(const void *data, size_t len) {
-    STRIX_CHECK(fed_ + len <= total_, "StrixHasher: update of ", len, " bytes with ", fed_, " of ", total_,
+void FafHasher::update(const void *data, size_t len) {
+    FAF_CHECK(fed_ + len <= total_, "FafHasher: update of ", len, " bytes with ", fed_, " of ", total_,
                 " already fed - more than the length the hasher was made for");
     const uint8_t *p = static_cast<const uint8_t *>(data);
     if (len == 0) return;
@@ -240,9 +240,9 @@ void StrixHasher::update(const void *data, size_t len) {
     if (len > 0) carry_.insert(carry_.end(), p, p + len), fed_ += len;
 }
 
-uint64_t StrixHasher::final() {
-    STRIX_CHECK(fed_ == total_, "StrixHasher::final: ", fed_, " of ", total_, " bytes fed - the state is short");
-    STRIX_CHECK(carry_.size() < 32, "StrixHasher::final: ", carry_.size(), " bytes carried (a full block was "
+uint64_t FafHasher::final() {
+    FAF_CHECK(fed_ == total_, "FafHasher::final: ", fed_, " of ", total_, " bytes fed - the state is short");
+    FAF_CHECK(carry_.size() < 32, "FafHasher::final: ", carry_.size(), " bytes carried (a full block was "
                 "never consumed - an update bug)");
     const uint8_t *p = carry_.data();
     size_t i = 0;
@@ -264,8 +264,8 @@ uint64_t StrixHasher::final() {
 
 // One definition of the arithmetic: the one-shot hash is the streaming one over a single update, so a file
 // written in pieces and a file written at once can never disagree.
-uint64_t strix_hash64(const void *data, size_t n) {
-    StrixHasher h(n);
+uint64_t faf_hash64(const void *data, size_t n) {
+    FafHasher h(n);
     h.update(data, n);
     return h.final();
 }
@@ -276,12 +276,12 @@ FafWriter::FafWriter(const std::string &path, std::map<std::string, std::string>
                            std::vector<FafTensor> tensors)
     : path_(path), meta_(std::move(meta)), tensors_(std::move(tensors)) {
     const std::string where = "FafWriter('" + path + "')";
-    STRIX_CHECK(!path.empty(), "FafWriter: empty path");
-    STRIX_CHECK(!tensors_.empty(), where, ": no tensors");
+    FAF_CHECK(!path.empty(), "FafWriter: empty path");
+    FAF_CHECK(!tensors_.empty(), where, ": no tensors");
     std::set<std::string> names;
     for (FafTensor &t : tensors_) {
         validate_record(t, where);
-        STRIX_CHECK(names.insert(t.name).second, where, ": tensor '", t.name, "' planned twice");
+        FAF_CHECK(names.insert(t.name).second, where, ": tensor '", t.name, "' planned twice");
         t.components = faf_components(t);
     }
     index_bytes_ = encode_index().size();  // hashes are fixed-width: the size is final
@@ -298,8 +298,8 @@ FafWriter::FafWriter(const std::string &path, std::map<std::string, std::string>
     }
     file_bytes_ = cur;
     fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    STRIX_CHECK(fd_ >= 0, where, ": open for writing failed: ", std::strerror(errno));
-    STRIX_CHECK(::ftruncate(fd_, (off_t)file_bytes_) == 0, where, ": ftruncate to ", file_bytes_, " bytes failed: ",
+    FAF_CHECK(fd_ >= 0, where, ": open for writing failed: ", std::strerror(errno));
+    FAF_CHECK(::ftruncate(fd_, (off_t)file_bytes_) == 0, where, ": ftruncate to ", file_bytes_, " bytes failed: ",
                 std::strerror(errno));
     write_header_and_index();
 }
@@ -313,7 +313,7 @@ std::vector<uint8_t> FafWriter::encode_index() const {
     put<uint32_t>(b, (uint32_t)meta_.size());
     for (const auto &[k, v] : meta_) {
         put_str16(b, k, "metadata key");
-        STRIX_CHECK(v.size() <= 0xffffffffu, "faf: metadata '", k, "' too long");
+        FAF_CHECK(v.size() <= 0xffffffffu, "faf: metadata '", k, "' too long");
         put<uint32_t>(b, (uint32_t)v.size());
         b.insert(b.end(), v.begin(), v.end());
     }
@@ -325,7 +325,7 @@ std::vector<uint8_t> FafWriter::encode_index() const {
         for (int64_t d : t.shape) put<int64_t>(b, d);
         put<int64_t>(b, t.group_size);
         put<int64_t>(b, t.experts);
-        STRIX_CHECK(t.parts.size() <= 0xffff, "faf: tensor '", t.name, "' has ", t.parts.size(), " parts");
+        FAF_CHECK(t.parts.size() <= 0xffff, "faf: tensor '", t.name, "' has ", t.parts.size(), " parts");
         put<uint16_t>(b, (uint16_t)t.parts.size());
         for (const FafPart &p : t.parts) {
             put_str16(b, p.source, "part source name");
@@ -353,7 +353,7 @@ void pwrite_all(int fd, const void *data, size_t bytes, uint64_t offset, const s
 
 void FafWriter::write_header_and_index() {
     const std::vector<uint8_t> index = encode_index();
-    STRIX_CHECK(index.size() == index_bytes_, "FafWriter('", path_, "'): index changed size (", index.size(),
+    FAF_CHECK(index.size() == index_bytes_, "FafWriter('", path_, "'): index changed size (", index.size(),
                 " vs planned ", index_bytes_, ")");
     std::vector<uint8_t> h(kFafHeaderBytes, 0);
     std::memcpy(h.data(), kMagic, 8);
@@ -364,48 +364,48 @@ void FafWriter::write_header_and_index() {
     at(24, index_bytes_);
     at(32, data_offset_);
     at(40, file_bytes_);
-    at(48, strix_hash64(index.data(), index.size()));
-    at(120, strix_hash64(h.data(), 120));
+    at(48, faf_hash64(index.data(), index.size()));
+    at(120, faf_hash64(h.data(), 120));
     pwrite_all(fd_, h.data(), h.size(), 0, "FafWriter('" + path_ + "') header");
     pwrite_all(fd_, index.data(), index.size(), kFafHeaderBytes, "FafWriter('" + path_ + "') index");
 }
 
 void FafWriter::write(size_t ti, FafRole role, const void *data, size_t bytes) {
-    STRIX_CHECK(!finished_ && fd_ >= 0, "FafWriter('", path_, "'): write after finish");
-    STRIX_CHECK(ti < tensors_.size(), "FafWriter('", path_, "'): tensor index ", ti, " of ", tensors_.size());
+    FAF_CHECK(!finished_ && fd_ >= 0, "FafWriter('", path_, "'): write after finish");
+    FAF_CHECK(ti < tensors_.size(), "FafWriter('", path_, "'): tensor index ", ti, " of ", tensors_.size());
     FafTensor &t = tensors_[ti];
     for (size_t ci = 0; ci < t.components.size(); ++ci) {
         FafComponent &c = t.components[ci];
         if (c.role != role) continue;
-        STRIX_CHECK(data != nullptr, "FafWriter: null data for '", t.name, "' ", faf_role_name(role));
-        STRIX_CHECK(bytes == c.bytes, "FafWriter: '", t.name, "' ", faf_role_name(role), " is ", bytes,
+        FAF_CHECK(data != nullptr, "FafWriter: null data for '", t.name, "' ", faf_role_name(role));
+        FAF_CHECK(bytes == c.bytes, "FafWriter: '", t.name, "' ", faf_role_name(role), " is ", bytes,
                     " bytes, planned ", c.bytes, " (", faf_encoding_name(t.encoding), " ", shape_str(t.shape),
                     ")");
-        STRIX_CHECK(!written_[ti][ci], "FafWriter: '", t.name, "' ", faf_role_name(role), " written twice");
+        FAF_CHECK(!written_[ti][ci], "FafWriter: '", t.name, "' ", faf_role_name(role), " written twice");
         pwrite_all(fd_, data, bytes, c.offset, "FafWriter('" + path_ + "') tensor '" + t.name + "'");
-        c.hash = strix_hash64(data, bytes);
+        c.hash = faf_hash64(data, bytes);
         // Push it to disk now and drop it from the page cache: ~67 GiB of dirty pages would otherwise sit in
         // RAM until the final sync (and the verify pass should read what's on disk).
-        STRIX_CHECK(::sync_file_range(fd_, (off_t)c.offset, (off_t)bytes,
+        FAF_CHECK(::sync_file_range(fd_, (off_t)c.offset, (off_t)bytes,
                                       SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER) == 0,
                     "FafWriter('", path_, "'): sync_file_range for '", t.name, "' failed: ", std::strerror(errno));
         (void)::posix_fadvise(fd_, (off_t)c.offset, (off_t)bytes, POSIX_FADV_DONTNEED);
         written_[ti][ci] = true;
         return;
     }
-    STRIX_CHECK(false, "FafWriter: '", t.name, "' (", faf_encoding_name(t.encoding), ") has no ",
+    FAF_CHECK(false, "FafWriter: '", t.name, "' (", faf_encoding_name(t.encoding), ") has no ",
                 faf_role_name(role), " component");
 }
 
 void FafWriter::finish() {
-    STRIX_CHECK(!finished_, "FafWriter('", path_, "'): finish called twice");
+    FAF_CHECK(!finished_, "FafWriter('", path_, "'): finish called twice");
     for (size_t ti = 0; ti < tensors_.size(); ++ti)
         for (size_t ci = 0; ci < written_[ti].size(); ++ci)
-            STRIX_CHECK(written_[ti][ci], "FafWriter('", path_, "'): tensor '", tensors_[ti].name, "' ",
+            FAF_CHECK(written_[ti][ci], "FafWriter('", path_, "'): tensor '", tensors_[ti].name, "' ",
                         faf_role_name(tensors_[ti].components[ci].role), " was never written");
     write_header_and_index();
-    STRIX_CHECK(::fdatasync(fd_) == 0, "FafWriter('", path_, "'): fdatasync failed: ", std::strerror(errno));
-    STRIX_CHECK(::close(fd_) == 0, "FafWriter('", path_, "'): close failed: ", std::strerror(errno));
+    FAF_CHECK(::fdatasync(fd_) == 0, "FafWriter('", path_, "'): fdatasync failed: ", std::strerror(errno));
+    FAF_CHECK(::close(fd_) == 0, "FafWriter('", path_, "'): close failed: ", std::strerror(errno));
     fd_ = -1;
     finished_ = true;
 }
@@ -415,19 +415,19 @@ void FafWriter::finish() {
 FafFile::FafFile(const std::string &path) : path_(path) {
     const std::string where = "faf '" + path + "'";
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    STRIX_CHECK(fd >= 0, where, ": open failed: ", std::strerror(errno));
+    FAF_CHECK(fd >= 0, where, ": open failed: ", std::strerror(errno));
     struct stat st{};
     const int sr = ::fstat(fd, &st);
     const int err = errno;
     if (sr != 0) ::close(fd);
-    STRIX_CHECK(sr == 0, where, ": fstat failed: ", std::strerror(err));
+    FAF_CHECK(sr == 0, where, ": fstat failed: ", std::strerror(err));
     const uint64_t size = (uint64_t)st.st_size;
     if (size < kFafHeaderBytes) ::close(fd);
-    STRIX_CHECK(size >= kFafHeaderBytes, where, ": ", size, " bytes, smaller than the ", kFafHeaderBytes,
+    FAF_CHECK(size >= kFafHeaderBytes, where, ": ", size, " bytes, smaller than the ", kFafHeaderBytes,
                 "-byte header");
     map_ = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
     ::close(fd);
-    STRIX_CHECK(map_ != MAP_FAILED, where, ": mmap of ", size, " bytes failed: ", std::strerror(errno));
+    FAF_CHECK(map_ != MAP_FAILED, where, ": mmap of ", size, " bytes failed: ", std::strerror(errno));
     file_bytes_ = size;
     const auto *b = static_cast<const uint8_t *>(map_);
     try {
@@ -435,24 +435,24 @@ FafFile::FafFile(const std::string &path) : path_(path) {
             std::memcpy(&v, b + off, sizeof(v));
             return v;
         };
-        STRIX_CHECK(std::memcmp(b, kMagic, 8) == 0 || std::memcmp(b, kLegacyMagic, 8) == 0, where, ": not a .faf or legacy .strixw file (bad magic)");
+        FAF_CHECK(std::memcmp(b, kMagic, 8) == 0 || std::memcmp(b, kLegacyMagic, 8) == 0, where, ": not a .faf or legacy .strixw file (bad magic)");
         const uint32_t version = rd(8, uint32_t{}), hsize = rd(12, uint32_t{});
-        STRIX_CHECK(version >= kFafOldestVersion && version <= kFafVersion, where, ": format version ", version,
+        FAF_CHECK(version >= kFafOldestVersion && version <= kFafVersion, where, ": format version ", version,
                     ", this build reads ", kFafOldestVersion, "..", kFafVersion, " (re-run the converter)");
-        STRIX_CHECK(hsize == kFafHeaderBytes, where, ": header size ", hsize, ", expected ", kFafHeaderBytes);
-        STRIX_CHECK(rd(120, uint64_t{}) == strix_hash64(b, 120), where, ": header hash mismatch (corrupt header)");
+        FAF_CHECK(hsize == kFafHeaderBytes, where, ": header size ", hsize, ", expected ", kFafHeaderBytes);
+        FAF_CHECK(rd(120, uint64_t{}) == faf_hash64(b, 120), where, ": header hash mismatch (corrupt header)");
         const uint64_t index_off = rd(16, uint64_t{}), index_bytes = rd(24, uint64_t{}),
                        file_bytes = rd(40, uint64_t{});
         data_offset_ = rd(32, uint64_t{});
-        STRIX_CHECK(file_bytes == size, where, ": header says ", file_bytes, " bytes, the file has ", size,
+        FAF_CHECK(file_bytes == size, where, ": header says ", file_bytes, " bytes, the file has ", size,
                     " (truncated or appended to)");
-        STRIX_CHECK(index_off == kFafHeaderBytes && index_bytes <= size - index_off, where, ": index at ",
+        FAF_CHECK(index_off == kFafHeaderBytes && index_bytes <= size - index_off, where, ": index at ",
                     index_off, " (", index_bytes, " bytes) doesn't fit the ", size, "-byte file");
-        STRIX_CHECK(data_offset_ % kFafTensorAlign == 0 && data_offset_ >= index_off + index_bytes &&
+        FAF_CHECK(data_offset_ % kFafTensorAlign == 0 && data_offset_ >= index_off + index_bytes &&
                         data_offset_ <= size,
                     where, ": data offset ", data_offset_, " (index ends at ", index_off + index_bytes,
                     ", alignment ", kFafTensorAlign, ")");
-        STRIX_CHECK(rd(48, uint64_t{}) == strix_hash64(b + index_off, index_bytes), where,
+        FAF_CHECK(rd(48, uint64_t{}) == faf_hash64(b + index_off, index_bytes), where,
                     ": index hash mismatch (corrupt index)");
 
         Cursor c{b + index_off, index_bytes, 0, path_};
@@ -460,10 +460,10 @@ FafFile::FafFile(const std::string &path) : path_(path) {
         for (uint32_t i = 0; i < nmeta; ++i) {
             std::string k = c.str(c.get<uint16_t>("metadata key length"), "metadata key");
             std::string v = c.str(c.get<uint32_t>("metadata value length"), "metadata value");
-            STRIX_CHECK(meta_.emplace(k, std::move(v)).second, where, ": metadata key '", k, "' twice");
+            FAF_CHECK(meta_.emplace(k, std::move(v)).second, where, ": metadata key '", k, "' twice");
         }
         const uint32_t ntensors = c.get<uint32_t>("tensor count");
-        STRIX_CHECK(ntensors >= 1, where, ": no tensors");
+        FAF_CHECK(ntensors >= 1, where, ": no tensors");
         std::vector<std::pair<uint64_t, uint64_t>> spans;
         for (uint32_t i = 0; i < ntensors; ++i) {
             FafTensor t;
@@ -492,30 +492,30 @@ FafFile::FafFile(const std::string &path) : path_(path) {
             }
             validate_record(t, where);
             const std::vector<FafComponent> want = faf_components(t);
-            STRIX_CHECK(want.size() == t.components.size(), where, ": tensor '", t.name, "' (",
+            FAF_CHECK(want.size() == t.components.size(), where, ": tensor '", t.name, "' (",
                         faf_encoding_name(t.encoding), ") has ", t.components.size(), " components, expected ",
                         want.size());
             for (size_t k = 0; k < want.size(); ++k) {
                 const FafComponent &g = t.components[k];
-                STRIX_CHECK(g.role == want[k].role && g.bytes == want[k].bytes, where, ": tensor '", t.name,
+                FAF_CHECK(g.role == want[k].role && g.bytes == want[k].bytes, where, ": tensor '", t.name,
                             "' component ", k, " is ", faf_role_name(g.role), " of ", g.bytes, " bytes, expected ",
                             faf_role_name(want[k].role), " of ", want[k].bytes, " for ",
                             faf_encoding_name(t.encoding), " ", shape_str(t.shape));
                 // g.offset <= size first: past it, size - g.offset wraps and any g.bytes would pass.
-                STRIX_CHECK(g.offset >= data_offset_ && g.offset <= size && g.offset % kFafComponentAlign == 0 &&
+                FAF_CHECK(g.offset >= data_offset_ && g.offset <= size && g.offset % kFafComponentAlign == 0 &&
                                 g.bytes <= size - g.offset,
                             where, ": tensor '", t.name, "' ", faf_role_name(g.role), " at ", g.offset, " (",
                             g.bytes, " bytes) is outside the data region [", data_offset_, ", ", size,
                             ") or not ", kFafComponentAlign, "-aligned");
                 spans.emplace_back(g.offset, g.offset + g.bytes);
             }
-            STRIX_CHECK(by_name_.emplace(t.name, tensors_.size()).second, where, ": tensor '", t.name, "' twice");
+            FAF_CHECK(by_name_.emplace(t.name, tensors_.size()).second, where, ": tensor '", t.name, "' twice");
             tensors_.push_back(std::move(t));
         }
-        STRIX_CHECK(c.at == c.n, where, ": ", c.n - c.at, " unread bytes after the last index record");
+        FAF_CHECK(c.at == c.n, where, ": ", c.n - c.at, " unread bytes after the last index record");
         std::sort(spans.begin(), spans.end());
         for (size_t i = 1; i < spans.size(); ++i)
-            STRIX_CHECK(spans[i].first >= spans[i - 1].second, where, ": components overlap at byte ", spans[i].first);
+            FAF_CHECK(spans[i].first >= spans[i - 1].second, where, ": components overlap at byte ", spans[i].first);
     } catch (...) {
         ::munmap(map_, file_bytes_);
         map_ = nullptr;
@@ -529,7 +529,7 @@ FafFile::~FafFile() {
 
 const std::string &FafFile::meta(const std::string &key) const {
     auto it = meta_.find(key);
-    STRIX_CHECK(it != meta_.end(), "faf '", path_, "': no metadata key '", key, "'");
+    FAF_CHECK(it != meta_.end(), "faf '", path_, "': no metadata key '", key, "'");
     return it->second;
 }
 
@@ -540,21 +540,21 @@ const FafTensor *FafFile::find(const std::string &name) const {
 
 const FafTensor &FafFile::get(const std::string &name) const {
     const FafTensor *t = find(name);
-    STRIX_CHECK(t != nullptr, "faf '", path_, "': no tensor '", name, "' (", tensors_.size(), " tensors)");
+    FAF_CHECK(t != nullptr, "faf '", path_, "': no tensor '", name, "' (", tensors_.size(), " tensors)");
     return *t;
 }
 
 const void *FafFile::data(const FafTensor &t, FafRole role) const {
-    STRIX_CHECK(find(t.name) == &t, "faf '", path_, "': tensor '", t.name, "' is not from this file");
+    FAF_CHECK(find(t.name) == &t, "faf '", path_, "': tensor '", t.name, "' is not from this file");
     for (const FafComponent &c : t.components)
         if (c.role == role) return static_cast<const uint8_t *>(map_) + c.offset;
-    STRIX_CHECK(false, "faf '", path_, "': tensor '", t.name, "' (", faf_encoding_name(t.encoding),
+    FAF_CHECK(false, "faf '", path_, "': tensor '", t.name, "' (", faf_encoding_name(t.encoding),
                 ") has no ", faf_role_name(role), " component");
     return nullptr;
 }
 
 void FafFile::verify_hashes(int threads) const {
-    STRIX_CHECK(threads >= 1 && threads <= 1024, "verify_hashes: threads = ", threads);
+    FAF_CHECK(threads >= 1 && threads <= 1024, "verify_hashes: threads = ", threads);
     std::vector<std::pair<const FafTensor *, const FafComponent *>> work;
     for (const FafTensor &t : tensors_)
         for (const FafComponent &c : t.components) work.emplace_back(&t, &c);
@@ -564,7 +564,7 @@ void FafFile::verify_hashes(int threads) const {
     auto worker = [&] {
         for (size_t i; (i = next.fetch_add(1)) < work.size();) {
             const auto [t, c] = work[i];
-            const uint64_t h = strix_hash64(static_cast<const uint8_t *>(map_) + c->offset, c->bytes);
+            const uint64_t h = faf_hash64(static_cast<const uint8_t *>(map_) + c->offset, c->bytes);
             if (h != c->hash) {
                 std::lock_guard<std::mutex> lock(mu);
                 if (first_error.empty())
@@ -576,7 +576,7 @@ void FafFile::verify_hashes(int threads) const {
     std::vector<std::thread> pool;
     for (int i = 0; i < threads; ++i) pool.emplace_back(worker);
     for (std::thread &th : pool) th.join();
-    STRIX_CHECK(first_error.empty(), "faf '", path_, "': hash mismatch in ", first_error, " - the file is corrupt");
+    FAF_CHECK(first_error.empty(), "faf '", path_, "': hash mismatch in ", first_error, " - the file is corrupt");
 }
 
-}  // namespace strix
+}  // namespace faf

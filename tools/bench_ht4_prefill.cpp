@@ -6,32 +6,32 @@
 #include <cstdint>
 #include <cstdio>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 template <typename T>
 struct DevBuf {
     T *p = nullptr;
-    explicit DevBuf(size_t n) { STRIX_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc"); }
+    explicit DevBuf(size_t n) { FAF_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc"); }
     ~DevBuf() { if (p) (void)hipFree(p); }
 };
 
 static double bench_ms(hipEvent_t e0, hipEvent_t e1, int iters, auto fn) {
     fn();
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "warmup");
-    STRIX_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "warmup");
+    FAF_HIP_CHECK(hipEventRecord(e0, nullptr), "e0");
     for (int i = 0; i < iters; ++i) fn();
-    STRIX_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
-    STRIX_HIP_CHECK(hipEventSynchronize(e1), "sync");
+    FAF_HIP_CHECK(hipEventRecord(e1, nullptr), "e1");
+    FAF_HIP_CHECK(hipEventSynchronize(e1), "sync");
     float ms = 0.0f;
-    STRIX_HIP_CHECK(hipEventElapsedTime(&ms, e0, e1), "elapsed");
+    FAF_HIP_CHECK(hipEventElapsedTime(&ms, e0, e1), "elapsed");
     return (double)ms / iters;
 }
 
 int main() {
     hipEvent_t e0, e1;
-    STRIX_HIP_CHECK(hipEventCreate(&e0), "ev0");
-    STRIX_HIP_CHECK(hipEventCreate(&e1), "ev1");
+    FAF_HIP_CHECK(hipEventCreate(&e0), "ev0");
+    FAF_HIP_CHECK(hipEventCreate(&e1), "ev1");
 
     const int64_t M = 8192;
     const int iters = 10;
@@ -40,9 +40,9 @@ int main() {
     for (int64_t K : {2048LL, 4096LL, 5120LL, 6144LL}) {
         DevBuf<uint16_t> x(M * K), x_rot(M * K);
         DevBuf<float> su(K), y_f32(M * K);
-        STRIX_HIP_CHECK(hipMemset(x.p, 0x3c, (size_t)(M * K) * 2), "memset");
-        STRIX_HIP_CHECK(hipMemset(su.p, 0x3f, (size_t)K * 4), "memset");
-        STRIX_HIP_CHECK(hipMemset(y_f32.p, 0x3f, (size_t)(M * K) * 4), "memset");
+        FAF_HIP_CHECK(hipMemset(x.p, 0x3c, (size_t)(M * K) * 2), "memset");
+        FAF_HIP_CHECK(hipMemset(su.p, 0x3f, (size_t)K * 4), "memset");
+        FAF_HIP_CHECK(hipMemset(y_f32.p, 0x3f, (size_t)(M * K) * 4), "memset");
         double t_in = bench_ms(e0, e1, iters, [&] {
             fwht128_in_f16(x.p, su.p, x_rot.p, M, K, Act::BF16, nullptr);
         });
@@ -82,11 +82,11 @@ int main() {
         DevBuf<uint16_t> dx_rot(M * c.K);
         DevBuf<uint16_t> dy_bf16(M * c.N);
         DevBuf<float> dy_f32(c.kind == 1 ? M * c.N : 16);
-        STRIX_HIP_CHECK(hipMemset(dq.p, 0x33, q_bytes), "memset q");
-        STRIX_HIP_CHECK(hipMemset(dsu.p, 0x3f, (size_t)c.K * 4), "memset su");
-        STRIX_HIP_CHECK(hipMemset(dsv.p, 0x3f, (size_t)c.N * 4), "memset sv");
-        STRIX_HIP_CHECK(hipMemset(ddsu.p, 0x3f, (size_t)c.N * 4), "memset dsu");
-        STRIX_HIP_CHECK(hipMemset(dx_rot.p, 0x3c, (size_t)(M * c.K) * 2), "memset x");
+        FAF_HIP_CHECK(hipMemset(dq.p, 0x33, q_bytes), "memset q");
+        FAF_HIP_CHECK(hipMemset(dsu.p, 0x3f, (size_t)c.K * 4), "memset su");
+        FAF_HIP_CHECK(hipMemset(dsv.p, 0x3f, (size_t)c.N * 4), "memset sv");
+        FAF_HIP_CHECK(hipMemset(ddsu.p, 0x3f, (size_t)c.N * 4), "memset dsu");
+        FAF_HIP_CHECK(hipMemset(dx_rot.p, 0x3c, (size_t)(M * c.K) * 2), "memset x");
 
         Ht4DeviceView w{dq.p, dsu.p, dsv.p, c.N, c.K};
         double ms = 0.0;

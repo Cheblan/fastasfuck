@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
             }
             args.push_back(argv[i]);
         }
-        strix::ServerSettings s(strix::fastasfuck_server_options(models_dir));
+        faf::ServerSettings s(faf::fastasfuck_server_options(models_dir));
         s.load(args);
         if (s.help()) std::fputs(s.usage("fastasfuck_server").c_str(), stdout);
         else if (s.print_config()) std::fputs(s.render().c_str(), stdout);

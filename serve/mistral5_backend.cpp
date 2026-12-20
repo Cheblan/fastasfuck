@@ -12,7 +12,7 @@
 #include <iterator>
 #include <limits>
 
-namespace strix {
+namespace faf {
 
 Mistral5Backend::Mistral5Backend(const Mistral5Model &model, int64_t capacity, int64_t chunk, bool use_mtp,
                                  int64_t n_seqs, int64_t pool_capacity, bool kv_q8)
@@ -71,7 +71,7 @@ bool Mistral5Backend::shortlist_rows(const SamplingParams &p, int64_t at, int64_
     const auto &c = session_->candidates();
     if (c.sl_cap == 0) return false;  // the forward took the full-row head (masks, bias, FP32)
     const int64_t cap = c.sl_cap;
-    STRIX_CHECK(at >= 0 && at + rows <= c.rows && c.sl_cnt.size() == static_cast<size_t>(c.rows) &&
+    FAF_CHECK(at >= 0 && at + rows <= c.rows && c.sl_cnt.size() == static_cast<size_t>(c.rows) &&
                     c.sl_v.size() == static_cast<size_t>(c.rows * cap),
                 "Mistral5Backend: shortlist rows [", at, ", ", at + rows, ") of ", c.rows);
     out = LogitRows{};
@@ -179,7 +179,7 @@ LogitRows Mistral5Backend::shortlist_or_full(const LogitMasks &masks, int64_t at
 LogitRows Mistral5Backend::candidate_rows(int64_t rows) const {
     const auto &c = session_->candidates();
     constexpr int64_t K = kernels::kLogitCands;
-    STRIX_CHECK(c.rows == rows && c.cand.size() == static_cast<size_t>(rows * K) && c.nan.size() == static_cast<size_t>(rows),
+    FAF_CHECK(c.rows == rows && c.cand.size() == static_cast<size_t>(rows * K) && c.nan.size() == static_cast<size_t>(rows),
                 "Mistral5Backend: candidate row mismatch");
     LogitRows l;
     l.rows = rows;
@@ -220,9 +220,9 @@ LogitRows Mistral5Backend::forward_image_prefill(int seq, const std::vector<int3
                                                  int64_t n_valid, const LogitMasks *masks) {
     (void)pos3;
     check_seq(seq, "forward_image_prefill");
-    STRIX_CHECK(model_.has_vision(), "Mistral5Backend::forward_image_prefill: loaded without vision.faf");
+    FAF_CHECK(model_.has_vision(), "Mistral5Backend::forward_image_prefill: loaded without vision.faf");
     if (masks != nullptr) masks->check(n_logits, logits_row(), "Mistral5Backend::forward_image_prefill");
-    STRIX_CHECK(!image.prefill.pixel_values.empty(),
+    FAF_CHECK(!image.prefill.pixel_values.empty(),
                 "Mistral5Backend::forward_image_prefill: empty pixel_values at row ", image.row_start);
     ImageInput in;
     in.pixel_values = image.prefill.pixel_values;
@@ -308,7 +308,7 @@ std::vector<LmBackend::MtpDraftCands> Mistral5Backend::forward_mtp_cands_batch(c
 }
 
 std::vector<LogitRows> Mistral5Backend::verify_batch(const std::vector<VerifyRun> &runs, bool cands, int64_t n_valid) {
-    STRIX_CHECK(!runs.empty() && runs.size() <= static_cast<size_t>(n_seqs_), "invalid Mistral 5 verify batch");
+    FAF_CHECK(!runs.empty() && runs.size() <= static_cast<size_t>(n_seqs_), "invalid Mistral 5 verify batch");
     std::vector<Mistral5Session::BatchRun> batch;
     std::vector<kernels::LogitBiasEntry> bias;
     LogitMasks masks;
@@ -317,7 +317,7 @@ std::vector<LogitRows> Mistral5Backend::verify_batch(const std::vector<VerifyRun
     for (const auto &r : runs) {
         check_seq(r.seq, "verify_batch");
         const int64_t n = static_cast<int64_t>(r.ids.size());
-        STRIX_CHECK(n > 0 && rows + n <= max_verify_rows(), "Mistral5Backend: invalid verify row count");
+        FAF_CHECK(n > 0 && rows + n <= max_verify_rows(), "Mistral5Backend: invalid verify row count");
         if (r.masks) {
             r.masks->check(n, logits_row(), "Mistral5Backend::verify_batch");
             if (r.masks->has_bits()) masks.words = std::max(masks.words, r.masks->words);
@@ -406,7 +406,7 @@ void Mistral5Backend::drop_verify(int seq) {
 
 void Mistral5Backend::save_snapshot(int seq, int slot) {
     check_seq(seq, "save_snapshot");
-    STRIX_CHECK(slot >= 0 && slot < 4, "Mistral5Backend: invalid snapshot slot ", slot);
+    FAF_CHECK(slot >= 0 && slot < 4, "Mistral5Backend: invalid snapshot slot ", slot);
     session_->save_snapshot(snapshots_[static_cast<size_t>(seq)][static_cast<size_t>(slot)], seq);
     snap_valid_[static_cast<size_t>(seq)][static_cast<size_t>(slot)] = true;
 }
@@ -425,13 +425,13 @@ bool Mistral5Backend::can_restore_snapshot(int seq, int slot) const {
 
 void Mistral5Backend::restore_snapshot(int seq, int slot) {
     check_seq(seq, "restore_snapshot");
-    STRIX_CHECK(can_restore_snapshot(seq, slot), "Mistral5Backend: cannot restore slot ", slot);
+    FAF_CHECK(can_restore_snapshot(seq, slot), "Mistral5Backend: cannot restore slot ", slot);
     session_->restore_snapshot(snapshots_[static_cast<size_t>(seq)][static_cast<size_t>(slot)], seq);
 }
 
 void Mistral5Backend::export_snapshot(int seq, int slot, HostBuffer &out, int64_t from) {
     check_seq(seq, "export_snapshot");
-    STRIX_CHECK(can_restore_snapshot(seq, slot), "Mistral5Backend::export_snapshot: slot ", slot, " of seq ", seq,
+    FAF_CHECK(can_restore_snapshot(seq, slot), "Mistral5Backend::export_snapshot: slot ", slot, " of seq ", seq,
                 " is not valid");
     const auto &s = snapshots_[static_cast<size_t>(seq)][static_cast<size_t>(slot)];
     out.resize(session_->state_bytes(s.pos, from));
@@ -440,7 +440,7 @@ void Mistral5Backend::export_snapshot(int seq, int slot, HostBuffer &out, int64_
 
 uint64_t Mistral5Backend::snapshot_bytes(int seq, int slot, int64_t from) const {
     check_seq(seq, "snapshot_bytes");
-    STRIX_CHECK(can_restore_snapshot(seq, slot), "Mistral5Backend::snapshot_bytes: slot ", slot, " of seq ", seq,
+    FAF_CHECK(can_restore_snapshot(seq, slot), "Mistral5Backend::snapshot_bytes: slot ", slot, " of seq ", seq,
                 " is not valid");
     const auto &s = snapshots_[static_cast<size_t>(seq)][static_cast<size_t>(slot)];
     return static_cast<uint64_t>(session_->state_bytes(s.pos, from));
@@ -465,12 +465,12 @@ std::string Mistral5Backend::state_fingerprint() const {
             sig.append(reinterpret_cast<const char *>(&c.hash), sizeof(c.hash));
         }
     }
-    const uint64_t wh = strix_hash64(sig.data(), sig.size());
+    const uint64_t wh = faf_hash64(sig.data(), sig.size());
     uint64_t uh = 0;
     if (ablit_) {
-        uh = strix_hash64(ablit_->r.data(), ablit_->r.size() * sizeof(float));
-        uh ^= strix_hash64(ablit_->attn_w.data(), ablit_->attn_w.size() * sizeof(float));
-        uh ^= strix_hash64(ablit_->mlp_w.data(), ablit_->mlp_w.size() * sizeof(float));
+        uh = faf_hash64(ablit_->r.data(), ablit_->r.size() * sizeof(float));
+        uh ^= faf_hash64(ablit_->attn_w.data(), ablit_->attn_w.size() * sizeof(float));
+        uh ^= faf_hash64(ablit_->mlp_w.data(), ablit_->mlp_w.size() * sizeof(float));
     }
     const auto &meta = f.meta();
     const std::string pack = meta.count("pack") ? meta.at("pack") : "near-native";
@@ -481,7 +481,7 @@ std::string Mistral5Backend::state_fingerprint() const {
                                 static_cast<long long>(model_.dims().n_blocks), mtp_ ? " mtp" : "",
                                 model_.has_vision() ? " vis" : "",
                                 ablit_ ? " uncensor" : "");
-    STRIX_CHECK(n > 0 && n < static_cast<int>(sizeof buf), "Mistral5Backend::state_fingerprint overflow");
+    FAF_CHECK(n > 0 && n < static_cast<int>(sizeof buf), "Mistral5Backend::state_fingerprint overflow");
     std::string out(buf);
     if (ablit_) {
         char ubuf[32];
@@ -527,4 +527,4 @@ float Mistral5Backend::mtp_verify_extra_ms(int64_t pos, int64_t rows) const {
                        static_cast<float>(rows) * (0.015f + (static_cast<float>(pos) * 1.1f) / kIdxBwBytesPerMs));
 }
 
-}  // namespace strix
+}  // namespace faf

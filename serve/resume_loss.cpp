@@ -5,10 +5,10 @@
 #include "common/check.hpp"
 #include "serve/log.hpp"
 
-namespace strix {
+namespace faf {
 
 std::string describe_prompt_position(const std::vector<int32_t> &prompt, int64_t at, int32_t im_start) {
-    STRIX_CHECK(at >= 0, "describe_prompt_position: token ", at, " (want >= 0)");
+    FAF_CHECK(at >= 0, "describe_prompt_position: token ", at, " (want >= 0)");
     const int64_t P = (int64_t)prompt.size();
     if (at >= P) return "at the prompt's end";
     std::vector<int64_t> starts;
@@ -24,8 +24,8 @@ std::string describe_prompt_position(const std::vector<int32_t> &prompt, int64_t
 std::string resume_loss_text(const std::vector<int32_t> &prompt, int64_t start, int64_t common, int64_t their_n,
                              const std::string &what, int32_t im_start) {
     const int64_t P = (int64_t)prompt.size();
-    STRIX_CHECK(P >= 1 && start >= 0 && start < P, "resume_loss_text: resumed at ", start, " of a ", P, "-token prompt");
-    STRIX_CHECK(common >= 0 && common <= std::min(P, their_n), "resume_loss_text: ", common, " tokens shared by a ",
+    FAF_CHECK(P >= 1 && start >= 0 && start < P, "resume_loss_text: resumed at ", start, " of a ", P, "-token prompt");
+    FAF_CHECK(common >= 0 && common <= std::min(P, their_n), "resume_loss_text: ", common, " tokens shared by a ",
                 P, "-token prompt and a ", their_n, "-token state (", what, ")");
     const int64_t lost = std::min(common, P - 1) - start;
     if (lost < kResumeLossReportTokens) return "";
@@ -39,4 +39,4 @@ std::string resume_loss_text(const std::vector<int32_t> &prompt, int64_t start, 
            fmt_n((long long)common) + ", " + describe_prompt_position(prompt, common, im_start);
 }
 
-}  // namespace strix
+}  // namespace faf

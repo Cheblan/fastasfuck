@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 namespace fs = std::filesystem;
 
 namespace {
@@ -40,7 +40,7 @@ void pread_all(int fd, void *p, size_t n, uint64_t at, const std::string &what) 
     while (n > 0) {
         const ssize_t got = ::pread(fd, b, n, (off_t)at);
         if (got < 0 && errno == EINTR) continue;
-        STRIX_CHECK(got > 0, "convert_ngram_table: read of ", what, " failed: ", got < 0 ? std::strerror(errno) : "end of file");
+        FAF_CHECK(got > 0, "convert_ngram_table: read of ", what, " failed: ", got < 0 ? std::strerror(errno) : "end of file");
         b += got, n -= (size_t)got, at += (uint64_t)got;
     }
 }
@@ -51,16 +51,16 @@ int run(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto value = [&](const char *flag) {
-            STRIX_CHECK(i + 1 < argc, flag, " needs a value");
+            FAF_CHECK(i + 1 < argc, flag, " needs a value");
             return std::string(argv[++i]);
         };
         if (a == "--src") src = value("--src");
         else if (a == "--out") out = value("--out");
         else if (a == "--git") git = value("--git");
         else if (a == "--layer") layer = parse_int(value("--layer"), "--layer", 0, 1000);
-        else STRIX_FAIL("convert_ngram_table: unknown argument '", a, "'");
+        else FAF_FAIL("convert_ngram_table: unknown argument '", a, "'");
     }
-    STRIX_CHECK(!src.empty() && !out.empty() && !git.empty(), "usage: convert_ngram_table --src DIR --out DIR --git HASH [--layer 1]");
+    FAF_CHECK(!src.empty() && !out.empty() && !git.empty(), "usage: convert_ngram_table --src DIR --out DIR --git HASH [--layer 1]");
     const auto t0 = std::chrono::steady_clock::now();
     auto el = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
     const std::string P = "model.language_model.layers." + std::to_string(layer) + ".ple.ple_embedding.";
@@ -79,7 +79,7 @@ int run(int argc, char **argv) {
         auto i64 = [&](const std::string &name, std::vector<int64_t> &v) {
             const TensorInfo *t = f.find(P + name);
             if (!t) return;
-            STRIX_CHECK(t->dtype == Dtype::I64, "convert_ngram_table: '", P + name, "' is ", dtype_name(t->dtype));
+            FAF_CHECK(t->dtype == Dtype::I64, "convert_ngram_table: '", P + name, "' is ", dtype_name(t->dtype));
             v.resize((size_t)t->numel());
             std::memcpy(v.data(), f.data(*t), t->byte_length);
         };
@@ -87,20 +87,20 @@ int run(int argc, char **argv) {
         for (int s = 0; s < kShards; ++s) {
             const TensorInfo *t = f.find(P + "ngram_embedding.shard_" + std::to_string(s) + ".weight");
             if (!t) continue;
-            STRIX_CHECK(t->dtype == Dtype::BF16 && t->shape.size() == 2, "convert_ngram_table: shard ", s, " is ",
+            FAF_CHECK(t->dtype == Dtype::BF16 && t->shape.size() == 2, "convert_ngram_table: shard ", s, " is ",
                         dtype_name(t->dtype), " with ", t->shape.size(), " dims, expected BF16 [rows, dim]");
-            STRIX_CHECK(shards[(size_t)s].path.empty(), "convert_ngram_table: shard ", s, " found twice");
+            FAF_CHECK(shards[(size_t)s].path.empty(), "convert_ngram_table: shard ", s, " found twice");
             shards[(size_t)s] = {f.path(), t->byte_offset, t->byte_length, t->shape[0], t->shape[1]};
         }
     }
     for (int s = 0; s < kShards; ++s) {
-        STRIX_CHECK(!shards[(size_t)s].path.empty(), "convert_ngram_table: shard ", s, " of ", kShards, " ('", P,
+        FAF_CHECK(!shards[(size_t)s].path.empty(), "convert_ngram_table: shard ", s, " of ", kShards, " ('", P,
                     "ngram_embedding.shard_", s, ".weight') not found in '", src, "'");
-        STRIX_CHECK(shards[(size_t)s].rows == shards[0].rows && shards[(size_t)s].dim == shards[0].dim,
+        FAF_CHECK(shards[(size_t)s].rows == shards[0].rows && shards[(size_t)s].dim == shards[0].dim,
                     "convert_ngram_table: shard ", s, " is [", shards[(size_t)s].rows, ", ", shards[(size_t)s].dim,
                     "], shard 0 [", shards[0].rows, ", ", shards[0].dim, "]");
     }
-    STRIX_CHECK(mult.size() == 3 && vocab.size() == 16 && offs.size() == 16, "convert_ngram_table: hashing constants under '",
+    FAF_CHECK(mult.size() == 3 && vocab.size() == 16 && offs.size() == 16, "convert_ngram_table: hashing constants under '",
                 P, "': ", mult.size(), " multipliers (expected 3), ", vocab.size(), " vocab sizes, ", offs.size(),
                 " offsets (expected 16 each)");
     NgramTableInfo info;
@@ -126,7 +126,7 @@ int run(int argc, char **argv) {
     for (int s = 0; s < kShards; ++s) {
         const ShardSrc &sh = shards[(size_t)s];
         const int fd = ::open(sh.path.c_str(), O_RDONLY | O_CLOEXEC);
-        STRIX_CHECK(fd >= 0, "convert_ngram_table: open '", sh.path, "' failed: ", std::strerror(errno));
+        FAF_CHECK(fd >= 0, "convert_ngram_table: open '", sh.path, "' failed: ", std::strerror(errno));
         for (int64_t r0 = 0; r0 < sh.rows; r0 += (int64_t)rows_per_chunk) {
             const int64_t n = std::min<int64_t>((int64_t)rows_per_chunk, sh.rows - r0);
             pread_all(fd, buf.data(), (size_t)n * rb, sh.offset + (uint64_t)r0 * rb, "shard " + std::to_string(s));
@@ -149,11 +149,11 @@ int run(int argc, char **argv) {
         const int64_t r = i == 0 ? 0 : i == 1 ? info.rows - 1 : (int64_t)(rng() % (uint64_t)info.rows);
         const ShardSrc &sh = shards[(size_t)(r / shards[0].rows)];
         const int fd = ::open(sh.path.c_str(), O_RDONLY | O_CLOEXEC);
-        STRIX_CHECK(fd >= 0, "convert_ngram_table: reopen '", sh.path, "': ", std::strerror(errno));
+        FAF_CHECK(fd >= 0, "convert_ngram_table: reopen '", sh.path, "': ", std::strerror(errno));
         pread_all(fd, a.data(), rb, sh.offset + (uint64_t)(r % shards[0].rows) * rb, "verify source row");
         ::close(fd);
         pread_all(tf.fd(), b.data(), rb, kNgramTableDataOffset + (uint64_t)r * rb, "verify table row");
-        STRIX_CHECK(a == b, "convert_ngram_table: verify: row ", r, " differs from the source");
+        FAF_CHECK(a == b, "convert_ngram_table: verify: row ", r, " differs from the source");
     }
     std::fprintf(stderr, "[%7.1fs] done: %s, %.2f GiB, 4096 sampled rows verified against the source\n", el(),
                  path.c_str(), (double)info.file_bytes() / (1ull << 30));

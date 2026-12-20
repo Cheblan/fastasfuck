@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <string>
 
-namespace strix {
+namespace faf {
 
 template <int Bits>
 struct QDeviceViewT {
@@ -43,4 +43,4 @@ struct QDeviceT {
     View view() const { return {q.get(), scale.get(), minv.get(), N, K, G}; }
 };
 
-}  // namespace strix
+}  // namespace faf

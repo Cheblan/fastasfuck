@@ -7,7 +7,7 @@
 #include <cstring>
 #include <unordered_map>
 
-namespace strix::json {
+namespace faf::json {
 
 const char *type_name(Type t) {
     switch (t) {
@@ -33,7 +33,7 @@ Value Value::integer(int64_t i) {
     return v;
 }
 Value Value::number(double d) {
-    STRIX_CHECK(std::isfinite(d), "json::Value::number: ", d, " is not finite (JSON has no NaN / inf)");
+    FAF_CHECK(std::isfinite(d), "json::Value::number: ", d, " is not finite (JSON has no NaN / inf)");
     Value v;
     v.type_ = Type::Float, v.d_ = d;
     return v;
@@ -56,7 +56,7 @@ Value Value::object() {
 
 namespace {
 [[noreturn]] void type_fail(const std::string &path, const char *want, Type got) {
-    STRIX_FAIL("'", path, "' must be ", want, ", got ", type_name(got));
+    FAF_FAIL("'", path, "' must be ", want, ", got ", type_name(got));
 }
 }  // namespace
 
@@ -68,7 +68,7 @@ int64_t Value::as_int(const std::string &path) const {
     if (type_ != Type::Int) type_fail(path, "an integer", type_);
     int64_t v = 0;
     const auto [end, ec] = std::from_chars(s_.data(), s_.data() + s_.size(), v);
-    STRIX_CHECK(ec == std::errc() && end == s_.data() + s_.size(), "'", path, "' = ", s_,
+    FAF_CHECK(ec == std::errc() && end == s_.data() + s_.size(), "'", path, "' = ", s_,
                 " is out of the 64-bit integer range");
     return v;
 }
@@ -104,13 +104,13 @@ Value *Value::find(std::string_view key) {
 }
 
 Value &Value::push(Value v) {
-    STRIX_CHECK(type_ == Type::Array, "json::Value::push on ", type_name(type_), ", expected an array");
+    FAF_CHECK(type_ == Type::Array, "json::Value::push on ", type_name(type_), ", expected an array");
     arr_.push_back(std::move(v));
     return arr_.back();
 }
 
 Value &Value::set(std::string key, Value v) {
-    STRIX_CHECK(type_ == Type::Object, "json::Value::set('", key, "') on ", type_name(type_), ", expected an object");
+    FAF_CHECK(type_ == Type::Object, "json::Value::set('", key, "') on ", type_name(type_), ", expected an object");
     for (auto &[k, old] : obj_)
         if (k == key) return old = std::move(v);
     obj_.emplace_back(std::move(key), std::move(v));
@@ -182,7 +182,7 @@ public:
     Parser(std::string_view t, int max_depth) : t_(t), max_depth_(max_depth) {}
 
     Value run() {
-        STRIX_CHECK(max_depth_ >= 1, "json::Value::parse: max_depth ", max_depth_, " must be >= 1");
+        FAF_CHECK(max_depth_ >= 1, "json::Value::parse: max_depth ", max_depth_, " must be >= 1");
         ws();
         Value v = value(0);
         ws();
@@ -199,7 +199,7 @@ private:
         size_t line = 1, col = 1;
         for (size_t k = 0; k < i_ && k < t_.size(); ++k) (t_[k] == '\n') ? (++line, col = 1) : ++col;
         std::string found = i_ >= t_.size() ? "end of input" : "'" + std::string(t_.substr(i_, 12)) + "'";
-        STRIX_FAIL("JSON parse error at byte ", i_, " (line ", line, ", column ", col, "): expected ", expected,
+        FAF_FAIL("JSON parse error at byte ", i_, " (line ", line, ", column ", col, "): expected ", expected,
                    ", found ", found);
     }
     void ws() {
@@ -362,7 +362,7 @@ private:
             i_ = start;
             fail("a number within the double range");
         }
-        STRIX_CHECK(ec == std::errc() && end == lit.data() + lit.size(), "json: from_chars refused '", lit, "'");
+        FAF_CHECK(ec == std::errc() && end == lit.data() + lit.size(), "json: from_chars refused '", lit, "'");
         if (is_float) {
             v.type_ = Type::Float, v.d_ = d;
         } else {
@@ -399,11 +399,11 @@ void append_quoted(std::string &out, std::string_view s) {
 }
 
 std::string python_float_repr(double v) {
-    STRIX_CHECK(std::isfinite(v), "python_float_repr: ", v, " is not finite");
+    FAF_CHECK(std::isfinite(v), "python_float_repr: ", v, " is not finite");
     if (v == 0) return std::signbit(v) ? "-0.0" : "0.0";
     char buf[64];
     const auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::scientific);  // shortest round trip
-    STRIX_CHECK(r.ec == std::errc(), "python_float_repr: to_chars failed");
+    FAF_CHECK(r.ec == std::errc(), "python_float_repr: to_chars failed");
     const std::string sci(buf, r.ptr);  // "-d.ddde+XX"
     const size_t epos = sci.find('e');
     const bool neg = sci[0] == '-';
@@ -470,4 +470,4 @@ std::string Value::dump_python() const {
     return out;
 }
 
-}  // namespace strix::json
+}  // namespace faf::json

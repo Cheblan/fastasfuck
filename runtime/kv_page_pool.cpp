@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 namespace {
 
@@ -15,7 +15,7 @@ constexpr size_t kPageAlign = 256;
 size_t align_up(size_t v, size_t a = kPageAlign) { return (v + a - 1) / a * a; }
 
 size_t act_elem_bytes(kernels::Act act) {
-    STRIX_CHECK(act == kernels::Act::BF16 || act == kernels::Act::F32, "KvPagePool: unsupported activation dtype ",
+    FAF_CHECK(act == kernels::Act::BF16 || act == kernels::Act::F32, "KvPagePool: unsupported activation dtype ",
                 (int)act);
     return act == kernels::Act::F32 ? 4 : 2;
 }
@@ -32,22 +32,22 @@ struct PoolLayout {
 };
 
 PoolLayout compute_layout(const KvPoolSpec &spec) {
-    STRIX_CHECK(spec.n_attn_layers >= 1, "KvPagePool: n_attn_layers = ", spec.n_attn_layers, ", expected >= 1");
-    STRIX_CHECK(spec.W >= 1 && spec.W % kernels::kKv8Block == 0, "KvPagePool: W = ", spec.W,
+    FAF_CHECK(spec.n_attn_layers >= 1, "KvPagePool: n_attn_layers = ", spec.n_attn_layers, ", expected >= 1");
+    FAF_CHECK(spec.W >= 1 && spec.W % kernels::kKv8Block == 0, "KvPagePool: W = ", spec.W,
                 ", expected a positive multiple of ", kernels::kKv8Block);
     if (spec.has_qsa) {
-        STRIX_CHECK(spec.qsa_d >= 8 && spec.qsa_d % 8 == 0, "KvPagePool: qsa_d = ", spec.qsa_d,
+        FAF_CHECK(spec.qsa_d >= 8 && spec.qsa_d % 8 == 0, "KvPagePool: qsa_d = ", spec.qsa_d,
                     ", expected a multiple of 8");
-        STRIX_CHECK(spec.qsa_keys_per_page >= 1, "KvPagePool: qsa_keys_per_page = ", spec.qsa_keys_per_page,
+        FAF_CHECK(spec.qsa_keys_per_page >= 1, "KvPagePool: qsa_keys_per_page = ", spec.qsa_keys_per_page,
                     ", expected >= 1");
     }
     if (spec.has_mtp) {
-        STRIX_CHECK(spec.mtp_W >= 1 && spec.mtp_W % kernels::kKv8Block == 0, "KvPagePool: mtp_W = ", spec.mtp_W,
+        FAF_CHECK(spec.mtp_W >= 1 && spec.mtp_W % kernels::kKv8Block == 0, "KvPagePool: mtp_W = ", spec.mtp_W,
                     ", expected a positive multiple of ", kernels::kKv8Block);
         if (spec.mtp_has_qsa) {
-            STRIX_CHECK(spec.mtp_qsa_d >= 8 && spec.mtp_qsa_d % 8 == 0, "KvPagePool: mtp_qsa_d = ", spec.mtp_qsa_d,
+            FAF_CHECK(spec.mtp_qsa_d >= 8 && spec.mtp_qsa_d % 8 == 0, "KvPagePool: mtp_qsa_d = ", spec.mtp_qsa_d,
                         ", expected a multiple of 8");
-            STRIX_CHECK(spec.qsa_keys_per_page >= 1, "KvPagePool: qsa_keys_per_page = ", spec.qsa_keys_per_page,
+            FAF_CHECK(spec.qsa_keys_per_page >= 1, "KvPagePool: qsa_keys_per_page = ", spec.qsa_keys_per_page,
                         ", expected >= 1");
         }
     }
@@ -113,7 +113,7 @@ PoolLayout compute_layout(const KvPoolSpec &spec) {
 size_t KvPagePool::bytes_per_page(const KvPoolSpec &spec) { return compute_layout(spec).page_bytes; }
 
 KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, bool precommit) : spec_(spec) {
-    STRIX_CHECK(pool_capacity_tokens >= kKvPageSize, "KvPagePool: pool_capacity_tokens = ", pool_capacity_tokens,
+    FAF_CHECK(pool_capacity_tokens >= kKvPageSize, "KvPagePool: pool_capacity_tokens = ", pool_capacity_tokens,
                 ", expected >= ", kKvPageSize);
     PoolLayout L = compute_layout(spec_);
     attn_kv_off_ = std::move(L.attn_kv_off);
@@ -126,12 +126,12 @@ KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, boo
     page_bytes_ = L.page_bytes;
 
     total_pages_ = (pool_capacity_tokens + kKvPageSize - 1) / kKvPageSize;
-    STRIX_CHECK(total_pages_ <= INT32_MAX, "KvPagePool: total_pages ", total_pages_, " exceeds int32");
+    FAF_CHECK(total_pages_ <= INT32_MAX, "KvPagePool: total_pages ", total_pages_, " exceeds int32");
 
     const size_t bytes = (size_t)total_pages_ * page_bytes_;
     slab_ = DeviceBuffer<uint8_t>(bytes, "kv_page_pool");
     if (precommit && bytes > 0) {
-        STRIX_HIP_CHECK(hipMemset(slab_.get(), 0, bytes), "KvPagePool: precommit");
+        FAF_HIP_CHECK(hipMemset(slab_.get(), 0, bytes), "KvPagePool: precommit");
     }
 
     refcount_.assign((size_t)total_pages_, 0);
@@ -174,7 +174,7 @@ void KvPagePool::lru_remove_locked(int32_t pid) {
 
 int32_t KvPagePool::lru_pop_front_locked() {
     const int32_t pid = lru_head_;
-    STRIX_CHECK(pid >= 0, "KvPagePool::lru_pop_front_locked: empty");
+    FAF_CHECK(pid >= 0, "KvPagePool::lru_pop_front_locked: empty");
     lru_remove_locked(pid);
     return pid;
 }
@@ -234,7 +234,7 @@ bool KvPagePool::ensure_pages(std::vector<int32_t> &block_table, int64_t tokens)
     block_table.reserve((size_t)need);
     for (int64_t i = 0; i < add; ++i) {
         const int32_t pid = lru_pop_front_locked();
-        STRIX_CHECK(refcount_[(size_t)pid] == 0, "KvPagePool::ensure_pages: free page ", pid, " has refcount ",
+        FAF_CHECK(refcount_[(size_t)pid] == 0, "KvPagePool::ensure_pages: free page ", pid, " has refcount ",
                     refcount_[(size_t)pid]);
         invalidate_page_locked(pid);
         refcount_[(size_t)pid] = 1;
@@ -251,8 +251,8 @@ void KvPagePool::truncate_pages(std::vector<int32_t> &block_table, int64_t keep_
     while ((int64_t)block_table.size() > keep) {
         const int32_t pid = block_table.back();
         block_table.pop_back();
-        STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::truncate_pages: invalid pid ", pid);
-        STRIX_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::truncate_pages: pid ", pid, " already has refcount 0");
+        FAF_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::truncate_pages: invalid pid ", pid);
+        FAF_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::truncate_pages: pid ", pid, " already has refcount 0");
         if (--refcount_[(size_t)pid] == 0) {
             lru_push_back_locked(pid);
         }
@@ -261,15 +261,15 @@ void KvPagePool::truncate_pages(std::vector<int32_t> &block_table, int64_t keep_
 
 void KvPagePool::retain_page(int32_t pid) {
     std::lock_guard<std::mutex> lk(mu_);
-    STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::retain_page: invalid pid ", pid);
-    STRIX_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::retain_page: cannot retain free pid ", pid);
+    FAF_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::retain_page: invalid pid ", pid);
+    FAF_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::retain_page: cannot retain free pid ", pid);
     ++refcount_[(size_t)pid];
 }
 
 void KvPagePool::release_page(int32_t pid) {
     std::lock_guard<std::mutex> lk(mu_);
-    STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::release_page: invalid pid ", pid);
-    STRIX_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::release_page: pid ", pid, " already has refcount 0");
+    FAF_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::release_page: invalid pid ", pid);
+    FAF_CHECK(refcount_[(size_t)pid] > 0, "KvPagePool::release_page: pid ", pid, " already has refcount 0");
     if (--refcount_[(size_t)pid] == 0) {
         lru_push_back_locked(pid);
     }
@@ -277,7 +277,7 @@ void KvPagePool::release_page(int32_t pid) {
 
 int32_t KvPagePool::refcount(int32_t pid) const {
     std::lock_guard<std::mutex> lk(mu_);
-    STRIX_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::refcount: invalid pid ", pid);
+    FAF_CHECK(pid >= 0 && pid < total_pages_, "KvPagePool::refcount: invalid pid ", pid);
     return refcount_[(size_t)pid];
 }
 
@@ -305,7 +305,7 @@ uint64_t KvPagePool::hash_page(uint64_t prev_hash, const int32_t *tokens) {
 uint64_t KvPagePool::publish_pages(const std::vector<int32_t> &block_table, const int32_t *tokens,
                                    int64_t n_complete_pages) {
     if (n_complete_pages <= 0) return 0;
-    STRIX_CHECK((int64_t)block_table.size() >= n_complete_pages, "KvPagePool::publish_pages: block_table size ",
+    FAF_CHECK((int64_t)block_table.size() >= n_complete_pages, "KvPagePool::publish_pages: block_table size ",
                 block_table.size(), " < ", n_complete_pages);
     std::lock_guard<std::mutex> lk(mu_);
     uint64_t h = 0;
@@ -376,7 +376,7 @@ bool KvPagePool::acquire_shared_prefix(const int32_t *tokens, int64_t n_pages, s
 bool KvPagePool::ensure_private_page(std::vector<int32_t> &block_table, size_t page_idx, hipStream_t stream,
                                      bool *replaced) {
     if (replaced) *replaced = false;
-    STRIX_CHECK(page_idx < block_table.size(), "KvPagePool::ensure_private_page: page_idx ", page_idx,
+    FAF_CHECK(page_idx < block_table.size(), "KvPagePool::ensure_private_page: page_idx ", page_idx,
                 " >= size ", block_table.size());
     int32_t old_pid = -1;
     int32_t new_pid = -1;
@@ -395,11 +395,11 @@ bool KvPagePool::ensure_private_page(std::vector<int32_t> &block_table, size_t p
         refcount_[(size_t)new_pid] = 1;
         block_table[page_idx] = new_pid;
     }
-    STRIX_HIP_CHECK(hipMemcpyAsync(slab_.get() + (size_t)new_pid * page_bytes_,
+    FAF_HIP_CHECK(hipMemcpyAsync(slab_.get() + (size_t)new_pid * page_bytes_,
                                    slab_.get() + (size_t)old_pid * page_bytes_, page_bytes_,
                                    hipMemcpyDeviceToDevice, stream),
                     "KvPagePool::ensure_private_page: D2D copy");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "KvPagePool::ensure_private_page: sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "KvPagePool::ensure_private_page: sync");
     release_page(old_pid);
     if (replaced) *replaced = true;
     return true;
@@ -411,10 +411,10 @@ void KvPagePool::sync_block_table(const std::vector<int32_t> &host, DeviceBuffer
         synced_pages = host.size();
         return;
     }
-    STRIX_CHECK(dev.size() >= host.size(), "KvPagePool::sync_block_table: device table has ", dev.size(),
+    FAF_CHECK(dev.size() >= host.size(), "KvPagePool::sync_block_table: device table has ", dev.size(),
                 " entries, need ", host.size());
     const size_t n = host.size() - synced_pages;
-    STRIX_HIP_CHECK(hipMemcpyAsync(dev.get() + synced_pages, host.data() + synced_pages, n * sizeof(int32_t),
+    FAF_HIP_CHECK(hipMemcpyAsync(dev.get() + synced_pages, host.data() + synced_pages, n * sizeof(int32_t),
                                    hipMemcpyHostToDevice, stream),
                     "KvPagePool::sync_block_table");
     synced_pages = host.size();
@@ -424,9 +424,9 @@ namespace {
 void copy_chunk(uint8_t *host, uint8_t *dev, size_t bytes, bool to_host, hipStream_t stream, const char *what) {
     if (!bytes) return;
     if (to_host) {
-        STRIX_HIP_CHECK(hipMemcpyAsync(host, dev, bytes, hipMemcpyDeviceToHost, stream), "KvPagePool export: ", what);
+        FAF_HIP_CHECK(hipMemcpyAsync(host, dev, bytes, hipMemcpyDeviceToHost, stream), "KvPagePool export: ", what);
     } else {
-        STRIX_HIP_CHECK(hipMemcpyAsync(dev, host, bytes, hipMemcpyHostToDevice, stream), "KvPagePool import: ", what);
+        FAF_HIP_CHECK(hipMemcpyAsync(dev, host, bytes, hipMemcpyHostToDevice, stream), "KvPagePool import: ", what);
     }
 }
 }  // namespace
@@ -449,7 +449,7 @@ void KvPagePool::copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t 
         while (g < gb) {
             const int64_t p = g / kGroupsPerPage, gp = g % kGroupsPerPage;
             const int64_t cnt = std::min(gb - g, kGroupsPerPage - gp);
-            STRIX_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_kv8: page ", p, " out of bounds (",
+            FAF_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_kv8: page ", p, " out of bounds (",
                         bt.size(), ")");
             uint8_t *dev = base + (size_t)bt[(size_t)p] * page_bytes_ + sec_off + (size_t)gp * bytes_per_group;
             const size_t len = (size_t)cnt * bytes_per_group;
@@ -470,7 +470,7 @@ void KvPagePool::copy_plain_kv(const std::vector<int32_t> &bt, uint8_t *base, ui
     while (r < n) {
         const int64_t p = r >> kKvPageShift, rp = r & kKvPageMask;
         const int64_t cnt = std::min(n - r, kKvPageSize - rp);
-        STRIX_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_plain_kv: page ", p, " out of bounds (",
+        FAF_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_plain_kv: page ", p, " out of bounds (",
                     bt.size(), ")");
         uint8_t *dev = base + (size_t)bt[(size_t)p] * page_bytes_ + (size_t)rp * row_bytes;
         const size_t len = (size_t)cnt * row_bytes;
@@ -490,7 +490,7 @@ void KvPagePool::copy_block_keys(const std::vector<int32_t> &bt, uint8_t *base, 
         while (b < b1) {
             const int64_t p = b / kKvPageQsaBlocks, bp = b % kKvPageQsaBlocks;
             const int64_t cnt = std::min(b1 - b, kKvPageQsaBlocks - bp);
-            STRIX_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_block_keys: page ", p, " out of bounds (",
+            FAF_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_block_keys: page ", p, " out of bounds (",
                         bt.size(), ")");
             uint8_t *dev = base + (size_t)bt[(size_t)p] * page_bytes_ + (size_t)c * pitch + (size_t)(bp * 8) * e;
             const size_t len = (size_t)(cnt * 8) * e;
@@ -501,4 +501,4 @@ void KvPagePool::copy_block_keys(const std::vector<int32_t> &bt, uint8_t *base, 
     }
 }
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

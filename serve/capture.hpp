@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 constexpr uint8_t kThinkingStopStep = 255;
 
@@ -46,4 +46,4 @@ std::string write_capture(const std::string &dir, const CaptureRecord &rec, int6
 // Reads a file written by write_capture; throws on anything malformed.
 CaptureRecord read_capture(const std::string &path);
 
-}  // namespace strix
+}  // namespace faf

@@ -23,7 +23,7 @@
 #include <filesystem>
 #include <queue>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -154,14 +154,14 @@ int main(int argc, char **argv) {
     std::cout << "[1/4] Loading Tokenizer and encoding corpus..." << std::endl;
     Tokenizer tok(tokenizer_path);
     std::ifstream text_file(text_path);
-    STRIX_CHECK(text_file.is_open(), "Cannot open text corpus: ", text_path);
+    FAF_CHECK(text_file.is_open(), "Cannot open text corpus: ", text_path);
     std::stringstream text_ss;
     text_ss << text_file.rdbuf();
     std::string raw_text = text_ss.str();
 
     std::vector<int32_t> all_tokens = tok.encode(raw_text);
     std::cout << "      Total corpus tokens: " << all_tokens.size() << std::endl;
-    STRIX_CHECK((int64_t)all_tokens.size() >= num_eval_tokens + 1,
+    FAF_CHECK((int64_t)all_tokens.size() >= num_eval_tokens + 1,
                 "Corpus has fewer tokens (", all_tokens.size(), ") than requested (", num_eval_tokens + 1, ")");
 
     int64_t V = 0;
@@ -183,7 +183,7 @@ int main(int argc, char **argv) {
         session_q8.set_precision(prec);
 
         FILE *fp_out = fopen(q8_tmp_bin.c_str(), "wb");
-        STRIX_CHECK(fp_out != nullptr, "Cannot open temp file for writing: ", q8_tmp_bin);
+        FAF_CHECK(fp_out != nullptr, "Cannot open temp file for writing: ", q8_tmp_bin);
 
         int64_t processed = 0;
         while (processed < num_eval_tokens) {
@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
             std::vector<int32_t> chunk_ids(all_tokens.begin() + processed,
                                            all_tokens.begin() + processed + cur_chunk);
             std::vector<float> logits = session_q8.forward(chunk_ids, cur_chunk);
-            STRIX_CHECK(logits.size() == (size_t)(cur_chunk * V), "Logits size mismatch in Q8 forward");
+            FAF_CHECK(logits.size() == (size_t)(cur_chunk * V), "Logits size mismatch in Q8 forward");
             fwrite(logits.data(), sizeof(float), logits.size(), fp_out);
             processed += cur_chunk;
             std::cout << "\r      Q8 Processed: " << processed << " / " << num_eval_tokens << " tokens..." << std::flush;
@@ -213,7 +213,7 @@ int main(int argc, char **argv) {
     csv_out << "pos,token_id,token_text,target_id,target_text,q8_nll,q6_nll,q8_top1_id,q8_top1_text,q6_top1_id,q6_top1_text,top1_match,kld,cosine_sim,max_abs_logit_diff,l2_diff\n";
 
     FILE *fp_in = fopen(q8_tmp_bin.c_str(), "rb");
-    STRIX_CHECK(fp_in != nullptr, "Cannot open temp file for reading: ", q8_tmp_bin);
+    FAF_CHECK(fp_in != nullptr, "Cannot open temp file for reading: ", q8_tmp_bin);
 
     double sum_q8_nll = 0.0;
     double sum_q6_nll = 0.0;
@@ -249,10 +249,10 @@ int main(int argc, char **argv) {
                                            all_tokens.begin() + processed + cur_chunk);
 
             std::vector<float> q6_logits = session_q6.forward(chunk_ids, cur_chunk);
-            STRIX_CHECK(q6_logits.size() == (size_t)(cur_chunk * V), "Logits size mismatch in Q6 forward");
+            FAF_CHECK(q6_logits.size() == (size_t)(cur_chunk * V), "Logits size mismatch in Q6 forward");
 
             size_t read_cnt = fread(q8_chunk_buf.data(), sizeof(float), cur_chunk * V, fp_in);
-            STRIX_CHECK(read_cnt == (size_t)(cur_chunk * V), "Failed to read Q8 logits from temp file");
+            FAF_CHECK(read_cnt == (size_t)(cur_chunk * V), "Failed to read Q8 logits from temp file");
 
             for (int64_t local_idx = 0; local_idx < cur_chunk; ++local_idx) {
                 int64_t global_idx = processed + local_idx;

@@ -26,7 +26,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 using namespace std::chrono_literals;
 
 class FakeBackend : public test_support::StubLmBackend {
@@ -79,7 +79,7 @@ double ms_of(const std::function<void()> &f) {
 void wait_for(const char *what, const std::function<bool()> &ok) {
     const auto end = std::chrono::steady_clock::now() + 10s;
     while (!ok()) {
-        STRIX_CHECK(std::chrono::steady_clock::now() < end, "timed out waiting for ", what);
+        FAF_CHECK(std::chrono::steady_clock::now() < end, "timed out waiting for ", what);
         std::this_thread::sleep_for(50us);
     }
 }
@@ -100,13 +100,13 @@ struct OneCpu {
 #ifdef __linux__
     cpu_set_t before;
     OneCpu() {
-        STRIX_CHECK(sched_getaffinity(0, sizeof before, &before) == 0, "sched_getaffinity");
+        FAF_CHECK(sched_getaffinity(0, sizeof before, &before) == 0, "sched_getaffinity");
         int cpu = 0;
         while (!CPU_ISSET(cpu, &before)) ++cpu;
         cpu_set_t one;
         CPU_ZERO(&one);
         CPU_SET(cpu, &one);
-        STRIX_CHECK(sched_setaffinity(0, sizeof one, &one) == 0, "sched_setaffinity");
+        FAF_CHECK(sched_setaffinity(0, sizeof one, &one) == 0, "sched_setaffinity");
     }
     ~OneCpu() { sched_setaffinity(0, sizeof before, &before); }
 #endif
@@ -206,7 +206,7 @@ void test_short_before_long() {
     t.arb.set_decoding(7, true);
     t.queue({{0, {4096, 4096}}, {1, {1024, 1024}}});
     const std::vector<int> got = t.step_all();
-    STRIX_CHECK(got == (std::vector<int>{1, 1, 0, 0}), "short before long: ran ", str(got));
+    FAF_CHECK(got == (std::vector<int>{1, 1, 0, 0}), "short before long: ran ", str(got));
     std::printf("  [PASS] test_short_before_long\n");
 }
 
@@ -218,7 +218,7 @@ void expect_pick(const char *what, void (*history)(Slots &), int first, int seco
         t.queue({{swap ? second : first, {1024}}, {swap ? first : second, {1024}}});
         for (std::thread &th : t.threads) th.join();
         t.threads.clear();
-        STRIX_CHECK(t.order == (std::vector<int>{first, second}), what, ": ran ", str(t.order));
+        FAF_CHECK(t.order == (std::vector<int>{first, second}), what, ": ran ", str(t.order));
     }
 }
 
@@ -240,8 +240,8 @@ void test_ties_round_robin() {
     t.arb.set_decoding(7, true);
     t.queue({{0, {1024, 1024, 1024}}, {1, {1024, 1024, 1024}}});
     const std::vector<int> got = t.step_all();
-    STRIX_CHECK(got.size() == 6, "ties: ran ", str(got));
-    for (size_t i = 1; i < got.size(); ++i) STRIX_CHECK(got[i] != got[i - 1], "ties must alternate: ran ", str(got));
+    FAF_CHECK(got.size() == 6, "ties: ran ", str(got));
+    for (size_t i = 1; i < got.size(); ++i) FAF_CHECK(got[i] != got[i - 1], "ties must alternate: ran ", str(got));
     std::printf("  [PASS] test_ties_round_robin\n");
 }
 
@@ -251,7 +251,7 @@ void test_pass_bound() {
     t.arb.set_decoding(7, true);
     t.queue({{0, {1024}}, {1, std::vector<int64_t>(10, 256)}});
     const std::vector<int> got = t.step_all();
-    STRIX_CHECK(got == (std::vector<int>{1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1}), "4 passes, then it goes: ran ", str(got));
+    FAF_CHECK(got == (std::vector<int>{1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1}), "4 passes, then it goes: ran ", str(got));
     std::printf("  [PASS] test_pass_bound\n");
 }
 
@@ -264,9 +264,9 @@ void test_pass_bound_several_waiting() {
     const std::vector<int> got = t.step_all();
     for (int k = 0; k < 3; ++k) {
         const size_t passes = (size_t)(std::find(got.begin(), got.end(), k) - got.begin());
-        STRIX_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
+        FAF_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
     }
-    STRIX_CHECK(got[0] == 3 && got[1] == 3, "the short one still leads: ran ", str(got));
+    FAF_CHECK(got[0] == 3 && got[1] == 3, "the short one still leads: ran ", str(got));
     std::printf("  [PASS] test_pass_bound_several_waiting\n");
 }
 
@@ -300,9 +300,9 @@ void test_recheck_shared_chunk() {
     release = true;
     blocker.join();
     within("recheck the queued chunk", 5s, [&] { queued.join(); });
-    STRIX_CHECK(!ran, "ran a stale full prefill beside a decoder");
+    FAF_CHECK(!ran, "ran a stale full prefill beside a decoder");
     within("retry the shared chunk without a wasted turn", 5s, [&] {
-        STRIX_CHECK(t.s[1]->try_prefill(std::vector<int32_t>(1024, 1), 0, false, 0, nullptr, 1024, out),
+        FAF_CHECK(t.s[1]->try_prefill(std::vector<int32_t>(1024, 1), 0, false, 0, nullptr, 1024, out),
                     "shared chunk declined");
     });
     t.arb.set_decoding(7, false);
@@ -378,7 +378,7 @@ void test_short_runs_back_to_back() {
         t.queue({{0, {4096}}, {1, {1024, 1024, 1024}}});
         got = t.finish();
     }
-    STRIX_CHECK(got == want, "back to back: ran ", str(got));
+    FAF_CHECK(got == want, "back to back: ran ", str(got));
     std::printf("  [PASS] test_short_runs_back_to_back\n");
 }
 
@@ -403,7 +403,7 @@ void test_hold_expires_unsignalled() {
             if (i < 20) longest = std::max(longest, ms);
         }
     });
-    STRIX_CHECK(longest > 1.0, "nothing was held: the longest wait was ", longest, " ms");
+    FAF_CHECK(longest > 1.0, "nothing was held: the longest wait was ", longest, " ms");
     std::printf("  [PASS] test_hold_expires_unsignalled\n");
 }
 
@@ -428,8 +428,8 @@ void test_hold_ends_early() {
             const double ms = ms_of([&] { end(t), held.join(); });
             if (!lapsed) quickest = std::min(quickest, ms);
         }
-        STRIX_CHECK(quickest < 1e9, what, ": the hold ran out before it could be ended, every try");
-        STRIX_CHECK(quickest < 1.0, what, " leaves the hold on: ", quickest, " ms");
+        FAF_CHECK(quickest < 1e9, what, ": the hold ran out before it could be ended, every try");
+        FAF_CHECK(quickest < 1.0, what, " leaves the hold on: ", quickest, " ms");
     }
     // A failed call ends it as well: no slot continues its prefill across a failure.
     double quickest = 1e9;
@@ -447,7 +447,7 @@ void test_hold_ends_early() {
         t.s[0]->reset();  // the whole backend; seq 1 has not reset yet
         quickest = std::min(quickest, ms_of([&] { prefill(*t.s[0], 1024); }));
     }
-    STRIX_CHECK(quickest < 1.0, "a failed call leaves the hold on: ", quickest, " ms");
+    FAF_CHECK(quickest < 1.0, "a failed call leaves the hold on: ", quickest, " ms");
     std::printf("  [PASS] test_hold_ends_early\n");
 }
 
@@ -476,7 +476,7 @@ void test_only_prefills_are_held() {
             prefill(*t.s[1], 256);
             quickest = std::min(quickest, ms_of([&] { call(t); }));
         }
-        STRIX_CHECK(quickest < 1.0, what, " waited for the hold: ", quickest, " ms");
+        FAF_CHECK(quickest < 1.0, what, " waited for the hold: ", quickest, " ms");
     }
     std::printf("  [PASS] test_only_prefills_are_held\n");
 }
@@ -493,7 +493,7 @@ void test_holder_calls_stop_the_hold_clock() {
         t.queue({{0, {4096}}, {1, {1024, 0, 64, 1024}}});
         got = t.finish();
     }
-    STRIX_CHECK(got == want, "the holder's snapshot and short forward: ran ", str(got));
+    FAF_CHECK(got == want, "the holder's snapshot and short forward: ran ", str(got));
     std::printf("  [PASS] test_holder_calls_stop_the_hold_clock\n");
 }
 
@@ -511,7 +511,7 @@ void test_holder_calls_do_not_extend_the_hold() {
         const std::vector<int> got = t.finish();
         at = (long)(std::find(got.begin(), got.end(), 0) - got.begin());
     }
-    STRIX_CHECK(at <= 8, "seq 0 ran only after ", at, " of the holder's calls, 500 us apart");
+    FAF_CHECK(at <= 8, "seq 0 ran only after ", at, " of the holder's calls, 500 us apart");
     std::printf("  [PASS] test_holder_calls_do_not_extend_the_hold\n");
 }
 
@@ -524,10 +524,10 @@ void test_pass_bound_with_holds() {
         t.queue({{0, {1024}}, {1, std::vector<int64_t>(10, 256)}});
         const std::vector<int> got = t.finish();
         const long passes = (long)(std::find(got.begin(), got.end(), 0) - got.begin());
-        STRIX_CHECK(passes <= 4, "passed over ", passes, " times: ran ", str(got));
+        FAF_CHECK(passes <= 4, "passed over ", passes, " times: ran ", str(got));
         most = std::max(most, passes);
     }
-    STRIX_CHECK(most == 4, "the holder got at most ", most, " turns in a row");
+    FAF_CHECK(most == 4, "the holder got at most ", most, " turns in a row");
     std::printf("  [PASS] test_pass_bound_with_holds\n");
 }
 
@@ -566,10 +566,10 @@ void test_no_hold_when_a_turn_is_due() {
         const std::vector<int> got = t.finish();
         for (int k = 0; one_ran && k < 5; ++k) {
             const long passes = (long)(std::find(got.begin(), got.end(), k) - got.begin());
-            STRIX_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
+            FAF_CHECK(passes <= 4, "seq ", k, " was passed over ", passes, " times: ran ", str(got));
         }
     }
-    STRIX_CHECK(one_ran, "a turn was due, yet no waiting prefill ran while seq 5 was away");
+    FAF_CHECK(one_ran, "a turn was due, yet no waiting prefill ran while seq 5 was away");
     std::printf("  [PASS] test_no_hold_when_a_turn_is_due\n");
 }
 
@@ -615,7 +615,7 @@ void test_batched_resolve_wakes_a_prefill() {
             for (std::thread &d : decoders) d.join();
         });
     }
-    STRIX_CHECK(batched == 2, "the two resolutions never ran as one batch");
+    FAF_CHECK(batched == 2, "the two resolutions never ran as one batch");
     std::printf("  [PASS] test_batched_resolve_wakes_a_prefill\n");
 }
 
@@ -678,7 +678,7 @@ void test_stress() {
             for (std::thread &th : threads) th.join();
         });
         // How many resolves batch, if any, is the scheduler's choice: batched_resolve_wakes_a_prefill covers that path.
-        STRIX_CHECK(chunks > 0 && failures > 0, "stress: ", chunks.load(), " chunks, ", failures.load(), " failures");
+        FAF_CHECK(chunks > 0 && failures > 0, "stress: ", chunks.load(), " chunks, ", failures.load(), " failures");
         std::printf("  [PASS] test_stress seed %u (%d prefill chunks, %d batched resolves, %d injected failures)\n",
                     seed, chunks.load(), batches.load(), failures.load());
     }
@@ -719,7 +719,7 @@ void test_staggered_verifies_coalesce() {
         for (size_t i = 1; i < be.batch_sizes.size(); ++i) {
             if (be.batch_sizes[i] == 4) saw_full_4 = true;
         }
-        STRIX_CHECK(saw_full_4, "staggered 2+2 decoding slots must coalesce to batch_size=4");
+        FAF_CHECK(saw_full_4, "staggered 2+2 decoding slots must coalesce to batch_size=4");
     }
     std::printf("  [PASS] test_staggered_verifies_coalesce (batches=%zu)\n", be.batch_sizes.size());
 }

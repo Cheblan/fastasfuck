@@ -4,7 +4,7 @@
 
 #include "common/check.hpp"
 #include "common/io.hpp"
-#include "formats/faf.hpp"  // strix_hash64
+#include "formats/faf.hpp"  // faf_hash64
 
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -23,7 +23,7 @@
 #include <fstream>
 #include <tuple>
 
-namespace strix {
+namespace faf {
 
 namespace fs = std::filesystem;
 
@@ -82,22 +82,22 @@ Header read_header(int fd, const std::string &path, const std::string &fingerpri
         std::memcpy(&v, h.data() + off, sizeof(v));
         return v;
     };
-    STRIX_CHECK(std::memcmp(h.data(), kMagic, 8) == 0, path, ": not a prompt cache entry (bad magic)");
+    FAF_CHECK(std::memcmp(h.data(), kMagic, 8) == 0, path, ": not a prompt cache entry (bad magic)");
     const uint32_t version = rd(8, uint32_t{});
-    STRIX_CHECK(version == 1 || version == kVersion, path, ": version ", version, ", this build reads 1..", kVersion);
+    FAF_CHECK(version == 1 || version == kVersion, path, ": version ", version, ", this build reads 1..", kVersion);
     const size_t hash_at = version == 1 ? kHeaderHashAtV1 : kHeaderHashAt;
-    STRIX_CHECK(rd(hash_at, uint64_t{}) == strix_hash64(h.data(), hash_at), path, ": header hash mismatch");
+    FAF_CHECK(rd(hash_at, uint64_t{}) == faf_hash64(h.data(), hash_at), path, ": header hash mismatch");
     Header r;
     r.base_n = version == 1 ? 0 : rd(kBaseAt, uint64_t{});
     r.kind = rd(12, uint32_t{}), r.tokens = rd(16, uint64_t{}), r.state_bytes = rd(24, uint64_t{});
     r.state_at = rd(32, uint64_t{}), r.token_hash = rd(40, uint64_t{}), r.state_hash = rd(48, uint64_t{});
     r.fingerprint = std::string(reinterpret_cast<const char *>(h.data() + kFpAt), strnlen(reinterpret_cast<const char *>(h.data() + kFpAt), kFpBytes));
-    STRIX_CHECK(r.fingerprint == fingerprint, path, ": saved for '", r.fingerprint, "', this server is '", fingerprint, "'");
-    STRIX_CHECK(r.kind >= 1 && r.kind <= 3, path, ": kind ", r.kind, ", expected 1 (system), 2 (turn) or 3 (checkpoint)");
-    STRIX_CHECK(r.tokens >= 1 && r.tokens < (1ull << 24), path, ": ", r.tokens, " tokens");
-    STRIX_CHECK(r.base_n < r.tokens && (r.base_n == 0 || r.kind != 1), path, ": base of ", r.base_n, " tokens for a kind ",
+    FAF_CHECK(r.fingerprint == fingerprint, path, ": saved for '", r.fingerprint, "', this server is '", fingerprint, "'");
+    FAF_CHECK(r.kind >= 1 && r.kind <= 3, path, ": kind ", r.kind, ", expected 1 (system), 2 (turn) or 3 (checkpoint)");
+    FAF_CHECK(r.tokens >= 1 && r.tokens < (1ull << 24), path, ": ", r.tokens, " tokens");
+    FAF_CHECK(r.base_n < r.tokens && (r.base_n == 0 || r.kind != 1), path, ": base of ", r.base_n, " tokens for a kind ",
                 r.kind, " entry of ", r.tokens, " (a delta is a turn or a checkpoint, on a shorter base)");
-    STRIX_CHECK(r.state_at == align4k(kHeaderBytes + r.tokens * 4) && r.state_at + r.state_bytes == file_bytes, path,
+    FAF_CHECK(r.state_at == align4k(kHeaderBytes + r.tokens * 4) && r.state_at + r.state_bytes == file_bytes, path,
                 ": layout says ", r.state_at, " + ", r.state_bytes, " bytes, the file has ", file_bytes);
     return r;
 }
@@ -123,17 +123,17 @@ void set_idle_io_priority() {
 // bytes given back; a madvise failure stops the releasing, not the write.
 uint64_t write_all_releasing(int fd, HostBuffer &src, size_t n, uint64_t at, const std::string &where,
                              const std::function<void(uint64_t, uint64_t)> &on_progress) {
-    STRIX_CHECK(fd >= 0, where, ": write_all_releasing with fd ", fd);
-    STRIX_CHECK(n % 4096 == 0, where, ": write_all_releasing of ", n, " bytes, expected a whole number of pages");
-    STRIX_CHECK(src.capacity() >= n, where, ": write_all_releasing of ", n, " bytes from a buffer of ", src.capacity());
-    STRIX_CHECK(src.data() != nullptr || n == 0, where, ": write_all_releasing of ", n, " bytes from a null buffer");
+    FAF_CHECK(fd >= 0, where, ": write_all_releasing with fd ", fd);
+    FAF_CHECK(n % 4096 == 0, where, ": write_all_releasing of ", n, " bytes, expected a whole number of pages");
+    FAF_CHECK(src.capacity() >= n, where, ": write_all_releasing of ", n, " bytes from a buffer of ", src.capacity());
+    FAF_CHECK(src.data() != nullptr || n == 0, where, ": write_all_releasing of ", n, " bytes from a null buffer");
     size_t done = 0, released = 0;
     bool releasing = true;
     while (done < n) {
         const size_t want = std::min(n - done, kReleaseChunkBytes);
         const ssize_t w = ::pwrite(fd, src.data() + done, want, (off_t)(at + done));
         if (w < 0 && errno == EINTR) continue;
-        STRIX_CHECK(w > 0, where, ": write of ", want, " bytes at ", at + done, " failed: ",
+        FAF_CHECK(w > 0, where, ": write of ", want, " bytes at ", at + done, " failed: ",
                     w < 0 ? std::strerror(errno) : "0 bytes");
         done += (size_t)w;
         const size_t landed = done & ~(size_t)4095;  // pages whose every byte is in the file (a short write may end mid-page)
@@ -151,16 +151,16 @@ uint64_t write_all_releasing(int fd, HostBuffer &src, size_t n, uint64_t at, con
 // /proc/meminfo's MemAvailable in bytes; throws if it can't be read.
 uint64_t proc_mem_available() {
     int fd = ::open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
-    STRIX_CHECK(fd >= 0, "PromptCache: can't open /proc/meminfo");
+    FAF_CHECK(fd >= 0, "PromptCache: can't open /proc/meminfo");
     char buf[2048];
     ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
     ::close(fd);
-    STRIX_CHECK(n > 0, "PromptCache: can't read /proc/meminfo");
+    FAF_CHECK(n > 0, "PromptCache: can't read /proc/meminfo");
     buf[n] = '\0';
     const char *p = std::strstr(buf, "MemAvailable:");
-    STRIX_CHECK(p != nullptr, "PromptCache: /proc/meminfo has no MemAvailable line");
+    FAF_CHECK(p != nullptr, "PromptCache: /proc/meminfo has no MemAvailable line");
     unsigned long long kib = 0;
-    STRIX_CHECK(std::sscanf(p + 13, "%llu", &kib) == 1, "PromptCache: unparsable MemAvailable in /proc/meminfo");
+    FAF_CHECK(std::sscanf(p + 13, "%llu", &kib) == 1, "PromptCache: unparsable MemAvailable in /proc/meminfo");
     return (uint64_t)kib << 10;
 }
 
@@ -171,26 +171,26 @@ PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string finger
     : dir_(std::move(dir)), fingerprint_(std::move(fingerprint)), max_bytes_(max_bytes), opt_(std::move(options)),
       gov_(opt_.ram_margin, [this] { return mem_available(); }) {
     if (opt_.disk) {
-        STRIX_CHECK(!dir_.empty(), "PromptCache: empty directory");
-        STRIX_CHECK(max_bytes >= (1ull << 20), "PromptCache: max_bytes ", max_bytes, ", expected >= 1 MiB");
+        FAF_CHECK(!dir_.empty(), "PromptCache: empty directory");
+        FAF_CHECK(max_bytes >= (1ull << 20), "PromptCache: max_bytes ", max_bytes, ", expected >= 1 MiB");
     }
-    STRIX_CHECK(!fingerprint_.empty() && fingerprint_.size() < kFpBytes, "PromptCache: fingerprint of ",
+    FAF_CHECK(!fingerprint_.empty() && fingerprint_.size() < kFpBytes, "PromptCache: fingerprint of ",
                 fingerprint_.size(), " chars, expected 1..", kFpBytes - 1);
-    STRIX_CHECK(std::isfinite(opt_.idle_seconds) && opt_.idle_seconds >= 0, "PromptCache: idle_seconds ",
+    FAF_CHECK(std::isfinite(opt_.idle_seconds) && opt_.idle_seconds >= 0, "PromptCache: idle_seconds ",
                 opt_.idle_seconds, ", expected >= 0 (0 = evict-only)");
-    STRIX_CHECK(std::isfinite(opt_.ram_watch_seconds) && opt_.ram_watch_seconds > 0 && opt_.ram_watch_seconds <= 60,
+    FAF_CHECK(std::isfinite(opt_.ram_watch_seconds) && opt_.ram_watch_seconds > 0 && opt_.ram_watch_seconds <= 60,
                 "PromptCache: ram_watch_seconds ", opt_.ram_watch_seconds, ", expected 0 < s <= 60");
-    STRIX_CHECK(std::isfinite(opt_.room_wait_seconds) && opt_.room_wait_seconds >= 0 && opt_.room_wait_seconds <= 600,
+    FAF_CHECK(std::isfinite(opt_.room_wait_seconds) && opt_.room_wait_seconds >= 0 && opt_.room_wait_seconds <= 600,
                 "PromptCache: room_wait_seconds ", opt_.room_wait_seconds, ", expected 0 <= s <= 600");
-    STRIX_CHECK(opt_.ram_watch_headroom < (1ull << 40), "PromptCache: ram_watch_headroom ", opt_.ram_watch_headroom,
+    FAF_CHECK(opt_.ram_watch_headroom < (1ull << 40), "PromptCache: ram_watch_headroom ", opt_.ram_watch_headroom,
                 " bytes, expected < 1 TiB");
-    STRIX_CHECK(std::isfinite(opt_.write_gib_per_hour) && opt_.write_gib_per_hour >= 0,
+    FAF_CHECK(std::isfinite(opt_.write_gib_per_hour) && opt_.write_gib_per_hour >= 0,
                 "PromptCache: write_gib_per_hour ", opt_.write_gib_per_hour, ", expected >= 0 (0 = no limit)");
-    STRIX_CHECK(std::isfinite(opt_.shutdown_seconds) && opt_.shutdown_seconds >= 0, "PromptCache: shutdown_seconds ",
+    FAF_CHECK(std::isfinite(opt_.shutdown_seconds) && opt_.shutdown_seconds >= 0, "PromptCache: shutdown_seconds ",
                 opt_.shutdown_seconds, ", expected >= 0");
-    STRIX_CHECK(opt_.checkpoints_per_chain >= 1, "PromptCache: checkpoints_per_chain ", opt_.checkpoints_per_chain,
+    FAF_CHECK(opt_.checkpoints_per_chain >= 1, "PromptCache: checkpoints_per_chain ", opt_.checkpoints_per_chain,
                 ", expected >= 1");
-    STRIX_CHECK(opt_.max_spares >= 0 && opt_.max_spares <= kMaxSpares, "PromptCache: max_spares ", opt_.max_spares,
+    FAF_CHECK(opt_.max_spares >= 0 && opt_.max_spares <= kMaxSpares, "PromptCache: max_spares ", opt_.max_spares,
                 ", expected 0..", kMaxSpares);
     // Probe memory once, so a broken probe fails here and not on the request path.
     (void)mem_available();
@@ -203,7 +203,7 @@ PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string finger
         const int pfd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_DIRECT, 0644);
         if (pfd < 0) {
             const int err = errno;
-            STRIX_CHECK(false, "prompt-cache-dir '", dir_, "' not writable (", std::strerror(err),
+            FAF_CHECK(false, "prompt-cache-dir '", dir_, "' not writable (", std::strerror(err),
                         "): mount it read-write (podman/docker: -v host:/models:rw or a separate rw volume with "
                         "--prompt-cache-dir), or set prompt-cache = ram / off");
         }
@@ -226,13 +226,13 @@ PromptCache::PromptCache(std::string dir, uint64_t max_bytes, std::string finger
             if (p.extension() != ".pcache") continue;
             const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
             try {
-                STRIX_CHECK(fd >= 0, path, ": open failed: ", std::strerror(errno));
+                FAF_CHECK(fd >= 0, path, ": open failed: ", std::strerror(errno));
                 const uint64_t size = fs::file_size(p);
                 const Header h = read_header(fd, path, fingerprint_, size);
                 auto e = std::make_shared<Entry>();
                 e->tokens.resize(h.tokens);
                 read_all(fd, e->tokens.data(), e->tokens.size() * 4, kHeaderBytes, path);
-                STRIX_CHECK(strix_hash64(e->tokens.data(), e->tokens.size() * 4) == h.token_hash, path, ": token hash mismatch");
+                FAF_CHECK(faf_hash64(e->tokens.data(), e->tokens.size() * 4) == h.token_hash, path, ": token hash mismatch");
                 e->kind = (Kind)h.kind, e->last_used = ++clock_, e->touched_s = t, e->path = path, e->file_bytes = size;
                 if (h.base_n > 0) deltas.emplace_back(e, h.base_n);
                 entries_.push_back(std::move(e));
@@ -300,7 +300,7 @@ uint64_t PromptCache::disk_free() const {
     if (!opt_.disk) return 0;
     if (opt_.disk_free) return opt_.disk_free();
     struct statvfs s {};
-    STRIX_CHECK(::statvfs(dir_.c_str(), &s) == 0, "PromptCache: statvfs('", dir_, "') failed: ", std::strerror(errno));
+    FAF_CHECK(::statvfs(dir_.c_str(), &s) == 0, "PromptCache: statvfs('", dir_, "') failed: ", std::strerror(errno));
     return (uint64_t)s.f_bavail * (uint64_t)s.f_frsize;
 }
 
@@ -343,27 +343,27 @@ PromptCache::Nearest PromptCache::nearest(const std::vector<int32_t> &prompt) co
 }
 
 bool PromptCache::contains(const int32_t *tokens, int64_t n) const {
-    STRIX_CHECK(tokens != nullptr && n >= 1, "PromptCache::contains: ", n, " tokens at ", (const void *)tokens);
+    FAF_CHECK(tokens != nullptr && n >= 1, "PromptCache::contains: ", n, " tokens at ", (const void *)tokens);
     std::lock_guard<std::mutex> lock(mu_);
     return find_locked(tokens, n) >= 0;
 }
 
 bool PromptCache::in_ram(const int32_t *tokens, int64_t n) const {
-    STRIX_CHECK(tokens != nullptr && n >= 1, "PromptCache::in_ram: ", n, " tokens at ", (const void *)tokens);
+    FAF_CHECK(tokens != nullptr && n >= 1, "PromptCache::in_ram: ", n, " tokens at ", (const void *)tokens);
     std::lock_guard<std::mutex> lock(mu_);
     const int i = find_locked(tokens, n);
     return i >= 0 && entries_[(size_t)i]->in_ram();
 }
 
 bool PromptCache::on_disk(const int32_t *tokens, int64_t n) const {
-    STRIX_CHECK(tokens != nullptr && n >= 1, "PromptCache::on_disk: ", n, " tokens at ", (const void *)tokens);
+    FAF_CHECK(tokens != nullptr && n >= 1, "PromptCache::on_disk: ", n, " tokens at ", (const void *)tokens);
     std::lock_guard<std::mutex> lock(mu_);
     const int i = find_locked(tokens, n);
     return i >= 0 && !entries_[(size_t)i]->path.empty();
 }
 
 void PromptCache::release_locked(Entry &e) {
-    STRIX_CHECK(e.readers > 0, "PromptCache::release_locked: an entry of ", e.tokens.size(), " tokens has no reader");
+    FAF_CHECK(e.readers > 0, "PromptCache::release_locked: an entry of ", e.tokens.size(), " tokens has no reader");
     // The last user also finishes a pending leave-RAM: a removal (dead) or an eviction the writer found still read
     // (drop_ram, deferring as in remove_locked). An import_state whose base was dropped over it used to get a
     // moved-from buffer and fail the request with "null input".
@@ -384,13 +384,13 @@ void PromptCache::release_locked(Entry &e) {
 void PromptCache::load_file(const std::string &path, const std::vector<int32_t> &prompt, int64_t n,
                             HostBuffer &state, RoomGrant *room) const {
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    STRIX_CHECK(fd >= 0, path, ": open failed: ", std::strerror(errno));
+    FAF_CHECK(fd >= 0, path, ": open failed: ", std::strerror(errno));
     try {
         const Header h = read_header(fd, path, fingerprint_, fs::file_size(path));
-        STRIX_CHECK((int64_t)h.tokens == n, path, ": ", h.tokens, " tokens, the index said ", n);
+        FAF_CHECK((int64_t)h.tokens == n, path, ": ", h.tokens, " tokens, the index said ", n);
         std::vector<int32_t> tokens(h.tokens);
         read_all(fd, tokens.data(), tokens.size() * 4, kHeaderBytes, path);
-        STRIX_CHECK(std::memcmp(tokens.data(), prompt.data(), (size_t)n * 4) == 0, path, ": tokens changed on disk");
+        FAF_CHECK(std::memcmp(tokens.data(), prompt.data(), (size_t)n * 4) == 0, path, ": tokens changed on disk");
         const size_t prev_cap = state.capacity();
         state.resize(h.state_bytes);
         size_t done = 0;
@@ -403,7 +403,7 @@ void PromptCache::load_file(const std::string &path, const std::vector<int32_t> 
             done = next;
         }
         (void)::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
-        STRIX_CHECK(strix_hash64(state.data(), state.size()) == h.state_hash, path, ": state checksum mismatch");
+        FAF_CHECK(faf_hash64(state.data(), state.size()) == h.state_hash, path, ": state checksum mismatch");
     } catch (...) {
         ::close(fd);
         throw;
@@ -413,9 +413,9 @@ void PromptCache::load_file(const std::string &path, const std::vector<int32_t> 
 
 bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
                              const std::function<void(const HostBuffer &)> &use, bool *from_ram) {
-    STRIX_CHECK((bool)use, "PromptCache::with_state: no function to call");
+    FAF_CHECK((bool)use, "PromptCache::with_state: no function to call");
     return with_state(prompt, n, [&](const HostBuffer &state, int64_t from, int64_t) {
-        STRIX_CHECK(from == 0, "PromptCache::with_state: the entry of ", n, " tokens is a delta (on ", from,
+        FAF_CHECK(from == 0, "PromptCache::with_state: the entry of ", n, " tokens is a delta (on ", from,
                     " tokens) - this caller takes whole states only");
         use(state);
     }, from_ram);
@@ -423,9 +423,9 @@ bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
 
 bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
                              const std::function<void(const HostBuffer &, int64_t, int64_t)> &use, bool *from_ram) {
-    STRIX_CHECK(n >= 1 && n <= (int64_t)prompt.size(), "PromptCache::with_state: n = ", n, " of a ", prompt.size(),
+    FAF_CHECK(n >= 1 && n <= (int64_t)prompt.size(), "PromptCache::with_state: n = ", n, " of a ", prompt.size(),
                 "-token prompt");
-    STRIX_CHECK((bool)use, "PromptCache::with_state: no function to call");
+    FAF_CHECK((bool)use, "PromptCache::with_state: no function to call");
     if (from_ram) *from_ram = false;
     // The parts to hand over, in import order: a delta's base, then the delta; else the entry alone. A part in RAM
     // is held by its reader count until the end; one on disk is read into a spare buffer first.
@@ -467,7 +467,7 @@ bool PromptCache::with_state(const std::vector<int32_t> &prompt, int64_t n,
         }
         for (Part &p : parts) {
             p.e->last_used = ++clock_, p.e->touched_s = now_s(), p.e->no_room = false;
-            STRIX_CHECK(p.e->in_ram() || !p.e->path.empty(), "PromptCache::with_state: the entry of ",
+            FAF_CHECK(p.e->in_ram() || !p.e->path.empty(), "PromptCache::with_state: the entry of ",
                         p.e->tokens.size(), " tokens is neither in RAM nor on disk");
             if (p.e->in_ram()) ++p.e->readers;
             else p.path = p.e->path, p.file_bytes = p.e->file_bytes;
@@ -578,8 +578,8 @@ HostBuffer PromptCache::take_buffer() {
 }
 
 HostBuffer PromptCache::take_replaced_buffer(const int32_t *tokens, int64_t n, int64_t keep_n) {
-    STRIX_CHECK(tokens != nullptr && n >= 1, "PromptCache::take_replaced_buffer: ", n, " tokens at ", (const void *)tokens);
-    STRIX_CHECK(keep_n >= 0 && keep_n < n, "PromptCache::take_replaced_buffer: keep_n = ", keep_n, ", expected 0..", n - 1);
+    FAF_CHECK(tokens != nullptr && n >= 1, "PromptCache::take_replaced_buffer: ", n, " tokens at ", (const void *)tokens);
+    FAF_CHECK(keep_n >= 0 && keep_n < n, "PromptCache::take_replaced_buffer: keep_n = ", keep_n, ", expected 0..", n - 1);
     Handback hb;
     std::lock_guard<std::mutex> lock(mu_);
     int best = -1;
@@ -648,7 +648,7 @@ void PromptCache::unlink_locked(Entry &e) {
 }
 
 void PromptCache::remove_locked(size_t i, bool to_spare) {
-    STRIX_CHECK(i < entries_.size(), "PromptCache::remove_locked: index ", i, " of ", entries_.size());
+    FAF_CHECK(i < entries_.size(), "PromptCache::remove_locked: index ", i, " of ", entries_.size());
     EntryPtr e = entries_[i];
     entries_.erase(entries_.begin() + (int64_t)i);
     e->dead = true;
@@ -665,11 +665,11 @@ void PromptCache::remove_locked(size_t i, bool to_spare) {
             ++stats_.deltas_dropped;
             remove_locked(k, to_spare);
         }
-    STRIX_CHECK(e->dependents == 0, "PromptCache::remove_locked: a removed base still has ", e->dependents, " deltas");
+    FAF_CHECK(e->dependents == 0, "PromptCache::remove_locked: a removed base still has ", e->dependents, " deltas");
 }
 
 int64_t PromptCache::delta_base(const int32_t *tokens, int64_t n, Kind kind) const {
-    STRIX_CHECK(tokens != nullptr && n >= 1, "PromptCache::delta_base: ", n, " tokens at ", (const void *)tokens);
+    FAF_CHECK(tokens != nullptr && n >= 1, "PromptCache::delta_base: ", n, " tokens at ", (const void *)tokens);
     if (kind == Kind::System || opt_.delta_max_tokens <= 0) return 0;
     std::lock_guard<std::mutex> lock(mu_);
     int64_t best = 0;
@@ -692,12 +692,12 @@ bool PromptCache::put(std::vector<int32_t> tokens, Kind kind, HostBuffer state, 
 
 bool PromptCache::put_impl(std::vector<int32_t> tokens, Kind kind, HostBuffer state, bool ram_only,
                            int64_t base_n, int64_t saved_by) {
-    STRIX_CHECK(saved_by >= 0, "PromptCache::put: saved_by request id ", saved_by, ", expected >= 0");
-    STRIX_CHECK(!tokens.empty() && !state.empty(), "PromptCache::put: ", tokens.size(),
+    FAF_CHECK(saved_by >= 0, "PromptCache::put: saved_by request id ", saved_by, ", expected >= 0");
+    FAF_CHECK(!tokens.empty() && !state.empty(), "PromptCache::put: ", tokens.size(),
                 " tokens, ", state.size(), " buffer bytes");
-    STRIX_CHECK(kind == Kind::System || kind == Kind::Turn || kind == Kind::Checkpoint, "PromptCache::put: kind ",
+    FAF_CHECK(kind == Kind::System || kind == Kind::Turn || kind == Kind::Checkpoint, "PromptCache::put: kind ",
                 (uint32_t)kind, ", expected 1..3");
-    STRIX_CHECK(base_n >= 0 && base_n < (int64_t)tokens.size() && (base_n == 0 || kind != Kind::System),
+    FAF_CHECK(base_n >= 0 && base_n < (int64_t)tokens.size() && (base_n == 0 || kind != Kind::System),
                 "PromptCache::put: base of ", base_n, " tokens for a kind ", (uint32_t)kind, " entry of ", tokens.size(),
                 " (a delta is a Turn or a Checkpoint on a shorter base)");
     Handback hb;
@@ -819,7 +819,7 @@ bool PromptCache::disk_room_locked(uint64_t need, uint64_t last_used) {
         Entry *lru = nullptr;
         for (const EntryPtr &e : entries_)
             if (!e->path.empty() && e->last_used < last_used && (!lru || e->last_used < lru->last_used)) lru = e.get();
-        STRIX_CHECK(lru != nullptr, "PromptCache: ", disk_bytes_, " bytes on disk, ", need, " more wanted under a cap of ",
+        FAF_CHECK(lru != nullptr, "PromptCache: ", disk_bytes_, " bytes on disk, ", need, " more wanted under a cap of ",
                     cap, ", and no entry left to evict (the evictable count said ", evictable, ")");
         ++stats_.evicted;
         const bool ram_keeps = (lru->in_ram() && !lru->drop_ram) || lru->queued;
@@ -836,10 +836,10 @@ uint64_t PromptCache::write_bytes_locked(const Entry &e) const {
 }
 
 void PromptCache::enqueue_locked(const EntryPtr &e, Why why) {
-    STRIX_CHECK(opt_.disk, "PromptCache::enqueue_locked called in RAM-only mode");
+    FAF_CHECK(opt_.disk, "PromptCache::enqueue_locked called in RAM-only mode");
     // A delta reaches the disk only with its base: the base's write goes first (the queue is FIFO).
     if (e->base && e->base->path.empty() && !e->base->queued) {
-        STRIX_CHECK(e->base->in_ram(), "PromptCache: a delta's base of ", e->base->tokens.size(),
+        FAF_CHECK(e->base->in_ram(), "PromptCache: a delta's base of ", e->base->tokens.size(),
                     " tokens is neither on disk nor in RAM");
         enqueue_locked(e->base, why);
     }
@@ -858,7 +858,7 @@ bool PromptCache::evictable_locked() const {
 }
 
 PromptCache::RoomGrant PromptCache::make_room_for(uint64_t bytes) {
-    STRIX_CHECK(bytes < (1ull << 40), "PromptCache::make_room_for: ", bytes, " bytes, expected < 1 TiB");
+    FAF_CHECK(bytes < (1ull << 40), "PromptCache::make_room_for: ", bytes, " bytes, expected < 1 TiB");
     if (bytes == 0) return RoomGrant(nullptr, 0);
     const double deadline = now_s() + opt_.room_wait_seconds;
     for (;;) {
@@ -1179,7 +1179,7 @@ void PromptCache::writer() {
 }
 
 void PromptCache::watch_margin(std::unique_lock<std::mutex> &lock) {
-    STRIX_CHECK(lock.owns_lock(), "PromptCache::watch_margin: called without the cache's lock");
+    FAF_CHECK(lock.owns_lock(), "PromptCache::watch_margin: called without the cache's lock");
     // Off: no RAM tier keeps nothing to evict; shutting down, the shutdown rule writes RAM entries itself.
     if (!opt_.ram_tier || shutting_down_ || stop_) return;
     const uint64_t avail = mem_available();
@@ -1249,7 +1249,7 @@ void PromptCache::write_entry(Job &job) {
         ++e.readers;  // the RAM copy stays put while the file is written
         e.queued = true;
     }
-    const uint64_t token_hash = strix_hash64(e.tokens.data(), n * 4);
+    const uint64_t token_hash = faf_hash64(e.tokens.data(), n * 4);
     char name[64];
     std::snprintf(name, sizeof name, "%016llx-%llu.pcache", (unsigned long long)token_hash, (unsigned long long)n);
     const std::string path = dir_ + "/" + name, partial = path + ".partial";
@@ -1272,14 +1272,14 @@ void PromptCache::write_entry(Job &job) {
         // The state's hash: the whole-buffer path has it before it writes. A paged entry's bytes are gathered as
         // they go out, so its header - the one thing that must carry that hash - is written AFTER its state.
         put(40, token_hash);
-        put(48, strix_hash64(e.ram.data(), state_bytes));
+        put(48, faf_hash64(e.ram.data(), state_bytes));
         std::memcpy(h + kFpAt, fingerprint_.data(), fingerprint_.size());
         put(kBaseAt, base_n);
-        put(kHeaderHashAt, strix_hash64(h, kHeaderHashAt));
+        put(kHeaderHashAt, faf_hash64(h, kHeaderHashAt));
         std::memcpy(h + kHeaderBytes, e.tokens.data(), n * 4);
         if (tail) std::memcpy(h + state_at, e.ram.data() + body, tail);
         const int fd = ::open(partial.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_DIRECT, 0644);
-        STRIX_CHECK(fd >= 0, partial, ": create failed: ", std::strerror(errno));
+        FAF_CHECK(fd >= 0, partial, ": create failed: ", std::strerror(errno));
         try {
             int flags = 0;  // compression off while empty (KV doesn't compress; a compressed extent costs reads)
             if (::ioctl(fd, FS_IOC_GETFLAGS, &flags) == 0) {
@@ -1290,9 +1290,9 @@ void PromptCache::write_entry(Job &job) {
             if (releasing) released = write_all_releasing(fd, e.ram, body, state_at, partial);
             else write_all(fd, e.ram.data(), body, state_at, partial);
             if (tail) write_all(fd, h + state_at, 4096, state_at + body, partial);
-            STRIX_CHECK(::ftruncate(fd, (off_t)total) == 0, partial, ": truncate to ", total, " bytes failed: ",
+            FAF_CHECK(::ftruncate(fd, (off_t)total) == 0, partial, ": truncate to ", total, " bytes failed: ",
                         std::strerror(errno));
-            STRIX_CHECK(::fsync(fd) == 0, partial, ": fsync failed: ", std::strerror(errno));
+            FAF_CHECK(::fsync(fd) == 0, partial, ": fsync failed: ", std::strerror(errno));
         } catch (...) {
             ::close(fd);
             fs::remove(partial);
@@ -1350,4 +1350,4 @@ void PromptCache::write_entry(Job &job) {
     hb.take(this);
 }
 
-}  // namespace strix
+}  // namespace faf

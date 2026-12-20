@@ -10,7 +10,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // x, y: n elements of the activation dtype. y must not overlap x (except
 // y == x, which doubles x).
@@ -22,4 +22,4 @@ void residual_add(const void *a, const void *b, void *out, int64_t N, Act act, h
 // Concatenate along last dim: out[t, 0..D-1] = a[t], out[t, D..2D-1] = b[t].
 void concat_last_dim(const void *a, const void *b, void *out, int64_t T, int64_t D, Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

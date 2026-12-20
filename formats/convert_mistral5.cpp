@@ -19,13 +19,13 @@
 #include <utility>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
 std::string read_text_file(const std::string &path) {
     std::ifstream ifs(path, std::ios::binary);
-    STRIX_CHECK(ifs.is_open(), "cannot open '", path, "'");
+    FAF_CHECK(ifs.is_open(), "cannot open '", path, "'");
     std::ostringstream oss;
     oss << ifs.rdbuf();
     return oss.str();
@@ -45,7 +45,7 @@ public:
         std::string idx_text = read_text_file(idx_path);
         auto root = json::Value::parse(idx_text);
         const auto *wm = root.find("weight_map");
-        STRIX_CHECK(wm != nullptr && wm->is_object(), "missing weight_map in ", idx_path);
+        FAF_CHECK(wm != nullptr && wm->is_object(), "missing weight_map in ", idx_path);
 
         std::unordered_map<std::string, const SafetensorsFile *> loaded;
         for (const auto &[tname, sval] : wm->as_object("weight_map")) {
@@ -66,7 +66,7 @@ public:
 
     const ShardEntry &get(const std::string &name) const {
         auto it = index_.find(name);
-        STRIX_CHECK(it != index_.end(), "missing checkpoint tensor '", name, "'");
+        FAF_CHECK(it != index_.end(), "missing checkpoint tensor '", name, "'");
         return it->second;
     }
 
@@ -87,7 +87,7 @@ inline float bf16_to_f32(uint16_t b) {
 
 void to_f32(const ShardEntry &se, float *dst, int64_t expected_numel) {
     const TensorInfo &ti = *se.info;
-    STRIX_CHECK(ti.numel() == expected_numel, "tensor '", ti.name, "' numel=", ti.numel(), " expected=", expected_numel);
+    FAF_CHECK(ti.numel() == expected_numel, "tensor '", ti.name, "' numel=", ti.numel(), " expected=", expected_numel);
     const void *raw = se.file->data(ti);
     if (ti.dtype == Dtype::F32) {
         std::memcpy(dst, raw, static_cast<size_t>(expected_numel) * 4);
@@ -95,15 +95,15 @@ void to_f32(const ShardEntry &se, float *dst, int64_t expected_numel) {
         const uint16_t *src = static_cast<const uint16_t *>(raw);
         for (int64_t i = 0; i < expected_numel; ++i) dst[i] = bf16_to_f32(src[i]);
     } else {
-        STRIX_CHECK(false, "unsupported dtype ", dtype_name(ti.dtype), " for F32 conversion of ", ti.name);
+        FAF_CHECK(false, "unsupported dtype ", dtype_name(ti.dtype), " for F32 conversion of ", ti.name);
     }
     se.file->drop_pages(ti);
 }
 
 void to_bf16(const ShardEntry &se, uint16_t *dst, int64_t expected_numel) {
     const TensorInfo &ti = *se.info;
-    STRIX_CHECK(ti.numel() == expected_numel, "tensor '", ti.name, "' numel=", ti.numel(), " expected=", expected_numel);
-    STRIX_CHECK(ti.dtype == Dtype::BF16, "expected BF16 for ", ti.name, ", got ", dtype_name(ti.dtype));
+    FAF_CHECK(ti.numel() == expected_numel, "tensor '", ti.name, "' numel=", ti.numel(), " expected=", expected_numel);
+    FAF_CHECK(ti.dtype == Dtype::BF16, "expected BF16 for ", ti.name, ", got ", dtype_name(ti.dtype));
     std::memcpy(dst, se.file->data(ti), static_cast<size_t>(expected_numel) * 2);
     se.file->drop_pages(ti);
 }
@@ -164,7 +164,7 @@ struct TensorTask {
 
 std::string json_num_str(const json::Value &obj, const char *key) {
     const auto *v = obj.find(key);
-    STRIX_CHECK(v != nullptr, "missing key '", key, "' in params.json");
+    FAF_CHECK(v != nullptr, "missing key '", key, "' in params.json");
     if (v->is_int()) return v->int_literal();
     if (v->is_number()) {
         std::ostringstream oss;
@@ -178,7 +178,7 @@ std::string json_num_str(const json::Value &obj, const char *key) {
 
 Mistral5ConvertResult convert_mistral5_vision(const Mistral5ConvertOptions &opt, const json::Value &params) {
     const auto *ve = params.find("vision_encoder");
-    STRIX_CHECK(ve && ve->is_object(), "convert_mistral5 --vision: missing vision_encoder in params.json");
+    FAF_CHECK(ve && ve->is_object(), "convert_mistral5 --vision: missing vision_encoder in params.json");
     const int64_t text_dim = params.find("dim")->as_int("dim");
     const int64_t v_dim = ve->find("hidden_size")->as_int("vision_encoder.hidden_size");
     const int64_t v_layers = ve->find("num_hidden_layers")->as_int("vision_encoder.num_hidden_layers");
@@ -243,9 +243,9 @@ Mistral5ConvertResult convert_mistral5_vision(const Mistral5ConvertOptions &opt,
     FafWriter writer(opt.out_path, std::move(meta), std::move(faf_tensors));
     for (size_t i = 0; i < src_names.size(); ++i) {
         const auto &se = reader.get(src_names[i]);
-        STRIX_CHECK(se.info->dtype == Dtype::BF16, "vision tensor '", src_names[i], "' expected BF16");
+        FAF_CHECK(se.info->dtype == Dtype::BF16, "vision tensor '", src_names[i], "' expected BF16");
         const int64_t expected = writer.tensors()[i].numel();
-        STRIX_CHECK(se.info->numel() == expected, "vision tensor '", src_names[i], "' numel mismatch");
+        FAF_CHECK(se.info->numel() == expected, "vision tensor '", src_names[i], "' numel mismatch");
         const size_t bytes = static_cast<size_t>(expected) * 2;
         writer.write(i, FafRole::Data, se.file->data(*se.info), bytes);
         se.file->drop_pages(*se.info);
@@ -256,7 +256,7 @@ Mistral5ConvertResult convert_mistral5_vision(const Mistral5ConvertOptions &opt,
 }
 
 Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
-    STRIX_CHECK(!opt.checkpoint_dir.empty() && !opt.out_path.empty(), "convert_mistral5: empty paths");
+    FAF_CHECK(!opt.checkpoint_dir.empty() && !opt.out_path.empty(), "convert_mistral5: empty paths");
     const std::string params_text = read_text_file(opt.checkpoint_dir + "/params.json");
     const auto params = json::Value::parse(params_text);
     if (opt.vision) return convert_mistral5_vision(opt, params);
@@ -274,7 +274,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
     const auto *gdp = params.find("gdp");
     const auto *res = params.find("residual")->find("wide_residual");
     const auto *mtp = params.find("mtp");
-    STRIX_CHECK(dsa && moe && gdp && res && mtp, "missing config sections in params.json");
+    FAF_CHECK(dsa && moe && gdp && res && mtp, "missing config sections in params.json");
 
     const int64_t idx_heads = dsa->find("n_heads")->as_int("dsa.n_heads");
     const int64_t idx_dim = dsa->find("head_dim")->as_int("dsa.head_dim");
@@ -292,7 +292,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
     std::vector<BlockSpec> blocks;
     for (size_t i = 0; i < pattern.size();) {
         char m = pattern[i];
-        STRIX_CHECK(m == 'M' || m == '*', "unexpected hybrid_layer_pattern char at ", i);
+        FAF_CHECK(m == 'M' || m == '*', "unexpected hybrid_layer_pattern char at ", i);
         BlockSpec bs;
         bs.block_idx = static_cast<int>(blocks.size());
         bs.mixer_sub = static_cast<int>(i);
@@ -527,7 +527,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
                 to_f32(se, buf.data() + off, n);
                 off += n;
             }
-            STRIX_CHECK(off == numel, "size mismatch for ", t.faf_name);
+            FAF_CHECK(off == numel, "size mismatch for ", t.faf_name);
             writer.write(i, FafRole::Data, buf.data(), buf.size() * 4);
         } else if (t.enc == FafEncoding::BF16) {
             int64_t numel = 1;
@@ -540,7 +540,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
                 to_bf16(se, buf.data() + off, n);
                 off += n;
             }
-            STRIX_CHECK(off == numel, "size mismatch for ", t.faf_name);
+            FAF_CHECK(off == numel, "size mismatch for ", t.faf_name);
             writer.write(i, FafRole::Data, buf.data(), buf.size() * 2);
         } else if (t.enc == FafEncoding::Q8RowMajor) {
             int64_t N = t.shape[0], K = t.shape[1];
@@ -552,7 +552,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
                 to_f32(se, buf.data() + off, n);
                 off += n;
             }
-            STRIX_CHECK(off == N * K, "size mismatch for ", t.faf_name);
+            FAF_CHECK(off == N * K, "size mismatch for ", t.faf_name);
             Q8Weight q8 = quantize_q8_parallel(buf.data(), N, K, t.group_size, opt.threads);
             buf.clear();
             buf.shrink_to_fit();
@@ -567,9 +567,9 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
             const size_t q_bytes = static_cast<size_t>(N * (K / 2));
             const size_t su_bytes = static_cast<size_t>(K) * 4;
             const size_t sv_bytes = static_cast<size_t>(N) * 4;
-            STRIX_CHECK(se_q.info->dtype == Dtype::U8 && se_q.info->byte_length == q_bytes, "bad HT4 q ", t.faf_name);
-            STRIX_CHECK(se_su.info->dtype == Dtype::F32 && se_su.info->byte_length == su_bytes, "bad HT4 su ", t.faf_name);
-            STRIX_CHECK(se_sv.info->dtype == Dtype::F32 && se_sv.info->byte_length == sv_bytes, "bad HT4 sv ", t.faf_name);
+            FAF_CHECK(se_q.info->dtype == Dtype::U8 && se_q.info->byte_length == q_bytes, "bad HT4 q ", t.faf_name);
+            FAF_CHECK(se_su.info->dtype == Dtype::F32 && se_su.info->byte_length == su_bytes, "bad HT4 su ", t.faf_name);
+            FAF_CHECK(se_sv.info->dtype == Dtype::F32 && se_sv.info->byte_length == sv_bytes, "bad HT4 sv ", t.faf_name);
             writer.write(i, FafRole::Q, se_q.file->data(*se_q.info), q_bytes);
             writer.write(i, FafRole::Su, se_su.file->data(*se_su.info), su_bytes);
             writer.write(i, FafRole::Sv, se_sv.file->data(*se_sv.info), sv_bytes);
@@ -587,7 +587,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
                 for (int64_t e = 0; e < E; ++e) {
                     const std::string name = pref + "experts." + std::to_string(e) + "." + t.expert_suffix + ".weight";
                     const auto &se = reader.get(name);
-                    STRIX_CHECK(se.info->dtype == Dtype::U8 && se.info->byte_length == q_bytes_e, "bad MXFP4 weight ",
+                    FAF_CHECK(se.info->dtype == Dtype::U8 && se.info->byte_length == q_bytes_e, "bad MXFP4 weight ",
                                 name);
                     std::memcpy(q_buf.data() + static_cast<size_t>(e) * q_bytes_e, se.file->data(*se.info), q_bytes_e);
                     se.file->drop_pages(*se.info);
@@ -601,7 +601,7 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
                     const std::string name =
                         pref + "experts." + std::to_string(e) + "." + t.expert_suffix + ".weight_scale";
                     const auto &se = reader.get(name);
-                    STRIX_CHECK(se.info->dtype == Dtype::U8 && se.info->byte_length == s_bytes_e, "bad MXFP4 scale ",
+                    FAF_CHECK(se.info->dtype == Dtype::U8 && se.info->byte_length == s_bytes_e, "bad MXFP4 scale ",
                                 name);
                     std::memcpy(s_buf.data() + static_cast<size_t>(e) * s_bytes_e, se.file->data(*se.info), s_bytes_e);
                     se.file->drop_pages(*se.info);
@@ -620,4 +620,4 @@ Mistral5ConvertResult convert_mistral5(const Mistral5ConvertOptions &opt) {
     return Mistral5ConvertResult{total_bytes, tasks.size()};
 }
 
-}  // namespace strix
+}  // namespace faf

@@ -12,8 +12,8 @@
 #include <cstring>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 namespace {
 
@@ -29,7 +29,7 @@ template <typename T>
 struct DevMem {
     T *p = nullptr;
     explicit DevMem(size_t n) {
-        if (n) STRIX_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
+        if (n) FAF_HIP_CHECK(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
     }
     ~DevMem() {
         if (p) (void)hipFree(p);
@@ -83,9 +83,9 @@ void run_case(int64_t M, int64_t N, int64_t K, int64_t G, bool p16, Act in_act, 
 
     DevMem<uint8_t> d_q(wp.q.size());
     DevMem<uint16_t> d_s(wp.scale.size()), d_m(wp.minv.size());
-    STRIX_HIP_CHECK(hipMemcpy(d_q.p, wp.q.data(), wp.q.size(), hipMemcpyHostToDevice), "q h2d");
-    STRIX_HIP_CHECK(hipMemcpy(d_s.p, wp.scale.data(), wp.scale.size() * 2, hipMemcpyHostToDevice), "s h2d");
-    STRIX_HIP_CHECK(hipMemcpy(d_m.p, wp.minv.data(), wp.minv.size() * 2, hipMemcpyHostToDevice), "m h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_q.p, wp.q.data(), wp.q.size(), hipMemcpyHostToDevice), "q h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_s.p, wp.scale.data(), wp.scale.size() * 2, hipMemcpyHostToDevice), "s h2d");
+    FAF_HIP_CHECK(hipMemcpy(d_m.p, wp.minv.data(), wp.minv.size() * 2, hipMemcpyHostToDevice), "m h2d");
 
     const size_t x_bytes = (size_t)(M * K) * (in_act == Act::F32 ? 4 : 2);
     const size_t y_bytes = (size_t)(M * N) * (out_act == Act::F32 ? 4 : 2);
@@ -93,11 +93,11 @@ void run_case(int64_t M, int64_t N, int64_t K, int64_t G, bool p16, Act in_act, 
 
     DevMem<uint8_t> d_x(x_bytes), d_y_ref(y_bytes), d_y_new(y_bytes);
     DevMem<uint16_t> d_xp((size_t)(R_pad * K));
-    STRIX_HIP_CHECK(hipMemcpy(d_x.p, in_act == Act::F32 ? (const void *)x_f32.data() : (const void *)x_bf16.data(),
+    FAF_HIP_CHECK(hipMemcpy(d_x.p, in_act == Act::F32 ? (const void *)x_f32.data() : (const void *)x_bf16.data(),
                               x_bytes, hipMemcpyHostToDevice),
                     "x h2d");
-    STRIX_HIP_CHECK(hipMemset(d_y_ref.p, 0xAA, y_bytes), "memset ref");
-    STRIX_HIP_CHECK(hipMemset(d_y_new.p, 0x55, y_bytes), "memset new");
+    FAF_HIP_CHECK(hipMemset(d_y_ref.p, 0xAA, y_bytes), "memset ref");
+    FAF_HIP_CHECK(hipMemset(d_y_new.p, 0x55, y_bytes), "memset new");
 
     if constexpr (BITS == 4) {
         Q4DeviceView v{d_q.p, d_s.p, d_m.p, N, K, G, layout};
@@ -120,11 +120,11 @@ void run_case(int64_t M, int64_t N, int64_t K, int64_t G, bool p16, Act in_act, 
         linear_pack_x_f16(d_x.p, d_xp.p, M, K, in_act, nullptr);
         linear_q8_wmma_packed(d_xp.p, v, d_y_new.p, M, out_act, nullptr);
     }
-    STRIX_HIP_CHECK(hipDeviceSynchronize(), "sync");
+    FAF_HIP_CHECK(hipDeviceSynchronize(), "sync");
 
     std::vector<uint8_t> h_ref(y_bytes), h_new(y_bytes);
-    STRIX_HIP_CHECK(hipMemcpy(h_ref.data(), d_y_ref.p, y_bytes, hipMemcpyDeviceToHost), "ref d2h");
-    STRIX_HIP_CHECK(hipMemcpy(h_new.data(), d_y_new.p, y_bytes, hipMemcpyDeviceToHost), "new d2h");
+    FAF_HIP_CHECK(hipMemcpy(h_ref.data(), d_y_ref.p, y_bytes, hipMemcpyDeviceToHost), "ref d2h");
+    FAF_HIP_CHECK(hipMemcpy(h_new.data(), d_y_new.p, y_bytes, hipMemcpyDeviceToHost), "new d2h");
 
     if (std::memcmp(h_ref.data(), h_new.data(), y_bytes) != 0) {
         std::fprintf(stderr,

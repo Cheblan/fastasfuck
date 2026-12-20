@@ -13,7 +13,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 
 json::Value str_msg(const char *role, const char *content) {
     json::Value m = json::Value::object();
@@ -37,7 +37,7 @@ std::string render(const json::Value &messages, const json::Value *tools, const 
 
 size_t index_of(const std::string &hay, const char *needle) {
     const size_t at = hay.find(needle);
-    STRIX_CHECK(at != std::string::npos, "expected block not found: ", needle);
+    FAF_CHECK(at != std::string::npos, "expected block not found: ", needle);
     return at;
 }
 
@@ -47,19 +47,19 @@ void test_effort_grid() {
     msgs.push(user_msg("hi"));
 
     const std::string def = render(msgs, nullptr, qwen4_opts());
-    STRIX_CHECK(def == "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n"
+    FAF_CHECK(def == "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n"
                        "<|im_start|>user\nhi<|im_end|>\n"
                        "<|im_start|>assistant\n<think>",
                 "default effort render mismatch: '", def, "'");
 
     ChatTemplateOptions xh = qwen4_opts();
     xh.reasoning_effort = std::string("xhigh");
-    STRIX_CHECK(render(msgs, nullptr, xh).find("Reasoning effort is set to xhigh.") != std::string::npos,
+    FAF_CHECK(render(msgs, nullptr, xh).find("Reasoning effort is set to xhigh.") != std::string::npos,
                 "xhigh effort line missing");
 
     ChatTemplateOptions lo = qwen4_opts();
     lo.reasoning_effort = std::string("low");
-    STRIX_CHECK(render(msgs, nullptr, lo).find("Reasoning effort is set to low.") != std::string::npos,
+    FAF_CHECK(render(msgs, nullptr, lo).find("Reasoning effort is set to low.") != std::string::npos,
                 "low effort line missing");
 }
 
@@ -71,13 +71,13 @@ void test_thinking_off() {
     ChatTemplateOptions no_think = qwen4_opts();
     no_think.enable_thinking = false;
     const std::string out = render(msgs, nullptr, no_think);
-    STRIX_CHECK(out.find("Reasoning effort is set to off.") != std::string::npos, "off effort line missing");
-    STRIX_CHECK(out.find("<|im_start|>assistant\n<think></think>") != std::string::npos,
+    FAF_CHECK(out.find("Reasoning effort is set to off.") != std::string::npos, "off effort line missing");
+    FAF_CHECK(out.find("<|im_start|>assistant\n<think></think>") != std::string::npos,
                 "generation prompt with thinking off must close the think block: '", out, "'");
 
     ChatTemplateOptions none_level = qwen4_opts();
     none_level.reasoning_effort = std::string("none");
-    STRIX_CHECK(render(msgs, nullptr, none_level).find("Reasoning effort is set to off.") != std::string::npos,
+    FAF_CHECK(render(msgs, nullptr, none_level).find("Reasoning effort is set to off.") != std::string::npos,
                 "effort none must render off");
 }
 
@@ -99,13 +99,13 @@ void test_system_second_block_and_tools() {
     msgs.push(user_msg("q"));
 
     const std::string out = render(msgs, &tools, qwen4_opts());
-    STRIX_CHECK(out.find("<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more "
+    FAF_CHECK(out.find("<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more "
                          "functions to assist with the user query.") != std::string::npos,
                 "tools preamble missing");
-    STRIX_CHECK(out.find("</tools>\n\nIf you choose to call a function, use exactly this format:") != std::string::npos,
+    FAF_CHECK(out.find("</tools>\n\nIf you choose to call a function, use exactly this format:") != std::string::npos,
                 "tools format block missing");
-    STRIX_CHECK(out.find("get_weather") != std::string::npos, "tool schema missing from the preamble");
-    STRIX_CHECK(out.find("<|im_end|>\n<|im_start|>system\nBe terse.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n"
+    FAF_CHECK(out.find("get_weather") != std::string::npos, "tool schema missing from the preamble");
+    FAF_CHECK(out.find("<|im_end|>\n<|im_start|>system\nBe terse.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n"
                          "<|im_start|>assistant\n<think>") != std::string::npos,
                 "system message must render as the second system block behind the preamble");
 }
@@ -128,20 +128,20 @@ void test_reasoning_trimming() {
     ChatTemplateOptions trim = qwen4_opts(false);
     trim.preserve_thinking = false;
     const std::string out = render(msgs, nullptr, trim);
-    STRIX_CHECK(out.find("<|im_start|>assistant\n<think></think>earlier<|im_end|>") != std::string::npos,
+    FAF_CHECK(out.find("<|im_start|>assistant\n<think></think>earlier<|im_end|>") != std::string::npos,
                 "reasoning before the last user turn must be trimmed (first assistant)");
-    STRIX_CHECK(out.find("<|im_start|>assistant\n<think></think>later<|im_end|>") != std::string::npos,
+    FAF_CHECK(out.find("<|im_start|>assistant\n<think></think>later<|im_end|>") != std::string::npos,
                 "reasoning before the last user turn must be trimmed (second assistant)");
-    STRIX_CHECK(out.find("<|im_start|>assistant\n<think>latest thoughts</think>answer<|im_end|>") != std::string::npos,
+    FAF_CHECK(out.find("<|im_start|>assistant\n<think>latest thoughts</think>answer<|im_end|>") != std::string::npos,
                 "reasoning on the last user turn or later must survive");
 
     ChatTemplateOptions keep = qwen4_opts(false);
     const std::string all = render(msgs, nullptr, keep);
-    STRIX_CHECK(all.find("<think>old thoughts</think>earlier") != std::string::npos,
+    FAF_CHECK(all.find("<think>old thoughts</think>earlier") != std::string::npos,
                 "preserved reasoning missing (first assistant)");
-    STRIX_CHECK(all.find("<think>fresh thoughts</think>later") != std::string::npos,
+    FAF_CHECK(all.find("<think>fresh thoughts</think>later") != std::string::npos,
                 "preserved reasoning missing (second assistant)");
-    STRIX_CHECK(all.find("<think>latest thoughts</think>answer") != std::string::npos,
+    FAF_CHECK(all.find("<think>latest thoughts</think>answer") != std::string::npos,
                 "preserved reasoning missing (last assistant)");
 }
 
@@ -182,12 +182,12 @@ void test_tool_result_ordering() {
     msgs.push(tool_msg("call-b", "berlin 4C"));
 
     const std::string out = render(msgs, nullptr, qwen4_opts(false));
-    STRIX_CHECK(out.find("<tool_call>\n<function=get_weather>\n<parameter=city>\nBerlin\n</parameter>\n</function>\n"
+    FAF_CHECK(out.find("<tool_call>\n<function=get_weather>\n<parameter=city>\nBerlin\n</parameter>\n</function>\n"
                          "</tool_call>") != std::string::npos,
                 "tool call envelope mismatch");
     const size_t berlin = index_of(out, "<|im_start|>tool\nberlin 4C\n<|im_end|>");
     const size_t rome = index_of(out, "<|im_start|>tool\nrome 21C\n<|im_end|>");
-    STRIX_CHECK(berlin < rome, "tool results must render in the answered calls' order (call-b before call-a)");
+    FAF_CHECK(berlin < rome, "tool results must render in the answered calls' order (call-b before call-a)");
 }
 
 // An id that does not resolve keeps the whole run in arrival order.
@@ -203,7 +203,7 @@ void test_tool_result_fallback() {
     const std::string out = render(msgs, nullptr, qwen4_opts(false));
     const size_t unknown = index_of(out, "<|im_start|>tool\n??\n<|im_end|>");
     const size_t paris = index_of(out, "<|im_start|>tool\nparis 10C\n<|im_end|>");
-    STRIX_CHECK(unknown < paris, "an unresolved id must keep the run in arrival order");
+    FAF_CHECK(unknown < paris, "an unresolved id must keep the run in arrival order");
 }
 
 }  // namespace

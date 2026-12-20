@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -44,8 +44,8 @@ void test_plan_memory() {
         in.row_cache_min_rows = 1 << 18;
         in.ngram_in_ram = false;
         const MemoryPlan p = plan_memory(in);
-        STRIX_CHECK(!p.refuse, "off: expected fit, got: ", p.refusal);
-        STRIX_CHECK(p.row_cache_rows == 16777216, "off: expected row cache unchanged");
+        FAF_CHECK(!p.refuse, "off: expected fit, got: ", p.refusal);
+        FAF_CHECK(p.row_cache_rows == 16777216, "off: expected row cache unchanged");
     }
 
     // 2. ngram-in-ram = on, fits (e.g. Qwen4 19.4 GiB table with enough headroom): row-LRU forced to 0.
@@ -64,8 +64,8 @@ void test_plan_memory() {
         in.ngram_table_bytes = (uint64_t)(19.37 * (double)GiB);
         in.ngram_table_preallocated = false;
         const MemoryPlan p = plan_memory(in);
-        STRIX_CHECK(!p.refuse, "on (fit): expected fit, got: ", p.refusal);
-        STRIX_CHECK(p.row_cache_rows == 0, "on (fit): expected row_cache_rows == 0, got ", p.row_cache_rows);
+        FAF_CHECK(!p.refuse, "on (fit): expected fit, got: ", p.refusal);
+        FAF_CHECK(p.row_cache_rows == 0, "on (fit): expected row_cache_rows == 0, got ", p.row_cache_rows);
     }
 
     // 3. ngram-in-ram = on, Qwen3.8 48.3 GiB table + 66.3 GiB weights on 128 GiB UMA -> fail-fast (adapt=false).
@@ -85,10 +85,10 @@ void test_plan_memory() {
         in.ngram_table_bytes = (uint64_t)(48.3 * (double)GiB);
         in.ngram_table_preallocated = false;
         const MemoryPlan p = plan_memory(in);
-        STRIX_CHECK(p.refuse, "on (overflow, fail): expected refuse");
-        STRIX_CHECK(p.refusal.find("ngram-in-ram = off") != std::string::npos,
+        FAF_CHECK(p.refuse, "on (overflow, fail): expected refuse");
+        FAF_CHECK(p.refusal.find("ngram-in-ram = off") != std::string::npos,
                     "on (overflow, fail): expected ngram-in-ram = off hint, got: ", p.refusal);
-        STRIX_CHECK(p.refusal.find("slot-capacity") != std::string::npos,
+        FAF_CHECK(p.refusal.find("slot-capacity") != std::string::npos,
                     "on (overflow, fail): expected capacity options hint, got: ", p.refusal);
     }
 
@@ -105,8 +105,8 @@ void test_plan_memory() {
         in.ngram_table_bytes = (uint64_t)(48.3 * (double)GiB);
         in.ngram_table_preallocated = false;
         const MemoryPlan p = plan_memory(in);
-        STRIX_CHECK(p.refuse, "on (overflow, adapt): expected refuse");
-        STRIX_CHECK(p.refusal.find("ngram-in-ram = off") != std::string::npos,
+        FAF_CHECK(p.refuse, "on (overflow, adapt): expected refuse");
+        FAF_CHECK(p.refusal.find("ngram-in-ram = off") != std::string::npos,
                     "on (overflow, adapt): expected ngram-in-ram = off hint, got: ", p.refusal);
     }
 
@@ -124,8 +124,8 @@ void test_plan_memory() {
         in.ngram_table_bytes = (uint64_t)(19.37 * (double)GiB);
         in.ngram_table_preallocated = true;
         const MemoryPlan p = plan_memory(in);
-        STRIX_CHECK(!p.refuse, "on (preallocated): expected fit without double-counting, got: ", p.refusal);
-        STRIX_CHECK(p.row_cache_rows == 0, "on (preallocated): expected row_cache_rows == 0");
+        FAF_CHECK(!p.refuse, "on (preallocated): expected fit without double-counting, got: ", p.refusal);
+        FAF_CHECK(p.row_cache_rows == 0, "on (preallocated): expected row_cache_rows == 0");
     }
 
     std::cout << "PASS: plan_memory (off / on fit / on fail-fast / adapt refuse / preallocated)" << std::endl;
@@ -168,15 +168,15 @@ void test_resident_gather_bit_exact() {
     {
         NgramTableRows off_src(path, 0, /*in_ram=*/false);
         NgramTableRows on_src(path, 16384, /*in_ram=*/true);
-        STRIX_CHECK(on_src.in_ram(), "expected in_ram() == true");
-        STRIX_CHECK(on_src.cache_rows() == 0, "expected cache_rows() == 0 when in_ram = true");
-        STRIX_CHECK(on_src.resident_bytes() == (4ull << 20), "expected 4 MiB aligned resident bytes, got ",
+        FAF_CHECK(on_src.in_ram(), "expected in_ram() == true");
+        FAF_CHECK(on_src.cache_rows() == 0, "expected cache_rows() == 0 when in_ram = true");
+        FAF_CHECK(on_src.resident_bytes() == (4ull << 20), "expected 4 MiB aligned resident bytes, got ",
                     on_src.resident_bytes());
 
         // prefetch must be a no-op in RAM mode
         std::vector<int64_t> pre_ids = {0, 1, 2, 100, 19999};
         on_src.prefetch(pre_ids.data(), (int64_t)pre_ids.size());
-        STRIX_CHECK(on_src.stats().prefetched == 0, "expected prefetch no-op");
+        FAF_CHECK(on_src.stats().prefetched == 0, "expected prefetch no-op");
 
         // Compare small batch (serial path) and large batch (parallel path >= 256) with duplicates & reverse order
         std::uniform_int_distribution<int64_t> id_dist(0, kRows - 1);
@@ -188,7 +188,7 @@ void test_resident_gather_bit_exact() {
             std::vector<uint16_t> out_off((size_t)n * kRowDim), out_on((size_t)n * kRowDim);
             off_src.gather(ids.data(), n, out_off.data());
             on_src.gather(ids.data(), n, out_on.data());
-            STRIX_CHECK(std::memcmp(out_off.data(), out_on.data(), (size_t)n * kRowDim * sizeof(uint16_t)) == 0,
+            FAF_CHECK(std::memcmp(out_off.data(), out_on.data(), (size_t)n * kRowDim * sizeof(uint16_t)) == 0,
                         "bit mismatch between off and on for n = ", n);
         }
 
@@ -197,12 +197,12 @@ void test_resident_gather_bit_exact() {
         std::vector<uint16_t> out_off(4 * kRowDim), out_on(4 * kRowDim);
         off_src.gather(edge_ids.data(), 4, out_off.data());
         on_src.gather(edge_ids.data(), 4, out_on.data());
-        STRIX_CHECK(std::memcmp(out_off.data(), out_on.data(), out_off.size() * sizeof(uint16_t)) == 0,
+        FAF_CHECK(std::memcmp(out_off.data(), out_on.data(), out_off.size() * sizeof(uint16_t)) == 0,
                     "bit mismatch on boundary rows");
 
         const auto st = on_src.stats();
-        STRIX_CHECK(st.reads == 0, "in_ram: expected 0 file reads during gather, got ", st.reads);
-        STRIX_CHECK(st.hits == st.requested, "in_ram: expected all requested rows served as hits");
+        FAF_CHECK(st.reads == 0, "in_ram: expected 0 file reads during gather, got ", st.reads);
+        FAF_CHECK(st.hits == st.requested, "in_ram: expected all requested rows served as hits");
     }
 
     fs::remove(path);

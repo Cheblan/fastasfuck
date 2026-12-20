@@ -14,8 +14,8 @@
 #include <iostream>
 #include <iomanip>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 inline float bf16_bits_to_f32(uint16_t b) {
     uint32_t u = (uint32_t)b << 16;
@@ -79,19 +79,19 @@ void test_q6_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
     // 5. GPU Allocations
     uint8_t *d_q = nullptr;
     uint16_t *d_scale = nullptr, *d_minv = nullptr, *d_x = nullptr, *d_y = nullptr;
-    STRIX_HIP_CHECK(hipMalloc(&d_q, w.q.size()));
-    STRIX_HIP_CHECK(hipMalloc(&d_scale, w.scale.size() * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMalloc(&d_minv, w.minv.size() * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMalloc(&d_x, x_bf16.size() * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMalloc(&d_y, M * N * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_q, w.q.size()));
+    FAF_HIP_CHECK(hipMalloc(&d_scale, w.scale.size() * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_minv, w.minv.size() * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_x, x_bf16.size() * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_y, M * N * sizeof(uint16_t)));
 
-    STRIX_HIP_CHECK(hipMemcpy(d_q, w.q.data(), w.q.size(), hipMemcpyHostToDevice));
-    STRIX_HIP_CHECK(hipMemcpy(d_scale, w.scale.data(), w.scale.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
-    STRIX_HIP_CHECK(hipMemcpy(d_minv, w.minv.data(), w.minv.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
-    STRIX_HIP_CHECK(hipMemcpy(d_x, x_bf16.data(), x_bf16.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_q, w.q.data(), w.q.size(), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_scale, w.scale.data(), w.scale.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_minv, w.minv.data(), w.minv.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_x, x_bf16.data(), x_bf16.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
 
     hipStream_t stream;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream));
+    FAF_HIP_CHECK(hipStreamCreate(&stream));
 
     Q6DeviceView dv;
     dv.q = d_q;
@@ -103,11 +103,11 @@ void test_q6_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
 
     // Run GPU kernel
     linear_q6(d_x, dv, d_y, M, Act::BF16, stream);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+    FAF_HIP_CHECK(hipStreamSynchronize(stream));
 
     // Read back GPU output
     std::vector<uint16_t> y_gpu_bf16(M * N);
-    STRIX_HIP_CHECK(hipMemcpy(y_gpu_bf16.data(), d_y, M * N * sizeof(uint16_t), hipMemcpyDeviceToHost));
+    FAF_HIP_CHECK(hipMemcpy(y_gpu_bf16.data(), d_y, M * N * sizeof(uint16_t), hipMemcpyDeviceToHost));
 
     // Compare GPU vs CPU Reference
     float max_diff = 0.0f;
@@ -128,12 +128,12 @@ void test_q6_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
         std::cout << "PASSED (Max Rel Diff = " << std::scientific << std::setprecision(2) << max_rel_diff << ")\n";
     }
 
-    STRIX_HIP_CHECK(hipStreamDestroy(stream));
-    STRIX_HIP_CHECK(hipFree(d_q));
-    STRIX_HIP_CHECK(hipFree(d_scale));
-    STRIX_HIP_CHECK(hipFree(d_minv));
-    STRIX_HIP_CHECK(hipFree(d_x));
-    STRIX_HIP_CHECK(hipFree(d_y));
+    FAF_HIP_CHECK(hipStreamDestroy(stream));
+    FAF_HIP_CHECK(hipFree(d_q));
+    FAF_HIP_CHECK(hipFree(d_scale));
+    FAF_HIP_CHECK(hipFree(d_minv));
+    FAF_HIP_CHECK(hipFree(d_x));
+    FAF_HIP_CHECK(hipFree(d_y));
 }
 
 void test_q6_wmma_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
@@ -178,19 +178,19 @@ void test_q6_wmma_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
 
     uint8_t *d_q = nullptr;
     uint16_t *d_scale = nullptr, *d_minv = nullptr, *d_x = nullptr, *d_y = nullptr;
-    STRIX_HIP_CHECK(hipMalloc(&d_q, w.q.size()));
-    STRIX_HIP_CHECK(hipMalloc(&d_scale, w.scale.size() * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMalloc(&d_minv, w.minv.size() * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMalloc(&d_x, x_bf16.size() * sizeof(uint16_t)));
-    STRIX_HIP_CHECK(hipMalloc(&d_y, M * N * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_q, w.q.size()));
+    FAF_HIP_CHECK(hipMalloc(&d_scale, w.scale.size() * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_minv, w.minv.size() * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_x, x_bf16.size() * sizeof(uint16_t)));
+    FAF_HIP_CHECK(hipMalloc(&d_y, M * N * sizeof(uint16_t)));
 
-    STRIX_HIP_CHECK(hipMemcpy(d_q, w.q.data(), w.q.size(), hipMemcpyHostToDevice));
-    STRIX_HIP_CHECK(hipMemcpy(d_scale, w.scale.data(), w.scale.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
-    STRIX_HIP_CHECK(hipMemcpy(d_minv, w.minv.data(), w.minv.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
-    STRIX_HIP_CHECK(hipMemcpy(d_x, x_bf16.data(), x_bf16.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_q, w.q.data(), w.q.size(), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_scale, w.scale.data(), w.scale.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_minv, w.minv.data(), w.minv.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
+    FAF_HIP_CHECK(hipMemcpy(d_x, x_bf16.data(), x_bf16.size() * sizeof(uint16_t), hipMemcpyHostToDevice));
 
     hipStream_t stream;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream));
+    FAF_HIP_CHECK(hipStreamCreate(&stream));
 
     Q6DeviceView dv;
     dv.q = d_q;
@@ -201,10 +201,10 @@ void test_q6_wmma_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
     dv.G = G;
 
     linear_q6_wmma(d_x, dv, d_y, M, Act::BF16, Act::BF16, stream);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream));
+    FAF_HIP_CHECK(hipStreamSynchronize(stream));
 
     std::vector<uint16_t> y_gpu_bf16(M * N);
-    STRIX_HIP_CHECK(hipMemcpy(y_gpu_bf16.data(), d_y, M * N * sizeof(uint16_t), hipMemcpyDeviceToHost));
+    FAF_HIP_CHECK(hipMemcpy(y_gpu_bf16.data(), d_y, M * N * sizeof(uint16_t), hipMemcpyDeviceToHost));
 
     float max_diff = 0.0f;
     float max_rel_diff = 0.0f;
@@ -224,12 +224,12 @@ void test_q6_wmma_shape(int64_t M, int64_t N, int64_t K, int64_t G) {
         std::cout << "PASSED (Max Rel Diff = " << std::scientific << std::setprecision(2) << max_rel_diff << ")\n";
     }
 
-    STRIX_HIP_CHECK(hipStreamDestroy(stream));
-    STRIX_HIP_CHECK(hipFree(d_q));
-    STRIX_HIP_CHECK(hipFree(d_scale));
-    STRIX_HIP_CHECK(hipFree(d_minv));
-    STRIX_HIP_CHECK(hipFree(d_x));
-    STRIX_HIP_CHECK(hipFree(d_y));
+    FAF_HIP_CHECK(hipStreamDestroy(stream));
+    FAF_HIP_CHECK(hipFree(d_q));
+    FAF_HIP_CHECK(hipFree(d_scale));
+    FAF_HIP_CHECK(hipFree(d_minv));
+    FAF_HIP_CHECK(hipFree(d_x));
+    FAF_HIP_CHECK(hipFree(d_y));
 }
 
 int main() {

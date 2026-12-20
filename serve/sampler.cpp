@@ -7,22 +7,22 @@
 #include <cmath>
 #include <limits>
 
-namespace strix {
+namespace faf {
 
 Sampler::Sampler(const SamplingParams &p, int64_t n_valid) : p_(p), n_valid_(n_valid), rng_(p.seed) {
-    STRIX_CHECK(std::isfinite(p.temperature) && p.temperature >= 0 && p.temperature <= 100,
+    FAF_CHECK(std::isfinite(p.temperature) && p.temperature >= 0 && p.temperature <= 100,
                 "Sampler: temperature ", p.temperature, ", expected 0..100");
-    STRIX_CHECK(p.top_k >= 0, "Sampler: top_k ", p.top_k, ", expected >= 0 (0 = off)");
-    STRIX_CHECK(std::isfinite(p.top_p) && p.top_p > 0 && p.top_p <= 1, "Sampler: top_p ", p.top_p, ", expected (0, 1]");
-    STRIX_CHECK(std::isfinite(p.presence_penalty) && p.presence_penalty >= -2.0 && p.presence_penalty <= 2.0,
+    FAF_CHECK(p.top_k >= 0, "Sampler: top_k ", p.top_k, ", expected >= 0 (0 = off)");
+    FAF_CHECK(std::isfinite(p.top_p) && p.top_p > 0 && p.top_p <= 1, "Sampler: top_p ", p.top_p, ", expected (0, 1]");
+    FAF_CHECK(std::isfinite(p.presence_penalty) && p.presence_penalty >= -2.0 && p.presence_penalty <= 2.0,
                 "Sampler: presence_penalty ", p.presence_penalty, ", expected [-2, 2]");
-    STRIX_CHECK(std::isfinite(p.frequency_penalty) && p.frequency_penalty >= -2.0 && p.frequency_penalty <= 2.0,
+    FAF_CHECK(std::isfinite(p.frequency_penalty) && p.frequency_penalty >= -2.0 && p.frequency_penalty <= 2.0,
                 "Sampler: frequency_penalty ", p.frequency_penalty, ", expected [-2, 2]");
-    STRIX_CHECK(std::isfinite(p.repetition_penalty) && p.repetition_penalty > 0.0 && p.repetition_penalty <= 2.0,
+    FAF_CHECK(std::isfinite(p.repetition_penalty) && p.repetition_penalty > 0.0 && p.repetition_penalty <= 2.0,
                 "Sampler: repetition_penalty ", p.repetition_penalty, ", expected (0, 2]");
-    STRIX_CHECK(std::isfinite(p.min_p) && p.min_p >= 0.0 && p.min_p <= 1.0,
+    FAF_CHECK(std::isfinite(p.min_p) && p.min_p >= 0.0 && p.min_p <= 1.0,
                 "Sampler: min_p ", p.min_p, ", expected [0, 1]");
-    STRIX_CHECK(n_valid >= 1, "Sampler: n_valid ", n_valid, ", expected >= 1");
+    FAF_CHECK(n_valid >= 1, "Sampler: n_valid ", n_valid, ", expected >= 1");
 }
 
 void Sampler::observe(int32_t token_id) {
@@ -62,7 +62,7 @@ int32_t Sampler::sample(const std::vector<float> &logits, float *out_margin) {
 }
 
 LogitRows LogitRows::from_full(std::vector<float> logits, int64_t row) {
-    STRIX_CHECK(row >= 1 && logits.size() % (size_t)row == 0, "LogitRows::from_full: ", logits.size(),
+    FAF_CHECK(row >= 1 && logits.size() % (size_t)row == 0, "LogitRows::from_full: ", logits.size(),
                 " logits are not whole rows of ", row);
     LogitRows l;
     l.rows = (int64_t)logits.size() / row, l.row = row, l.full = std::move(logits);
@@ -70,44 +70,44 @@ LogitRows LogitRows::from_full(std::vector<float> logits, int64_t row) {
 }
 
 const uint32_t *LogitMasks::row(int64_t r) const {
-    STRIX_CHECK(r >= 0 && r < rows && bits.size() == (size_t)(rows * words), "LogitMasks::row: row ", r, " of ", rows,
+    FAF_CHECK(r >= 0 && r < rows && bits.size() == (size_t)(rows * words), "LogitMasks::row: row ", r, " of ", rows,
                 " (", bits.size(), " words for ", rows, " rows of ", words, ")");
     return bits.data() + r * words;
 }
 
 void LogitBias::check(int64_t n_valid, const char *where) const {
-    STRIX_CHECK(v.size() == id.size(), where, ": logit bias of ", id.size(), " ids and ", v.size(), " values");
+    FAF_CHECK(v.size() == id.size(), where, ": logit bias of ", id.size(), " ids and ", v.size(), " values");
     for (size_t i = 0; i < id.size(); ++i) {
-        STRIX_CHECK(id[i] >= 0 && id[i] < n_valid, where, ": logit bias entry ", i, " is token id ", id[i],
+        FAF_CHECK(id[i] >= 0 && id[i] < n_valid, where, ": logit bias entry ", i, " is token id ", id[i],
                     ", expected 0..", n_valid - 1);
-        STRIX_CHECK(i == 0 || id[i] > id[i - 1], where, ": logit bias ids not ascending and unique at entry ", i, " (",
+        FAF_CHECK(i == 0 || id[i] > id[i - 1], where, ": logit bias ids not ascending and unique at entry ", i, " (",
                     id[i - 1], " then ", id[i], ")");
-        STRIX_CHECK(std::isfinite(v[i]) && v[i] != 0 && std::fabs(v[i]) <= kMax, where, ": logit bias of token ", id[i],
+        FAF_CHECK(std::isfinite(v[i]) && v[i] != 0 && std::fabs(v[i]) <= kMax, where, ": logit bias of token ", id[i],
                     " is ", v[i], ", expected a non-zero value in [-", kMax, ", ", kMax, "]");
     }
 }
 
 void LogitMasks::check(int64_t want_rows, int64_t logits_row, const char *where) const {
     if (rows != 0 || words != 0 || !bits.empty()) {  // any mask data: it must be whole
-        STRIX_CHECK(rows == want_rows, where, ": ", rows, " mask rows for ", want_rows, " logits rows");
-        STRIX_CHECK(words * 32 >= logits_row, where, ": mask rows of ", words, " words cover ", words * 32,
+        FAF_CHECK(rows == want_rows, where, ": ", rows, " mask rows for ", want_rows, " logits rows");
+        FAF_CHECK(words * 32 >= logits_row, where, ": mask rows of ", words, " words cover ", words * 32,
                     " ids, the logits row has ", logits_row);
-        STRIX_CHECK(bits.size() == (size_t)(rows * words), where, ": ", bits.size(), " mask words for ", rows,
+        FAF_CHECK(bits.size() == (size_t)(rows * words), where, ": ", bits.size(), " mask words for ", rows,
                     " rows of ", words);
     }
     // The bias was checked whole at submit (LogitBias::check) and is immutable; per forward only that it fits the row
     // (ids ascending: the last is the largest) - this runs on every sampled forward.
     if (has_bias())
-        STRIX_CHECK(bias->v.size() == bias->id.size() && bias->id.back() < logits_row, where, ": logit bias of ",
+        FAF_CHECK(bias->v.size() == bias->id.size() && bias->id.back() < logits_row, where, ": logit bias of ",
                     bias->id.size(), " ids / ", bias->v.size(), " values, largest id ", bias->id.back(),
                     ", the logits row has ", logits_row);
 }
 
 void apply_masks(LogitRows &l, const LogitMasks &masks) {
-    STRIX_CHECK(l.cands == 0, "apply_masks: candidate rows (", l.cands, " a row) are masked by their backend, before "
+    FAF_CHECK(l.cands == 0, "apply_masks: candidate rows (", l.cands, " a row) are masked by their backend, before "
                 "they are reduced - only full rows here");
     masks.check(l.rows, l.row, "apply_masks");
-    STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row), "apply_masks: ", l.full.size(), " floats for ", l.rows,
+    FAF_CHECK(l.full.size() == (size_t)(l.rows * l.row), "apply_masks: ", l.full.size(), " floats for ", l.rows,
                 " rows of ", l.row);
     if (masks.has_bias())
         for (int64_t r = 0; r < l.rows; ++r) {
@@ -134,15 +134,15 @@ void apply_masks(LogitRows &l, const LogitMasks &masks) {
 }
 
 LogitRows LogitRows::row_of(int64_t r) const {
-    STRIX_CHECK(r >= 0 && r < rows, "LogitRows::row_of: row ", r, " of ", rows);
+    FAF_CHECK(r >= 0 && r < rows, "LogitRows::row_of: row ", r, " of ", rows);
     LogitRows o;
     o.rows = 1, o.row = row, o.cands = cands, o.shortlist = shortlist;
     if (cands == 0) {
-        STRIX_CHECK(full.size() == (size_t)(rows * row), "LogitRows::row_of: ", full.size(), " floats for ", rows,
+        FAF_CHECK(full.size() == (size_t)(rows * row), "LogitRows::row_of: ", full.size(), " floats for ", rows,
                     " rows of ", row);
         o.full.assign(full.begin() + r * row, full.begin() + (r + 1) * row);
     } else {
-        STRIX_CHECK(cand_v.size() == (size_t)(rows * cands) && cand_id.size() == cand_v.size() && nan.size() == (size_t)rows,
+        FAF_CHECK(cand_v.size() == (size_t)(rows * cands) && cand_id.size() == cand_v.size() && nan.size() == (size_t)rows,
                     "LogitRows::row_of: candidate arrays ", cand_v.size(), " / ", cand_id.size(), " / ", nan.size(),
                     " for ", rows, " rows of ", cands);
         o.cand_v.assign(cand_v.begin() + r * cands, cand_v.begin() + (r + 1) * cands);
@@ -153,7 +153,7 @@ LogitRows LogitRows::row_of(int64_t r) const {
 }
 
 Top2 top2(const float *x, int64_t n) {
-    STRIX_CHECK(x != nullptr && n >= 1, "top2: ", n, " logits at ", (const void *)x, ", expected >= 1");
+    FAF_CHECK(x != nullptr && n >= 1, "top2: ", n, " logits at ", (const void *)x, ", expected >= 1");
     Top2 t;
     t.best_v = x[0], t.second_v = -std::numeric_limits<float>::infinity(), t.nan = x[0] != x[0];
     auto consider = [&](int64_t i) {
@@ -177,13 +177,13 @@ Top2 top2(const float *x, int64_t n) {
 }
 
 int32_t Sampler::sample(const float *logits, size_t size, float *out_margin) {
-    STRIX_CHECK(logits != nullptr, "Sampler::sample: null logits");
-    STRIX_CHECK((int64_t)size >= n_valid_, "Sampler::sample: ", size, " logits, expected >= ", n_valid_);
+    FAF_CHECK(logits != nullptr, "Sampler::sample: null logits");
+    FAF_CHECK((int64_t)size >= n_valid_, "Sampler::sample: ", size, " logits, expected >= ", n_valid_);
     const int64_t n = n_valid_;
     logits = penalized_row(logits, pen_buf_);
     if (p_.temperature == 0) {
         const Top2 t = top2(logits, n);
-        STRIX_CHECK(!t.nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+        FAF_CHECK(!t.nan, "Sampler::sample: NaN logit(s) in the row of ", n);
         if (out_margin) *out_margin = (n > 1) ? (t.best_v - t.second_v) : std::numeric_limits<float>::infinity();
         return t.best;
     }
@@ -223,7 +223,7 @@ int32_t Sampler::sample(const float *logits, size_t size, float *out_margin) {
     // The list can only be empty if every one of the leading m logits was NaN - the case the check after the
     // loops exists for. Read it here instead: cand_.back() below (and cand_[0] / [1]) would otherwise run on an
     // empty vector.
-    STRIX_CHECK(!cand_.empty(), "Sampler::sample: NaN logit(s) in the row of ", n, " (all ", m,
+    FAF_CHECK(!cand_.empty(), "Sampler::sample: NaN logit(s) in the row of ", n, " (all ", m,
                 " of the leading logits the candidate list starts from)");
     for (; i + kBlock <= n; i += kBlock) {
         const float thr = cand_.back().first;
@@ -234,7 +234,7 @@ int32_t Sampler::sample(const float *logits, size_t size, float *out_margin) {
             for (int64_t j = 0; j < kBlock; ++j) consider(i + j);
     }
     for (; i < n; ++i) consider(i);
-    STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+    FAF_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
     if (out_margin) {
         *out_margin = (n > 1) ? (cand_[0].first - cand_[1].first) : std::numeric_limits<float>::infinity();
     }
@@ -243,18 +243,18 @@ int32_t Sampler::sample(const float *logits, size_t size, float *out_margin) {
 }
 
 bool ban_tokens(LogitRows &l, int64_t r, const std::vector<int32_t> &ids) {
-    STRIX_CHECK(r >= 0 && r < l.rows, "ban_tokens: row ", r, " of ", l.rows);
-    STRIX_CHECK(!ids.empty(), "ban_tokens: no ids");
+    FAF_CHECK(r >= 0 && r < l.rows, "ban_tokens: row ", r, " of ", l.rows);
+    FAF_CHECK(!ids.empty(), "ban_tokens: no ids");
     const auto banned = [&](int32_t id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
     if (l.cands == 0) {
-        STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row), "ban_tokens: ", l.full.size(), " floats for ", l.rows,
+        FAF_CHECK(l.full.size() == (size_t)(l.rows * l.row), "ban_tokens: ", l.full.size(), " floats for ", l.rows,
                     " rows of ", l.row);
         float *x = l.full.data() + r * l.row;
         // Only the best banned id can be the original argmax. Stop at the first logit that beats it
         // (a tie also wins to its left). Like max_element, keep a leading NaN and ignore later NaNs.
         int32_t best = -1;
         for (const int32_t id : ids) {
-            STRIX_CHECK(id >= 0 && id < l.row, "ban_tokens: id ", id, ", expected 0..", l.row - 1);
+            FAF_CHECK(id >= 0 && id < l.row, "ban_tokens: id ", id, ", expected 0..", l.row - 1);
             if (!std::isnan(x[id]) && (best < 0 || x[id] > x[best] || (x[id] == x[best] && id < best)))
                 best = id;
         }
@@ -264,7 +264,7 @@ bool ban_tokens(LogitRows &l, int64_t r, const std::vector<int32_t> &ids) {
         for (const int32_t id : ids) x[id] = -std::numeric_limits<float>::infinity();
         return top;
     }
-    STRIX_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size(),
+    FAF_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size(),
                 "ban_tokens: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " for ", l.rows, " rows of ",
                 l.cands);
     float *v = l.cand_v.data() + r * l.cands;
@@ -317,20 +317,20 @@ bool shortlist_covers(const SamplingParams &p, const float *v, const int32_t *id
 }
 
 int32_t Sampler::sample(const LogitRows &l, int64_t r, float *out_margin) {
-    STRIX_CHECK(r >= 0 && r < l.rows, "Sampler::sample: row ", r, " of ", l.rows);
+    FAF_CHECK(r >= 0 && r < l.rows, "Sampler::sample: row ", r, " of ", l.rows);
     if (l.cands == 0) {
-        STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row), "Sampler::sample: ", l.full.size(), " floats for ",
+        FAF_CHECK(l.full.size() == (size_t)(l.rows * l.row), "Sampler::sample: ", l.full.size(), " floats for ",
                     l.rows, " rows of ", l.row);
         return sample(l.full.data() + r * l.row, (size_t)l.row, out_margin);
     }
-    STRIX_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size() &&
+    FAF_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size() &&
                     l.nan.size() == (size_t)l.rows,
                 "Sampler::sample: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " / ", l.nan.size(),
                 " for ", l.rows, " rows of ", l.cands);
     if (l.shortlist) {  // an exact shortlist covering these params (checked by the backend): its truncated softmax
-        STRIX_CHECK(p_.temperature > 0 && !p_.has_penalties(), "Sampler::sample: shortlist rows for temperature ",
+        FAF_CHECK(p_.temperature > 0 && !p_.has_penalties(), "Sampler::sample: shortlist rows for temperature ",
                     p_.temperature, (p_.has_penalties() ? " with penalties" : ""));
-        STRIX_CHECK(!l.nan[(size_t)r], "Sampler::sample: NaN logit(s) in the row of ", n_valid_);
+        FAF_CHECK(!l.nan[(size_t)r], "Sampler::sample: NaN logit(s) in the row of ", n_valid_);
         const float *v = l.cand_v.data() + r * l.cands;
         const int32_t *id = l.cand_id.data() + r * l.cands;
         if (out_margin) {
@@ -349,24 +349,24 @@ int32_t Sampler::sample(const LogitRows &l, int64_t r, float *out_margin) {
 }
 
 int32_t Sampler::sample_candidates(const float *v, const int32_t *id, int64_t m, bool nan, float *out_margin) {
-    STRIX_CHECK(v != nullptr && id != nullptr, "Sampler::sample_candidates: null candidates");
-    STRIX_CHECK(takes_candidates(), "Sampler::sample_candidates: temperature ", p_.temperature, ", top_k ", p_.top_k,
+    FAF_CHECK(v != nullptr && id != nullptr, "Sampler::sample_candidates: null candidates");
+    FAF_CHECK(takes_candidates(), "Sampler::sample_candidates: temperature ", p_.temperature, ", top_k ", p_.top_k,
                 " need the whole row (candidates serve greedy or top_k 1..", kCandidates, ")");
     const int64_t n = n_valid_;
-    STRIX_CHECK(m >= std::min<int64_t>(n, kCandidates), "Sampler::sample_candidates: ", m, " candidates, expected >= ",
+    FAF_CHECK(m >= std::min<int64_t>(n, kCandidates), "Sampler::sample_candidates: ", m, " candidates, expected >= ",
                 std::min<int64_t>(n, kCandidates));
     // The full row's checks, in the same order: NaN anywhere in the row, then the top logit (draw_from_candidates).
-    STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+    FAF_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
     // Real candidates first, then (masked rows only) padding (-inf, INT32_MAX) to the end.
     bool padding = false;
     for (int64_t i = 0; i < std::min<int64_t>(m, kCandidates); ++i) {
         const bool pad = id[i] == INT32_MAX && v[i] == -std::numeric_limits<float>::infinity();
-        STRIX_CHECK(pad || (!padding && id[i] >= 0 && id[i] < n), "Sampler::sample_candidates: candidate ", i,
+        FAF_CHECK(pad || (!padding && id[i] >= 0 && id[i] < n), "Sampler::sample_candidates: candidate ", i,
                     " has id ", id[i], " (value ", v[i], "), expected 0..", n - 1,
                     padding ? " - a real candidate after padding" : "");
         padding |= pad;
     }
-    STRIX_CHECK(id[0] != INT32_MAX, "Sampler::sample_candidates: the row has no candidate at all (every id masked)");
+    FAF_CHECK(id[0] != INT32_MAX, "Sampler::sample_candidates: the row has no candidate at all (every id masked)");
     if (p_.has_penalties() && !gen_counts_.empty()) {
         const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
             return a.first != b.first ? a.first > b.first : a.second < b.second;
@@ -408,13 +408,13 @@ int32_t Sampler::sample_candidates(const float *v, const int32_t *id, int64_t m,
 
 // Softmax at the temperature over cand_[0, k) (sorted), top-p, then the draw.
 int32_t Sampler::draw_from_candidates(int64_t k) {
-    STRIX_CHECK(std::isfinite(cand_[0].first), "Sampler::sample: top logit is ", cand_[0].first);
+    FAF_CHECK(std::isfinite(cand_[0].first), "Sampler::sample: top logit is ", cand_[0].first);
     // Softmax at the temperature over the kept set.
     std::vector<double> prob((size_t)k);
     const double top = cand_[0].first / p_.temperature;
     double sum = 0;
     for (int64_t i = 0; i < k; ++i) {
-        STRIX_CHECK(!std::isnan(cand_[(size_t)i].first), "Sampler::sample: NaN logit for token ", cand_[(size_t)i].second);
+        FAF_CHECK(!std::isnan(cand_[(size_t)i].first), "Sampler::sample: NaN logit for token ", cand_[(size_t)i].second);
         prob[(size_t)i] = std::exp(cand_[(size_t)i].first / p_.temperature - top);
         sum += prob[(size_t)i];
     }
@@ -460,8 +460,8 @@ int32_t Sampler::draw_from_candidates(int64_t k) {
 // contract), and always a valid proposal q.
 Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp,
                                                  bool apply_pen) const {
-    STRIX_CHECK(temp > 0, "Sampler::trunc_dist_from_cands: temperature ", temp, ", expected > 0");
-    STRIX_CHECK(v != nullptr && id != nullptr && m >= 1, "Sampler::trunc_dist_from_cands: ", m, " candidates");
+    FAF_CHECK(temp > 0, "Sampler::trunc_dist_from_cands: temperature ", temp, ", expected > 0");
+    FAF_CHECK(v != nullptr && id != nullptr && m >= 1, "Sampler::trunc_dist_from_cands: ", m, " candidates");
     const int64_t n = n_valid_;
     const int64_t k = p_.top_k > 0 ? std::min<int64_t>(p_.top_k, n) : n;
 
@@ -469,15 +469,15 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
     std::vector<std::pair<float, int32_t>> valid;
     valid.reserve((size_t)m);
     for (int64_t i = 0; i < m; ++i) {
-        STRIX_CHECK(!std::isnan(v[i]), "Sampler::trunc_dist_from_cands: NaN logit for token ", id[i]);
+        FAF_CHECK(!std::isnan(v[i]), "Sampler::trunc_dist_from_cands: NaN logit for token ", id[i]);
         if (id[i] == INT32_MAX && v[i] == -std::numeric_limits<float>::infinity()) continue;
         if (id[i] < 0 || id[i] >= n) continue;
         if (v[i] == -std::numeric_limits<float>::infinity()) continue;
-        STRIX_CHECK(std::isfinite(v[i]), "Sampler::trunc_dist_from_cands: non-finite logit ", v[i], " for token ",
+        FAF_CHECK(std::isfinite(v[i]), "Sampler::trunc_dist_from_cands: non-finite logit ", v[i], " for token ",
                     id[i]);
         valid.emplace_back(do_pen ? penalize(id[i], v[i]) : v[i], id[i]);
     }
-    STRIX_CHECK(!valid.empty(), "Sampler::trunc_dist_from_cands: no valid candidates");
+    FAF_CHECK(!valid.empty(), "Sampler::trunc_dist_from_cands: no valid candidates");
 
     const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
         return a.first != b.first ? a.first > b.first : a.second < b.second;
@@ -493,7 +493,7 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
         prob[(size_t)i] = std::exp((double)valid[(size_t)i].first / temp - top);
         sum += prob[(size_t)i];
     }
-    STRIX_CHECK(sum > 0, "Sampler::trunc_dist_from_cands: every candidate underflowed at temperature ", temp);
+    FAF_CHECK(sum > 0, "Sampler::trunc_dist_from_cands: every candidate underflowed at temperature ", temp);
     int64_t k_eff = keep_in;
     if (p_.min_p > 0.0) {
         int64_t m_keep = 1;
@@ -531,12 +531,12 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
 
 int32_t Sampler::sample_draft_cands(const float *v, const int32_t *id, int64_t m, bool nan, double temp,
                                      TruncDist *q) {
-    STRIX_CHECK(v != nullptr && id != nullptr && q != nullptr, "Sampler::sample_draft_cands: null argument");
-    STRIX_CHECK(temp > 0, "Sampler::sample_draft_cands: draft temperature ", temp, ", expected > 0");
+    FAF_CHECK(v != nullptr && id != nullptr && q != nullptr, "Sampler::sample_draft_cands: null argument");
+    FAF_CHECK(temp > 0, "Sampler::sample_draft_cands: draft temperature ", temp, ", expected > 0");
     const int64_t n = n_valid_;
-    STRIX_CHECK(m >= std::min<int64_t>(n, kCandidates), "Sampler::sample_draft_cands: ", m, " candidates, expected >= ",
+    FAF_CHECK(m >= std::min<int64_t>(n, kCandidates), "Sampler::sample_draft_cands: ", m, " candidates, expected >= ",
                 std::min<int64_t>(n, kCandidates));
-    STRIX_CHECK(!nan, "Sampler::sample_draft_cands: NaN logit(s) in the row of ", n);
+    FAF_CHECK(!nan, "Sampler::sample_draft_cands: NaN logit(s) in the row of ", n);
     TruncDist d = trunc_dist_from_cands(v, id, m, temp, /*apply_pen=*/false);
     *q = std::move(d);
     const double u = std::uniform_real_distribution<double>(0, 1)(rng_);
@@ -562,29 +562,29 @@ double trunc_prob_of(const Sampler::TruncDist &dist, int32_t tok) {
 }  // namespace
 
 int32_t Sampler::verify_leviathan(const LogitRows &l, int64_t r, int32_t d, const TruncDist &q, TruncDist *out_p) {
-    STRIX_CHECK(p_.temperature > 0, "Sampler::verify_leviathan: temperature ", p_.temperature, ", expected > 0");
-    STRIX_CHECK(r >= 0 && r < l.rows, "Sampler::verify_leviathan: row ", r, " of ", l.rows);
+    FAF_CHECK(p_.temperature > 0, "Sampler::verify_leviathan: temperature ", p_.temperature, ", expected > 0");
+    FAF_CHECK(r >= 0 && r < l.rows, "Sampler::verify_leviathan: row ", r, " of ", l.rows);
     TruncDist p;
     if (l.cands == 0) {  // a full row: p over every token, any top_k / top_p / min_p / penalties
-        STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row) && l.row >= n_valid_, "Sampler::verify_leviathan: ",
+        FAF_CHECK(l.full.size() == (size_t)(l.rows * l.row) && l.row >= n_valid_, "Sampler::verify_leviathan: ",
                     l.full.size(), " floats for ", l.rows, " rows of ", l.row, " (n_valid ", n_valid_, ")");
         p = trunc_dist_row(penalized_row(l.full.data() + r * l.row, pen_buf_));
     } else {
         // Candidate rows hold all of p only when the params cut it to them (top_k 1..20, no penalties); every other
         // request verifies on full rows (Engine asks for them whenever takes_candidates() is false).
-        STRIX_CHECK(takes_candidates() || l.shortlist, "Sampler::verify_leviathan: candidate rows for top_k ", p_.top_k,
+        FAF_CHECK(takes_candidates() || l.shortlist, "Sampler::verify_leviathan: candidate rows for top_k ", p_.top_k,
                     " (penalties ", p_.has_penalties() ? "on" : "off", ") - those params need full rows");
-        STRIX_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size() &&
+        FAF_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size() &&
                         l.nan.size() == (size_t)l.rows,
                     "Sampler::verify_leviathan: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " / ",
                     l.nan.size(), " for ", l.rows, " rows of ", l.cands);
-        STRIX_CHECK(!l.nan[(size_t)r], "Sampler::verify_leviathan: NaN logit(s) in row ", r);
+        FAF_CHECK(!l.nan[(size_t)r], "Sampler::verify_leviathan: NaN logit(s) in row ", r);
         p = trunc_dist_from_cands(l.cand_v.data() + r * l.cands, l.cand_id.data() + r * l.cands, l.cands,
                                   p_.temperature);
     }
     if (out_p) *out_p = p;
     const double pd = trunc_prob_of(p, d), qd = trunc_prob_of(q, d);
-    STRIX_CHECK(qd > 0, "Sampler::verify_leviathan: draft token ", d, " has q = 0 (outside the proposal's support)");
+    FAF_CHECK(qd > 0, "Sampler::verify_leviathan: draft token ", d, " has q = 0 (outside the proposal's support)");
     if (pd >= qd || std::uniform_real_distribution<double>(0, 1)(rng_) < pd / qd) return d;
     // Rejected: draw from norm(max(0, p - q)). q's ids outside p's support carry no residual mass (p = 0 there), so
     // iterating p's support is exact. A zero residual (numerically) means p and q agreed to the last bit: draw p.
@@ -618,8 +618,8 @@ int32_t Sampler::verify_leviathan(const LogitRows &l, int64_t r, int32_t d, cons
 
 float Sampler::draft_entropy_confidence(const float *v, const int32_t *id, int64_t m, bool nan) const {
     if (nan) return 0.0f;
-    STRIX_CHECK(v != nullptr && id != nullptr, "Sampler::draft_entropy_confidence: null argument");
-    STRIX_CHECK(p_.temperature > 0.0, "Sampler::draft_entropy_confidence: requires temperature > 0");
+    FAF_CHECK(v != nullptr && id != nullptr, "Sampler::draft_entropy_confidence: null argument");
+    FAF_CHECK(p_.temperature > 0.0, "Sampler::draft_entropy_confidence: requires temperature > 0");
     if (p_.top_k == 1 || n_valid_ <= 1) return 1.0f;
     const TruncDist q = trunc_dist_from_cands(v, id, m, p_.temperature, /*apply_pen=*/false);
     double H = 0.0;
@@ -655,7 +655,7 @@ int32_t Sampler::sample_large_k(const float *logits, int64_t k, float *out_margi
         nan |= logits[i] != logits[i];
         cand_[(size_t)i] = {logits[i], (int32_t)i};
     }
-    STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+    FAF_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
     auto trim = [&] {
         std::nth_element(cand_.begin(), cand_.begin() + k - 1, cand_.end(), better);
         cand_.resize((size_t)k);
@@ -678,7 +678,7 @@ int32_t Sampler::sample_large_k(const float *logits, int64_t k, float *out_margi
             for (int64_t j = 0; j < kBlock; ++j) consider(i + j);
     }
     for (; i < n; ++i) consider(i);
-    STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+    FAF_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
     if (cand_.size() > (size_t)k) trim();
     std::sort(cand_.begin(), cand_.end(), better);
     if (out_margin) *out_margin = cand_[0].first - cand_[1].first;  // k > kSmallK >= 2
@@ -692,7 +692,7 @@ int32_t Sampler::sample_large_k(const float *logits, int64_t k, float *out_margi
 Sampler::TruncDist Sampler::trunc_dist_row(const float *x) const {
     const int64_t n = n_valid_;
     const double T = p_.temperature;
-    STRIX_CHECK(x != nullptr && T > 0, "Sampler::trunc_dist_row: temperature ", T, ", expected > 0");
+    FAF_CHECK(x != nullptr && T > 0, "Sampler::trunc_dist_row: temperature ", T, ", expected > 0");
     float top = -std::numeric_limits<float>::infinity();
     bool nan = false;
     for (int64_t i = 0; i < n; ++i) {
@@ -700,8 +700,8 @@ Sampler::TruncDist Sampler::trunc_dist_row(const float *x) const {
         nan |= v != v;
         top = v > top ? v : top;
     }
-    STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
-    STRIX_CHECK(std::isfinite(top), "Sampler::sample: top logit is ", top);
+    FAF_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
+    FAF_CHECK(std::isfinite(top), "Sampler::sample: top logit is ", top);
     // A logit prefilter with a margin; min_p is then checked on the probability itself, as the candidate path does.
     double nats = kTailNats;
     if (p_.min_p > 0.0) nats = std::min(nats, -std::log(p_.min_p));
@@ -730,7 +730,7 @@ Sampler::TruncDist Sampler::trunc_dist_row(const float *x) const {
         d.p.push_back(pr);
         sum += pr;
     }
-    STRIX_CHECK(!d.id.empty() && sum > 0, "Sampler::trunc_dist_row: no token left at temperature ", T);
+    FAF_CHECK(!d.id.empty() && sum > 0, "Sampler::trunc_dist_row: no token left at temperature ", T);
     if (p_.top_p < 1) {  // sorted here: the smallest prefix reaching top_p (at least one token)
         double acc = 0;
         size_t keep = d.p.size();
@@ -783,20 +783,20 @@ TokenLogprob Sampler::compute_logprob(const LogitRows &l, int64_t r, int32_t cho
 
 TokenLogprob Sampler::compute_logprob_impl(const LogitRows &l, int64_t r, int32_t chosen_id, int top_k,
                                          std::vector<float> &scratch) const {
-    STRIX_CHECK(l.cands == 0, "Sampler::compute_logprob: requires full logits row");
-    STRIX_CHECK(r >= 0 && r < l.rows, "Sampler::compute_logprob: row ", r, " of ", l.rows);
-    STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row), "Sampler::compute_logprob: ", l.full.size(),
+    FAF_CHECK(l.cands == 0, "Sampler::compute_logprob: requires full logits row");
+    FAF_CHECK(r >= 0 && r < l.rows, "Sampler::compute_logprob: row ", r, " of ", l.rows);
+    FAF_CHECK(l.full.size() == (size_t)(l.rows * l.row), "Sampler::compute_logprob: ", l.full.size(),
                 " floats for ", l.rows, " rows of ", l.row);
     const int64_t n = n_valid_;
-    STRIX_CHECK(l.row >= n, "Sampler::compute_logprob: row width ", l.row, ", expected >= ", n);
-    STRIX_CHECK(chosen_id >= 0 && chosen_id < n, "Sampler::compute_logprob: chosen_id ", chosen_id,
+    FAF_CHECK(l.row >= n, "Sampler::compute_logprob: row width ", l.row, ", expected >= ", n);
+    FAF_CHECK(chosen_id >= 0 && chosen_id < n, "Sampler::compute_logprob: chosen_id ", chosen_id,
                 " out of range [0, ", n, ")");
     // Apply history once, before the max, log-sum-exp and optional top-logprobs scans.
     const float *logits = penalized_row(l.full.data() + r * l.row, scratch);
     const Top2 t = top2(logits, n);
-    STRIX_CHECK(!t.nan, "Sampler::compute_logprob: NaN logit(s) in row ", r);
+    FAF_CHECK(!t.nan, "Sampler::compute_logprob: NaN logit(s) in row ", r);
     const float max_v = t.best_v;
-    STRIX_CHECK(std::isfinite(max_v), "Sampler::compute_logprob: non-finite max logit ", max_v);
+    FAF_CHECK(std::isfinite(max_v), "Sampler::compute_logprob: non-finite max logit ", max_v);
 
     double sum_exp = 0.0;
     for (int64_t i = 0; i < n; ++i) {
@@ -838,4 +838,4 @@ TokenLogprob Sampler::compute_logprob_impl(const LogitRows &l, int64_t r, int32_
     return out;
 }
 
-}  // namespace strix
+}  // namespace faf

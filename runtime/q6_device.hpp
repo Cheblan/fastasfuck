@@ -6,9 +6,9 @@
 #include "formats/q6.hpp"
 #include "runtime/q_device_common.hpp"
 
-namespace strix {
+namespace faf {
 
 using Q6DeviceView = QDeviceViewT<6>;
 using Q6Device = QDeviceT<Q6Weight, Q6DeviceView, check_q6>;
 
-}  // namespace strix
+}  // namespace faf

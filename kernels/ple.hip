@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -83,13 +83,13 @@ __global__ void __launch_bounds__(kThreads)
 
 size_t check_ple(const char *fn, const PleShape &sh, Act act) {
     const size_t es = act_elem_size(fn, act);
-    STRIX_CHECK(sh.T >= 1 && sh.T <= kMaxTokens, fn, ": T = ", sh.T, " tokens, expected 1..", kMaxTokens);
-    STRIX_CHECK(sh.H >= 1 && sh.H <= kMaxH, fn, ": H = ", sh.H, " streams, expected 1..", kMaxH);
-    STRIX_CHECK(sh.d >= 1 && sh.d <= kMaxD, fn, ": d = ", sh.d, ", expected 1..", kMaxD);
-    STRIX_CHECK(sh.K >= 1 && sh.K <= kMaxK, fn, ": conv taps K = ", sh.K, ", expected 1..", kMaxK);
-    STRIX_CHECK(sh.dilation >= 1 && sh.dilation <= kMaxDilation, fn, ": dilation = ", sh.dilation, ", expected 1..",
+    FAF_CHECK(sh.T >= 1 && sh.T <= kMaxTokens, fn, ": T = ", sh.T, " tokens, expected 1..", kMaxTokens);
+    FAF_CHECK(sh.H >= 1 && sh.H <= kMaxH, fn, ": H = ", sh.H, " streams, expected 1..", kMaxH);
+    FAF_CHECK(sh.d >= 1 && sh.d <= kMaxD, fn, ": d = ", sh.d, ", expected 1..", kMaxD);
+    FAF_CHECK(sh.K >= 1 && sh.K <= kMaxK, fn, ": conv taps K = ", sh.K, ", expected 1..", kMaxK);
+    FAF_CHECK(sh.dilation >= 1 && sh.dilation <= kMaxDilation, fn, ": dilation = ", sh.dilation, ", expected 1..",
                 kMaxDilation);
-    STRIX_CHECK(sh.ld >= sh.H * sh.d + sh.d, fn, ": kv row stride ld = ", sh.ld, " < H*d + d = ", sh.H * sh.d + sh.d,
+    FAF_CHECK(sh.ld >= sh.H * sh.d + sh.d, fn, ": kv row stride ld = ", sh.ld, " < H*d + d = ", sh.H * sh.d + sh.d,
                 " (key then value)");
     return es;
 }
@@ -101,14 +101,14 @@ void ple_gate(const void *kv, const void *x, const float *norm_key, const float 
               hipStream_t stream) {
     const char *fn = "ple_gate";
     const size_t es = check_ple(fn, sh, act);
-    STRIX_CHECK(kv && x && norm_key && norm_query && norm_conv && hist && sigma && (state_in || sh.state_rows() == 0),
+    FAF_CHECK(kv && x && norm_key && norm_query && norm_conv && hist && sigma && (state_in || sh.state_rows() == 0),
                 fn, ": null pointer (kv=", kv, ", x=", x, ", norms=", (const void *)norm_key, "/",
                 (const void *)norm_query, "/", (const void *)norm_conv, ", state_in=", state_in, ", hist=", hist,
                 ", sigma=", (void *)sigma, ")");
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
     const int64_t n4 = sh.H * sh.d, S = sh.state_rows();
     const size_t hist_bytes = (size_t)((S + sh.T) * n4) * es;
-    STRIX_CHECK(!buffers_overlap(hist, hist_bytes, x, (size_t)(sh.T * n4) * es) &&
+    FAF_CHECK(!buffers_overlap(hist, hist_bytes, x, (size_t)(sh.T * n4) * es) &&
                     !buffers_overlap(hist, hist_bytes, kv, (size_t)(sh.T * sh.ld) * es) &&
                     (S == 0 || !buffers_overlap(hist, hist_bytes, state_in, (size_t)(S * n4) * es)),
                 fn, ": the history buffer overlaps x, kv or state_in");
@@ -121,7 +121,7 @@ void ple_gate(const void *kv, const void *x, const float *norm_key, const float 
         ple_gate_kernel<uint16_t><<<grid, block, 0, stream>>>(
             static_cast<const uint16_t *>(kv), sh.ld, static_cast<const uint16_t *>(x), norm_key, norm_query, norm_conv,
             static_cast<const uint16_t *>(state_in), sh.d, sh.H, S, eps, static_cast<uint16_t *>(hist), sigma);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", sh.T, " H=", sh.H, " d=", sh.d);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", sh.T, " H=", sh.H, " d=", sh.d);
 }
 
 void ple_conv(const void *hist, const float *sigma, const void *kv, const float *conv_w, const PleShape &sh, void *x,
@@ -129,11 +129,11 @@ void ple_conv(const void *hist, const float *sigma, const void *kv, const float 
     const char *fn = "ple_conv";
     const size_t es = check_ple(fn, sh, act);
     const int64_t n4 = sh.H * sh.d, S = sh.state_rows();
-    STRIX_CHECK(hist && sigma && kv && conv_w && x && (state_out || S == 0), fn, ": null pointer (hist=", hist,
+    FAF_CHECK(hist && sigma && kv && conv_w && x && (state_out || S == 0), fn, ": null pointer (hist=", hist,
                 ", sigma=", (const void *)sigma, ", kv=", kv, ", conv_w=", (const void *)conv_w, ", x=", x,
                 ", state_out=", state_out, ")");
     const size_t hist_bytes = (size_t)((S + sh.T) * n4) * es;
-    STRIX_CHECK(!buffers_overlap(x, (size_t)(sh.T * n4) * es, hist, hist_bytes) &&
+    FAF_CHECK(!buffers_overlap(x, (size_t)(sh.T * n4) * es, hist, hist_bytes) &&
                     !buffers_overlap(x, (size_t)(sh.T * n4) * es, kv, (size_t)(sh.T * sh.ld) * es) &&
                     (S == 0 || (!buffers_overlap(state_out, (size_t)(S * n4) * es, hist, hist_bytes) &&
                                 !buffers_overlap(state_out, (size_t)(S * n4) * es, x, (size_t)(sh.T * n4) * es))),
@@ -148,7 +148,7 @@ void ple_conv(const void *hist, const float *sigma, const void *kv, const float 
         ple_conv_kernel<uint16_t><<<blocks, kThreads, 0, stream>>>(
             static_cast<const uint16_t *>(hist), sigma, static_cast<const uint16_t *>(kv), sh.ld, conv_w, sh.T, sh.H,
             sh.d, sh.K, sh.dilation, S, static_cast<uint16_t *>(x), static_cast<uint16_t *>(state_out));
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", sh.T, " H=", sh.H, " d=", sh.d);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", sh.T, " H=", sh.H, " d=", sh.d);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

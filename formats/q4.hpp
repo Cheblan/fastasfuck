@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct Q4Weight {
     int64_t N = 0, K = 0, G = 0;
@@ -52,4 +52,4 @@ struct Q4ChunkMajor {
 };
 Q4ChunkMajor to_chunk_major(const Q4Weight &w, const char *what);
 
-}  // namespace strix
+}  // namespace faf

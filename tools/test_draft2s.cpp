@@ -26,12 +26,12 @@
 #include <random>
 #include <vector>
 
-using strix::DeviceBuffer;
-using strix::Q4Device;
-using strix::Q4Weight;
-using strix::Q8Device;
-using strix::Q8Weight;
-namespace kernels = strix::kernels;
+using faf::DeviceBuffer;
+using faf::Q4Device;
+using faf::Q4Weight;
+using faf::Q8Device;
+using faf::Q8Weight;
+namespace kernels = faf::kernels;
 
 namespace {
 
@@ -66,12 +66,12 @@ void test_act_pca() {
         for (int64_t k = 0; k < K; ++k) {
             double v = 0.01 * gauss(rng);
             for (int64_t r = 0; r < TrueRank; ++r) v += coef[(size_t)r] * A[(size_t)(r * K + k)];
-            U_bf16[(size_t)(i * K + k)] = strix::f32_to_bf16_bits((float)v);
+            U_bf16[(size_t)(i * K + k)] = faf::f32_to_bf16_bits((float)v);
         }
     }
 
-    const std::vector<uint16_t> E_bf16 = strix::compute_act_pca_basis_bf16(U_bf16.data(), N, K, R);
-    STRIX_CHECK((int64_t)E_bf16.size() == R * K, "bad E_bf16 size");
+    const std::vector<uint16_t> E_bf16 = faf::compute_act_pca_basis_bf16(U_bf16.data(), N, K, R);
+    FAF_CHECK((int64_t)E_bf16.size() == R * K, "bad E_bf16 size");
 
     // Check orthonormality ||E E^T - I||_max < 2e-2 (BF16 quantization tolerance over K=2560)
     double max_err = 0.0;
@@ -79,39 +79,39 @@ void test_act_pca() {
         for (int64_t j = 0; j < 64; ++j) {
             double dot = 0.0;
             for (int64_t k = 0; k < K; ++k) {
-                dot += (double)strix::bf16_bits_to_f32(E_bf16[(size_t)(i * K + k)]) *
-                       (double)strix::bf16_bits_to_f32(E_bf16[(size_t)(j * K + k)]);
+                dot += (double)faf::bf16_bits_to_f32(E_bf16[(size_t)(i * K + k)]) *
+                       (double)faf::bf16_bits_to_f32(E_bf16[(size_t)(j * K + k)]);
             }
             const double tgt = (i == j) ? 1.0 : 0.0;
             max_err = std::max(max_err, std::abs(dot - tgt));
         }
     }
-    STRIX_CHECK(max_err < 2e-2, "E orthonormality max_err = ", max_err);
+    FAF_CHECK(max_err < 2e-2, "E orthonormality max_err = ", max_err);
 
     // Check captured variance of U > 99%
     double tot_e = 0.0, cap_e = 0.0;
     for (int64_t i = 0; i < 64; ++i) {
         std::vector<double> u((size_t)K);
         for (int64_t k = 0; k < K; ++k) {
-            u[(size_t)k] = (double)strix::bf16_bits_to_f32(U_bf16[(size_t)(i * K + k)]);
+            u[(size_t)k] = (double)faf::bf16_bits_to_f32(U_bf16[(size_t)(i * K + k)]);
             tot_e += u[(size_t)k] * u[(size_t)k];
         }
         for (int64_t r = 0; r < TrueRank; ++r) {
             double dot = 0.0;
-            for (int64_t k = 0; k < K; ++k) dot += u[(size_t)k] * (double)strix::bf16_bits_to_f32(E_bf16[(size_t)(r * K + k)]);
+            for (int64_t k = 0; k < K; ++k) dot += u[(size_t)k] * (double)faf::bf16_bits_to_f32(E_bf16[(size_t)(r * K + k)]);
             cap_e += dot * dot;
         }
     }
     const double frac = cap_e / tot_e;
-    STRIX_CHECK(frac > 0.99, "captured energy fraction too low: ", frac);
+    FAF_CHECK(frac > 0.99, "captured energy fraction too low: ", frac);
 
     // Cache roundtrip test
     const std::string cpath = "/tmp/test_act_pca_cache.bin";
-    strix::save_act_pca_cache(cpath, "test_fp_v1", R, K, E_bf16);
+    faf::save_act_pca_cache(cpath, "test_fp_v1", R, K, E_bf16);
     std::vector<uint16_t> loaded;
-    STRIX_CHECK(strix::load_act_pca_cache(cpath, "test_fp_v1", R, K, loaded) && loaded == E_bf16,
+    FAF_CHECK(faf::load_act_pca_cache(cpath, "test_fp_v1", R, K, loaded) && loaded == E_bf16,
                 "cache roundtrip failed");
-    STRIX_CHECK(!strix::load_act_pca_cache(cpath, "wrong_fp", R, K, loaded), "cache fingerprint mismatch failed");
+    FAF_CHECK(!faf::load_act_pca_cache(cpath, "wrong_fp", R, K, loaded), "cache fingerprint mismatch failed");
     std::remove(cpath.c_str());
     std::cout << "  PASS (max_ortho_err=" << max_err << ", captured_var=" << frac << ")\n";
 }
@@ -128,13 +128,13 @@ void test_draft2s_gpu(hipStream_t stream) {
     std::vector<uint16_t> x_bf16((size_t)(T * K));
     for (int64_t t = 0; t < T; ++t) {
         for (int64_t k = 0; k < R; ++k) x_f32[(size_t)(t * K + k)] = gauss(rng);
-        for (int64_t k = 0; k < K; ++k) x_bf16[(size_t)(t * K + k)] = strix::f32_to_bf16_bits(x_f32[(size_t)(t * K + k)]);
+        for (int64_t k = 0; k < K; ++k) x_bf16[(size_t)(t * K + k)] = faf::f32_to_bf16_bits(x_f32[(size_t)(t * K + k)]);
     }
     for (int64_t n = 0; n < N_full; ++n) {
         for (int64_t k = 0; k < R; ++k) W_f32[(size_t)(n * K + k)] = 0.25f * gauss(rng);
     }
 
-    Q8Weight w_q8 = strix::quantize_q8(W_f32.data(), N_full, K, G);
+    Q8Weight w_q8 = faf::quantize_q8(W_f32.data(), N_full, K, G);
     Q8Device d_w_q8 = Q8Device::upload(w_q8, "test_w_q8");
 
     // Subset row_map (2048 rows, non-contiguous stride-2 / shuffled)
@@ -154,7 +154,7 @@ void test_draft2s_gpu(hipStream_t stream) {
 
     // Identity E [R, K] on first R coords (captures 100% of W & x)
     std::vector<uint16_t> E_bf16((size_t)(R * K), 0);
-    for (int64_t r = 0; r < R; ++r) E_bf16[(size_t)(r * K + r)] = strix::f32_to_bf16_bits(1.0f);
+    for (int64_t r = 0; r < R; ++r) E_bf16[(size_t)(r * K + r)] = faf::f32_to_bf16_bits(1.0f);
     DeviceBuffer<uint16_t> d_E = DeviceBuffer<uint16_t>::from_host(E_bf16, "test_E");
 
     std::vector<float> P_sub_f32((size_t)(2048 * R));
@@ -162,7 +162,7 @@ void test_draft2s_gpu(hipStream_t stream) {
         const int64_t src = row_map[(size_t)i];
         std::memcpy(&P_sub_f32[(size_t)(i * R)], &W_f32[(size_t)(src * K)], (size_t)R * sizeof(float));
     }
-    Q4Weight P_sub_q4 = strix::quantize_q4(P_sub_f32.data(), 2048, R, G);
+    Q4Weight P_sub_q4 = faf::quantize_q4(P_sub_f32.data(), 2048, R, G);
     Q4Device d_P_sub = Q4Device::upload(P_sub_q4, "test_P_sub");
     DeviceBuffer<int32_t> d_map = DeviceBuffer<int32_t>::from_host(row_map, "test_map");
 
@@ -172,10 +172,10 @@ void test_draft2s_gpu(hipStream_t stream) {
     std::vector<Run> runs;
     for (int32_t r = 0; r < T; ++r) runs.push_back({42 + r, inv_T[r]});
     DeviceBuffer<int32_t> inputs(2 * T, "test_inputs");
-    strix::PinnedHostBuffer staging(2 * T * sizeof(int32_t), "test_input_staging");
-    const float *d_inv_T = strix::upload_mtp_inputs(runs, true, staging, inputs, stream);
+    faf::PinnedHostBuffer staging(2 * T * sizeof(int32_t), "test_input_staging");
+    const float *d_inv_T = faf::upload_mtp_inputs(runs, true, staging, inputs, stream);
     DeviceBuffer<uint32_t> d_err(16, "test_err");
-    STRIX_HIP_CHECK(hipMemset(d_err.get(), 0, 16 * 4), "zero err");
+    FAF_HIP_CHECK(hipMemset(d_err.get(), 0, 16 * 4), "zero err");
 
     // Reference Q8 forward on sub_q8
     DeviceBuffer<float> d_logits((size_t)(T * 2048), "ref_logits");
@@ -208,34 +208,34 @@ void test_draft2s_gpu(hipStream_t stream) {
     std::vector<kernels::LogitCand> ref_c((size_t)(T * kernels::kLogitCands)), d2s_c((size_t)(T * kernels::kLogitCands));
     std::vector<kernels::MtpPick> ref_p((size_t)T), d2s_p((size_t)T);
     std::vector<uint32_t> d2s_nan((size_t)T);
-    STRIX_HIP_CHECK(hipMemcpyAsync(ref_c.data(), d_ref_cands.get(), ref_c.size() * sizeof(kernels::LogitCand),
+    FAF_HIP_CHECK(hipMemcpyAsync(ref_c.data(), d_ref_cands.get(), ref_c.size() * sizeof(kernels::LogitCand),
                                    hipMemcpyDeviceToHost, stream), "copy ref_c");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d2s_c.data(), d_2s_cands.get(), d2s_c.size() * sizeof(kernels::LogitCand),
+    FAF_HIP_CHECK(hipMemcpyAsync(d2s_c.data(), d_2s_cands.get(), d2s_c.size() * sizeof(kernels::LogitCand),
                                    hipMemcpyDeviceToHost, stream), "copy d2s_c");
-    STRIX_HIP_CHECK(hipMemcpyAsync(ref_p.data(), d_ref_picks.get(), ref_p.size() * sizeof(kernels::MtpPick),
+    FAF_HIP_CHECK(hipMemcpyAsync(ref_p.data(), d_ref_picks.get(), ref_p.size() * sizeof(kernels::MtpPick),
                                    hipMemcpyDeviceToHost, stream), "copy ref_p");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d2s_p.data(), d_2s_picks.get(), d2s_p.size() * sizeof(kernels::MtpPick),
+    FAF_HIP_CHECK(hipMemcpyAsync(d2s_p.data(), d_2s_picks.get(), d2s_p.size() * sizeof(kernels::MtpPick),
                                    hipMemcpyDeviceToHost, stream), "copy d2s_p");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d2s_nan.data(), d_2s_nan.get(), d2s_nan.size() * 4, hipMemcpyDeviceToHost, stream),
+    FAF_HIP_CHECK(hipMemcpyAsync(d2s_nan.data(), d_2s_nan.get(), d2s_nan.size() * 4, hipMemcpyDeviceToHost, stream),
                     "copy d2s_nan");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync test_draft2s_gpu");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync test_draft2s_gpu");
 
     const auto packed = inputs.to_host();
-    STRIX_CHECK(std::memcmp(packed.data() + T, inv_T.data(), T * sizeof(float)) == 0, "inv_T bits differ");
+    FAF_CHECK(std::memcmp(packed.data() + T, inv_T.data(), T * sizeof(float)) == 0, "inv_T bits differ");
     for (int64_t t = 0; t < T; ++t) {
-        STRIX_CHECK(packed[t] == runs[t].token_id, "token ID mismatch at row ", t);
+        FAF_CHECK(packed[t] == runs[t].token_id, "token ID mismatch at row ", t);
         const int32_t ref_orig_best = row_map[(size_t)ref_p[(size_t)t].best];
-        STRIX_CHECK(d2s_nan[(size_t)t] == 0 && d2s_p[(size_t)t].nan == 0, "unexpected NaN at t=", t);
-        STRIX_CHECK(d2s_p[(size_t)t].best == ref_orig_best, "top1 mismatch t=", t, " got=", d2s_p[(size_t)t].best,
+        FAF_CHECK(d2s_nan[(size_t)t] == 0 && d2s_p[(size_t)t].nan == 0, "unexpected NaN at t=", t);
+        FAF_CHECK(d2s_p[(size_t)t].best == ref_orig_best, "top1 mismatch t=", t, " got=", d2s_p[(size_t)t].best,
                     " want=", ref_orig_best);
-        STRIX_CHECK(std::abs(d2s_p[(size_t)t].best_v - ref_p[(size_t)t].best_v) < 1e-4f, "best_v mismatch t=", t);
-        STRIX_CHECK(std::abs(d2s_p[(size_t)t].second_v - ref_p[(size_t)t].second_v) < 1e-4f, "second_v mismatch t=", t);
-        STRIX_CHECK(std::abs(d2s_p[(size_t)t].p_top1 - ref_p[(size_t)t].p_top1) < 1e-2f, "p_top1 mismatch t=", t,
+        FAF_CHECK(std::abs(d2s_p[(size_t)t].best_v - ref_p[(size_t)t].best_v) < 1e-4f, "best_v mismatch t=", t);
+        FAF_CHECK(std::abs(d2s_p[(size_t)t].second_v - ref_p[(size_t)t].second_v) < 1e-4f, "second_v mismatch t=", t);
+        FAF_CHECK(std::abs(d2s_p[(size_t)t].p_top1 - ref_p[(size_t)t].p_top1) < 1e-2f, "p_top1 mismatch t=", t,
                     " got=", d2s_p[(size_t)t].p_top1, " want=", ref_p[(size_t)t].p_top1);
         for (int i = 0; i < 5; ++i) {
             const int32_t rc = row_map[(size_t)ref_c[(size_t)(t * kernels::kLogitCands + i)].id];
             const int32_t dc = d2s_c[(size_t)(t * kernels::kLogitCands + i)].id;
-            STRIX_CHECK(rc == dc, "cand mismatch at t=", t, " rank=", i, " got=", dc, " want=", rc);
+            FAF_CHECK(rc == dc, "cand mismatch at t=", t, " rank=", i, " got=", dc, " want=", rc);
         }
     }
 
@@ -243,24 +243,24 @@ void test_draft2s_gpu(hipStream_t stream) {
     std::vector<uint16_t> x_nan((size_t)K, 0x7FC0u);  // BF16 QNaN
     DeviceBuffer<uint16_t> d_x_nan = DeviceBuffer<uint16_t>::from_host(x_nan, "test_x_nan");
     runs = {{91, 0.625f}};
-    d_inv_T = strix::upload_mtp_inputs(runs, true, staging, inputs, stream);
-    STRIX_CHECK(d_inv_T == reinterpret_cast<const float *>(inputs.get() + 1), "stale temperature offset");
+    d_inv_T = faf::upload_mtp_inputs(runs, true, staging, inputs, stream);
+    FAF_CHECK(d_inv_T == reinterpret_cast<const float *>(inputs.get() + 1), "stale temperature offset");
     kernels::draft2s_forward(d_x_nan.get(), params, 1, 2048, d_inv_T, d_err.get(), d_err.get() + 3,
                              d_err.get() + 6, reinterpret_cast<const kernels::EmbeddingError *>(d_err.get() + 9),
                              d_2s_cands.get(), d_2s_nan.get(), d_2s_picks.get(), d_ws.get(), ws_bytes, stream);
     uint32_t nan_flag = 0;
     kernels::MtpPick nan_pick{};
-    STRIX_HIP_CHECK(hipMemcpyAsync(&nan_flag, d_2s_nan.get(), 4, hipMemcpyDeviceToHost, stream), "nan flag");
-    STRIX_HIP_CHECK(hipMemcpyAsync(&nan_pick, d_2s_picks.get(), sizeof(nan_pick), hipMemcpyDeviceToHost, stream), "nan pick");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync nan");
-    STRIX_CHECK(nan_flag == 1u && nan_pick.nan == 1u, "NaN propagation failed");
+    FAF_HIP_CHECK(hipMemcpyAsync(&nan_flag, d_2s_nan.get(), 4, hipMemcpyDeviceToHost, stream), "nan flag");
+    FAF_HIP_CHECK(hipMemcpyAsync(&nan_pick, d_2s_picks.get(), sizeof(nan_pick), hipMemcpyDeviceToHost, stream), "nan pick");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync nan");
+    FAF_CHECK(nan_flag == 1u && nan_pick.nan == 1u, "NaN propagation failed");
     const auto single = inputs.to_host();
-    STRIX_CHECK(single[0] == 91 && std::memcmp(&single[1], &runs[0].inv_T, sizeof(float)) == 0, "single input");
+    FAF_CHECK(single[0] == 91 && std::memcmp(&single[1], &runs[0].inv_T, sizeof(float)) == 0, "single input");
     runs = {{12, 1.f}};
-    STRIX_CHECK(!strix::upload_mtp_inputs(runs, false, staging, inputs, stream), "dense head got temperatures");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync dense input");
+    FAF_CHECK(!faf::upload_mtp_inputs(runs, false, staging, inputs, stream), "dense head got temperatures");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync dense input");
     const auto dense = inputs.to_host();
-    STRIX_CHECK(dense[0] == 12 && dense[1] == single[1], "dense upload should touch IDs only");
+    FAF_CHECK(dense[0] == 12 && dense[1] == single[1], "dense upload should touch IDs only");
 
     std::cout << "  PASS (T=1/4, row_map remap, p_top1, top-20, NaN)\n";
 }
@@ -269,10 +269,10 @@ void test_draft2s_gpu(hipStream_t stream) {
 
 int main() {
     hipStream_t stream = nullptr;
-    STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream create");
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "stream create");
     test_act_pca();
     test_draft2s_gpu(stream);
-    STRIX_HIP_CHECK(hipStreamDestroy(stream), "stream destroy");
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "stream destroy");
     std::cout << "ALL DRAFT2S TESTS PASSED.\n";
     return 0;
 }

@@ -33,7 +33,7 @@
 #include <memory>
 #include <string>
 
-namespace strix::json_schema {
+namespace faf::json_schema {
 
 constexpr int kMaxWhitespaceRun = 32;
 constexpr int kMaxIntegerDigits = 19;
@@ -48,8 +48,8 @@ constexpr int64_t kMaxLengthBound = 4096;
 std::shared_ptr<const grammar::Grammar> compile_any_object();
 
 // `response_format: {"type": "json_schema", "json_schema": {"schema": ...}}`. `path` names the schema in errors
-// ("response_format.json_schema.schema"). Throws strix::Error on a schema it can't enforce or that is invalid.
+// ("response_format.json_schema.schema"). Throws faf::Error on a schema it can't enforce or that is invalid.
 // The returned grammar is validated.
 std::shared_ptr<const grammar::Grammar> compile(const json::Value &schema, const std::string &path);
 
-}  // namespace strix::json_schema
+}  // namespace faf::json_schema

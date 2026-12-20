@@ -38,7 +38,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 constexpr int64_t kGdnConvWidth = 4;  // both models (linear_conv_kernel_dim)
 
@@ -145,4 +145,4 @@ void gdn_decode_fused_batch(const FusedGdnRun *runs, int n_runs, const GdnFrontS
                             const float *conv_w, const float *A_log, const float *dt_bias, const float *gdn_norm,
                             float eps, Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

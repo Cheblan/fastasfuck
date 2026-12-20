@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // Concurrent row reads (the SSD queue depth). 64 reads a cold gather ~1.25x faster than 32 (16,384 random rows 168 ->
 // 134 ms, 65,536 rows 630 -> 494 ms); 128 and 256 gain nothing more.
@@ -120,8 +120,8 @@ private:
 }  // namespace
 
 void parallel_rows(size_t n, size_t max_threads, const std::function<void(size_t)> &fetch) {
-    STRIX_CHECK(max_threads >= 1, "parallel_rows: max_threads = 0");
-    STRIX_CHECK(fetch != nullptr, "parallel_rows: empty fetch function");
+    FAF_CHECK(max_threads >= 1, "parallel_rows: max_threads = 0");
+    FAF_CHECK(fetch != nullptr, "parallel_rows: empty fetch function");
     if (n == 0) return;
     if (n == 1 || max_threads == 1) {
         for (size_t u = 0; u < n; ++u) fetch(u);
@@ -132,9 +132,9 @@ void parallel_rows(size_t n, size_t max_threads, const std::function<void(size_t
 
 NgramTableRows::NgramTableRows(const std::string &path, int64_t cache_rows, bool in_ram)
     : file_(path), in_ram_(in_ram), cap_(0) {
-    STRIX_CHECK(cache_rows >= 0 && cache_rows <= (1ll << 26), "NgramTableRows: cache_rows = ", cache_rows,
+    FAF_CHECK(cache_rows >= 0 && cache_rows <= (1ll << 26), "NgramTableRows: cache_rows = ", cache_rows,
                 ", expected 0..2^26 (up to ", 1ll << 26, " rows)");
-    STRIX_CHECK(file_.info().rows < (int64_t)UINT32_MAX, "NgramTableRows: rows = ", file_.info().rows,
+    FAF_CHECK(file_.info().rows < (int64_t)UINT32_MAX, "NgramTableRows: rows = ", file_.info().rows,
                 " exceeds uint32_t limit (", (uint64_t)UINT32_MAX, ")");
     if (!in_ram_) {
         resize_cache(cache_rows);
@@ -152,7 +152,7 @@ NgramTableRows::NgramTableRows(const std::string &path, int64_t cache_rows, bool
     }
 
     void *buf = ::mmap(nullptr, resident_aligned_bytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    STRIX_CHECK(buf != MAP_FAILED, "NgramTableRows: mmap(MAP_ANONYMOUS, ", resident_aligned_bytes_,
+    FAF_CHECK(buf != MAP_FAILED, "NgramTableRows: mmap(MAP_ANONYMOUS, ", resident_aligned_bytes_,
                 " bytes) failed for '", path, "': ", std::strerror(errno));
     resident_buf_ = static_cast<uint8_t *>(buf);
 
@@ -200,7 +200,7 @@ NgramTableRows::NgramTableRows(const std::string &path, int64_t cache_rows, bool
         if (err) std::rethrow_exception(err);
 
         const int mp_rc = ::mprotect(resident_buf_, resident_aligned_bytes_, PROT_READ);
-        STRIX_CHECK(mp_rc == 0, "NgramTableRows: mprotect(PROT_READ) failed for '", path, "': ", std::strerror(errno));
+        FAF_CHECK(mp_rc == 0, "NgramTableRows: mprotect(PROT_READ) failed for '", path, "': ", std::strerror(errno));
 
         // Best-effort mlock strictly after all preads finish (avoids single-threaded zero-populate inside mlock).
         if (::mlock(resident_buf_, resident_aligned_bytes_) == 0) {
@@ -304,12 +304,12 @@ int32_t NgramTableRows::take_slot(uint32_t row) const {
 }
 
 std::vector<int64_t> NgramTableRows::unique_rows(const int64_t *rows, int64_t n, const char *fn) const {
-    STRIX_CHECK(rows || n == 0, "NgramTableRows::", fn, ": null rows with n = ", n);
-    STRIX_CHECK(n >= 0, "NgramTableRows::", fn, ": n = ", n);
+    FAF_CHECK(rows || n == 0, "NgramTableRows::", fn, ": null rows with n = ", n);
+    FAF_CHECK(n >= 0, "NgramTableRows::", fn, ": n = ", n);
     const NgramTableInfo &info = file_.info();
     std::vector<int64_t> uniq(rows, rows + n);
     for (int64_t r : uniq)
-        STRIX_CHECK(r >= 0 && r < info.rows, "NgramTableRows::", fn, ": row id ", r, " outside the table's 0..",
+        FAF_CHECK(r >= 0 && r < info.rows, "NgramTableRows::", fn, ": row id ", r, " outside the table's 0..",
                     info.rows - 1);
     std::sort(uniq.begin(), uniq.end());
     uniq.erase(std::unique(uniq.begin(), uniq.end()), uniq.end());
@@ -335,9 +335,9 @@ void NgramTableRows::prefetch(const int64_t *rows, int64_t n) const {
 }
 
 void NgramTableRows::gather_tracked(const int64_t *rows, int64_t n, uint16_t *out, Stats *op_stats) const {
-    STRIX_CHECK(out || n == 0, "NgramTableRows::gather: null out with n = ", n);
-    STRIX_CHECK(rows || n == 0, "NgramTableRows::gather: null rows with n = ", n);
-    STRIX_CHECK(n >= 0, "NgramTableRows::gather: n = ", n);
+    FAF_CHECK(out || n == 0, "NgramTableRows::gather: null out with n = ", n);
+    FAF_CHECK(rows || n == 0, "NgramTableRows::gather: null rows with n = ", n);
+    FAF_CHECK(n >= 0, "NgramTableRows::gather: n = ", n);
     const NgramTableInfo &info = file_.info();
     const size_t D = (size_t)info.row_dim;
     const size_t rb = (size_t)info.row_bytes();
@@ -345,7 +345,7 @@ void NgramTableRows::gather_tracked(const int64_t *rows, int64_t n, uint16_t *ou
 
     if (in_ram_) {
         for (int64_t i = 0; i < n; ++i)
-            STRIX_CHECK(rows[i] >= 0 && rows[i] < info.rows, "NgramTableRows::gather: row id ", rows[i],
+            FAF_CHECK(rows[i] >= 0 && rows[i] < info.rows, "NgramTableRows::gather: row id ", rows[i],
                         " outside the table's 0..", info.rows - 1);
         if (n >= 256) {
             constexpr int64_t kBlock = 1024;
@@ -578,10 +578,10 @@ int64_t NgramTableRows::cache_rows() const {
 
 void NgramTableRows::resize_cache(int64_t rows) const {
     if (in_ram_) {
-        STRIX_CHECK(rows == 0, "NgramTableRows::resize_cache: cannot allocate row cache when ngram-in-ram = on");
+        FAF_CHECK(rows == 0, "NgramTableRows::resize_cache: cannot allocate row cache when ngram-in-ram = on");
         return;
     }
-    STRIX_CHECK(rows >= 0 && rows <= (1ll << 26), "NgramTableRows::resize_cache: rows = ", rows, ", expected 0..2^26");
+    FAF_CHECK(rows >= 0 && rows <= (1ll << 26), "NgramTableRows::resize_cache: rows = ", rows, ", expected 0..2^26");
     std::lock_guard<std::mutex> lock(mu_);
     const size_t rb = (size_t)file_.info().row_bytes();
     cap_ = rows;
@@ -613,4 +613,4 @@ NgramTableRows::Stats NgramTableRows::stats() const {
     return stats_;
 }
 
-}  // namespace strix
+}  // namespace faf

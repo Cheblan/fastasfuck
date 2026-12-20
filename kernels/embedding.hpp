@@ -17,7 +17,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Device-resident; initialise with reset_embedding_error() before use.
 // (position << 32 | uint32(id)) of the lowest bad position, updated with
@@ -57,4 +57,4 @@ void embedding_lookup_ids16(const EmbIds16 &ids, int64_t n_tokens, const Q8Devic
 // Check an error slot already on the host (read back with the forward's one sync).
 void report_embedding_error(const EmbeddingError &e, int64_t vocab);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

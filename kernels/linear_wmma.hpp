@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Pack x[M, K] (BF16 or F32, 16-byte aligned) into [K / 16][R_pad][16] F16 (uint16_t),
 // R_pad = (M + 15) & ~15, zero-padding tail rows [M, R_pad).
@@ -42,4 +42,4 @@ void linear_q8_wmma(const void *x, const Q8DeviceView &w, void *y, int64_t M, Ac
 void linear_bf16w_wmma(const void *x, const uint16_t *w, void *y, int64_t M, int64_t N, int64_t K, Act act, Act out_act,
                        hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

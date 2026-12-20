@@ -45,7 +45,7 @@
 
 namespace {
 
-using namespace strix;
+using namespace faf;
 
 uint64_t mix(uint64_t h) {
     h ^= h >> 33, h *= 0xff51afd7ed558ccdull, h ^= h >> 33, h *= 0xc4ceb9fe1a85ec53ull, h ^= h >> 33;
@@ -105,7 +105,7 @@ Profile profile_of(const std::string &name) {
         p.verify_ms = {0.0f, 23.61f, 28.84f, 34.37f, 40.51f, 46.66f, 49.22f, 54.71f, 58.34f, 62.50f, 65.62f, 70.38f, 72.85f};
         p.draft_ms = 0.85f;
     } else {
-        STRIX_FAIL("--profile ", name, ": expected 35b or 125b");
+        FAF_FAIL("--profile ", name, ": expected 35b or 125b");
     }
     head_preset("strong", p.head);
     return p;
@@ -119,7 +119,7 @@ struct Case {
 
 const json::Value &need(const json::Value &v, const char *key) {
     const json::Value *f = v.find(key);
-    STRIX_CHECK(f != nullptr, "a corpus line has no \"", key, "\"");
+    FAF_CHECK(f != nullptr, "a corpus line has no \"", key, "\"");
     return *f;
 }
 
@@ -129,7 +129,7 @@ std::vector<int32_t> encode_parts(const Tokenizer &tok, const json::Value &parts
     std::vector<std::pair<size_t, size_t>> plain;
     for (const json::Value &p : parts.as_array(what)) {
         const auto &pair = p.as_array(what);
-        STRIX_CHECK(pair.size() == 2, what, ": expected [plain, text] pairs");
+        FAF_CHECK(pair.size() == 2, what, ": expected [plain, text] pairs");
         const std::string &s = pair[1].as_string(what);
         if (pair[0].as_int(what) != 0 && !s.empty()) plain.emplace_back(text.size(), text.size() + s.size());
         text += s;
@@ -149,7 +149,7 @@ std::vector<int32_t> encode_parts(const Tokenizer &tok, const json::Value &parts
 std::vector<Case> load(const Tokenizer &tok, const std::string &path, const std::vector<std::string> &kinds,
                        int64_t limit) {
     std::ifstream in(path);
-    STRIX_CHECK(in.good(), "cannot read the corpus ", path);
+    FAF_CHECK(in.good(), "cannot read the corpus ", path);
     const int32_t im_end = tok.id_of("<|im_end|>");
     std::vector<Case> out;
     std::map<std::string, int64_t> taken;
@@ -162,7 +162,7 @@ std::vector<Case> load(const Tokenizer &tok, const std::string &path, const std:
         if (limit > 0 && taken[c.kind] >= limit) continue;
         c.prompt = encode_parts(tok, need(v, "prompt"), "prompt");
         c.answer = encode_parts(tok, need(v, "output"), "output", &c.syntax);
-        STRIX_CHECK(c.answer.size() >= 2 && c.answer.back() == im_end, c.id, ": the answer must end in <|im_end|>");
+        FAF_CHECK(c.answer.size() >= 2 && c.answer.back() == im_end, c.id, ": the answer must end in <|im_end|>");
         if (const json::Value *lk = v.find("lookup")) {  // as serve/http_server.cpp collect_suffix_lookup_tokens
             for (const json::Value &t : lk->as_array("lookup")) {
                 const auto stripped = strip_line_numbers(t.as_string("lookup"));
@@ -285,9 +285,9 @@ public:
     }
     bool can_restore_snapshot(int slot) const override { return snaps_.count(slot) != 0; }
     void restore_snapshot(int slot) override { ctx_ = snaps_.at(slot).first, good_ = snaps_.at(slot).second; }
-    void export_snapshot(int, HostBuffer &, int64_t) override { STRIX_FAIL("ReplayBackend: no export"); }
+    void export_snapshot(int, HostBuffer &, int64_t) override { FAF_FAIL("ReplayBackend: no export"); }
     uint64_t snapshot_bytes(int, int64_t) const override { return 0; }
-    void import_state(const HostBuffer &, int64_t, int64_t) override { STRIX_FAIL("ReplayBackend: no import"); }
+    void import_state(const HostBuffer &, int64_t, int64_t) override { FAF_FAIL("ReplayBackend: no import"); }
     std::string state_fingerprint() const override { return "replay"; }
     std::string describe() const override { return "replay"; }
 
@@ -305,7 +305,7 @@ private:
         }
         drafts_ = 0;
         for (int32_t id : ids) {
-            STRIX_CHECK(id >= 0 && id < vocab_, "ReplayBackend: id ", id, " outside the vocabulary");
+            FAF_CHECK(id >= 0 && id < vocab_, "ReplayBackend: id ", id, " outside the vocabulary");
             if (good_ == (int64_t)ctx_.size() && good_ < (int64_t)truth_.size() && truth_[(size_t)good_] == id) ++good_;
             ctx_.push_back(id);
         }
@@ -363,7 +363,7 @@ Variant parse_variant(const std::string &s) {
     v.name = s.substr(0, colon);
     for (size_t at = colon == std::string::npos ? s.size() : colon + 1; at < s.size();) {
         const size_t end = std::min(s.find(',', at), s.size()), eq = s.find('=', at);
-        STRIX_CHECK(eq != std::string::npos && eq < end, "--variant ", s, ": expected key=value");
+        FAF_CHECK(eq != std::string::npos && eq < end, "--variant ", s, ": expected key=value");
         v.set.emplace_back(s.substr(at, eq - at), s.substr(eq + 1, end - eq - 1));
         at = end + 1;
     }
@@ -380,7 +380,7 @@ Engine::Options options_of(const Variant &v, const Profile &p) {
         else if (k == "max") o.suffix_draft_max = std::atoll(val.c_str());
         else if (k == "min") o.suffix_min_match = std::atoi(val.c_str());
         else if (k == "draft") o.mtp_draft = std::atoll(val.c_str());
-        else STRIX_FAIL("--variant ", v.name, ": unknown key ", k);
+        else FAF_FAIL("--variant ", v.name, ": unknown key ", k);
     }
     return o;
 }
@@ -416,10 +416,10 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
         std::future<GenerationResult> f = sink->done.get_future();
         engine.submit(req, sink);
         const GenerationResult res = f.get();
-        STRIX_CHECK(res.error.empty(), c.id, " [", v.name, "]: ", res.error);
+        FAF_CHECK(res.error.empty(), c.id, " [", v.name, "]: ", res.error);
         // Emitted = the recorded answer (the closing <|im_end|> is sampled, never forwarded).
         const size_t want = c.prompt.size() + c.answer.size() - 1;
-        STRIX_CHECK(res.completion_tokens == (int64_t)c.answer.size() && res.tokens.size() == want &&
+        FAF_CHECK(res.completion_tokens == (int64_t)c.answer.size() && res.tokens.size() == want &&
                         std::equal(c.prompt.begin(), c.prompt.end(), res.tokens.begin()) &&
                         std::equal(c.answer.begin(), c.answer.end() - 1, res.tokens.begin() + (std::ptrdiff_t)c.prompt.size()),
                     c.id, " [", v.name, "]: the output is not the recorded answer (", res.completion_tokens, " of ",
@@ -444,7 +444,7 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
                 }
             }
         } else {
-            STRIX_CHECK(first == be.counts, c.id, " [", v.name, "]: the second pass verified in different shapes");
+            FAF_CHECK(first == be.counts, c.id, " [", v.name, "]: the second pass verified in different shapes");
         }
     }
     return out;
@@ -453,7 +453,7 @@ Outcome replay(const Tokenizer &tok, const Case &c, const Variant &v, const Prof
 }  // namespace
 
 int main(int argc, char **argv) {
-    STRIX_CHECK(argc >= 3, "usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [options] (see the file's head)");
+    FAF_CHECK(argc >= 3, "usage: bench_suffix_replay <tokenizer.json> <corpus.jsonl> [options] (see the file's head)");
     std::string profile_name = "35b", head_set, json_out, trace_id;
     bool per_case = false, stream_clock = false;
     std::vector<Variant> variants;
@@ -463,7 +463,7 @@ int main(int argc, char **argv) {
     int threads = 8;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
-        STRIX_CHECK(i + 1 < argc, a, ": expected a value");
+        FAF_CHECK(i + 1 < argc, a, ": expected a value");
         const std::string val = argv[++i];
         if (a == "--profile") profile_name = val;
         else if (a == "--head") head_set = val;
@@ -475,7 +475,7 @@ int main(int argc, char **argv) {
         else if (a == "--cases") per_case = val != "0";
         else if (a == "--trace") trace_id = val;
         else if (a == "--clock") {
-            STRIX_CHECK(val == "decode" || val == "stream", "--clock ", val, ": expected decode or stream");
+            FAF_CHECK(val == "decode" || val == "stream", "--clock ", val, ": expected decode or stream");
             stream_clock = val == "stream";
         }
         else if (a == "--kinds") {
@@ -483,7 +483,7 @@ int main(int argc, char **argv) {
                 const size_t end = std::min(val.find(',', at), val.size());
                 kinds.push_back(val.substr(at, end - at)), at = end + 1;
             }
-        } else STRIX_FAIL("unknown option ", a);
+        } else FAF_FAIL("unknown option ", a);
     }
     if (variants.empty()) variants = {parse_variant("mtp:suffix=off"), parse_variant("suffix:suffix=on")};
     Profile profile = profile_of(profile_name);
@@ -493,21 +493,21 @@ int main(int argc, char **argv) {
         at = end + 1;
         Head &h = profile.head;
         if (eq >= end) {
-            STRIX_CHECK(head_preset(k, h), "--head: unknown preset ", k, " (weak, mid, strong)");
+            FAF_CHECK(head_preset(k, h), "--head: unknown preset ", k, " (weak, mid, strong)");
             continue;
         }
         double *f = k == "right_copy" ? &h.right_copy : k == "right_new" ? &h.right_new : k == "chain_copy" ? &h.chain_copy
                   : k == "chain_new" ? &h.chain_new : k == "follow" ? &h.follow : k == "sure_right0" ? &h.sure_right0
                   : k == "sure_wrong0" ? &h.sure_wrong0 : k == "sure_right" ? &h.sure_right
                   : k == "sure_wrong" ? &h.sure_wrong : nullptr;
-        STRIX_CHECK(f != nullptr, "--head: unknown key ", k);
+        FAF_CHECK(f != nullptr, "--head: unknown key ", k);
         *f = std::atof(head_set.substr(eq + 1, end - eq - 1).c_str());
     }
 
     set_log_level(LogLevel::Warning);  // no request blocks: thousands of them
     const Tokenizer tok(argv[1]);
     const std::vector<Case> cases = load(tok, argv[2], kinds, limit);
-    STRIX_CHECK(!cases.empty(), "no turns in ", argv[2]);
+    FAF_CHECK(!cases.empty(), "no turns in ", argv[2]);
 
     // [variant][case], cases shared out over the threads.
     std::vector<std::vector<Outcome>> got(variants.size(), std::vector<Outcome>(cases.size()));
@@ -528,7 +528,7 @@ int main(int argc, char **argv) {
         });
     }
     for (std::thread &t : pool) t.join();
-    for (const std::string &e : errors) STRIX_CHECK(e.empty(), e);
+    for (const std::string &e : errors) FAF_CHECK(e.empty(), e);
 
     // --trace: per forward, "+<answer position> <rows>r <drafts>d kept <rows kept>", then the forward's tokens (the
     // first is the one sampled before it; "|" where the kept rows end).

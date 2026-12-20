@@ -2,14 +2,14 @@
 #include "tools/test_support.hpp"
 
 int main() {
-    using namespace strix;
+    using namespace faf;
     const auto path = test_support::write_synthetic_tokenizer("test_tokenizer",
         {{"a", "a"}, {"b", "c"}, {"a", "b"}, {"d", "a"}, {"a", "bc"}, {"abc", "d"}});
     const Tokenizer tok(path);
     std::filesystem::remove(path);
 
     const auto expect = [&](std::string_view text, const std::vector<int32_t> &ids) {
-        STRIX_CHECK(tok.encode(text) == ids, "BPE mismatch for '", text, "'");
+        FAF_CHECK(tok.encode(text) == ids, "BPE mismatch for '", text, "'");
     };
     expect("", {});
     expect("a", {'a'});

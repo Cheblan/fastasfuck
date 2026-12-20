@@ -3,7 +3,7 @@
 #include "common/hip_check.hpp"
 #include "kernels/math_utils.hpp"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -187,27 +187,27 @@ __global__ void __launch_bounds__(kThreads)
 }  // namespace
 
 void reset_embedding_error(EmbeddingError *err_dev, hipStream_t stream) {
-    STRIX_CHECK(err_dev != nullptr, "embedding error slot is null");
-    STRIX_HIP_CHECK(hipMemsetAsync(err_dev, 0xff, sizeof(EmbeddingError), stream), "resetting embedding error slot");
+    FAF_CHECK(err_dev != nullptr, "embedding error slot is null");
+    FAF_HIP_CHECK(hipMemsetAsync(err_dev, 0xff, sizeof(EmbeddingError), stream), "resetting embedding error slot");
 }
 
 // copies / out_ts: checked, and out_ts 0 resolved to copies * d.
 static int64_t copy_layout(const char *fn, int64_t d, int64_t copies, int64_t out_ts) {
-    STRIX_CHECK(copies >= 1 && copies <= 64, fn, ": copies = ", copies, ", expected 1..64");
+    FAF_CHECK(copies >= 1 && copies <= 64, fn, ": copies = ", copies, ", expected 1..64");
     const int64_t ts = out_ts == 0 ? copies * d : out_ts;
-    STRIX_CHECK(ts >= copies * d, fn, ": out token stride ", out_ts, " < ", copies, " copies x d = ", copies * d);
+    FAF_CHECK(ts >= copies * d, fn, ": out token stride ", out_ts, " < ", copies, " copies x d = ", copies * d);
     return ts;
 }
 
 void embedding_lookup(const int32_t *ids, int64_t n_tokens, const uint16_t *table, int64_t vocab, int64_t d, void *out,
                       Act act, EmbeddingError *err_dev, hipStream_t stream, int64_t copies, int64_t out_ts) {
-    STRIX_CHECK(ids != nullptr && table != nullptr && out != nullptr && err_dev != nullptr,
+    FAF_CHECK(ids != nullptr && table != nullptr && out != nullptr && err_dev != nullptr,
                 "embedding_lookup: null pointer (ids=", ids, ", table=", table, ", out=", out, ", err=", err_dev, ")");
-    STRIX_CHECK(n_tokens >= 1 && n_tokens <= kMaxTokens, "embedding_lookup: n_tokens = ", n_tokens, ", expected 1..",
+    FAF_CHECK(n_tokens >= 1 && n_tokens <= kMaxTokens, "embedding_lookup: n_tokens = ", n_tokens, ", expected 1..",
                 kMaxTokens);
-    STRIX_CHECK(vocab >= 1 && vocab <= 0x7fffffff, "embedding_lookup: vocab = ", vocab,
+    FAF_CHECK(vocab >= 1 && vocab <= 0x7fffffff, "embedding_lookup: vocab = ", vocab,
                 ", expected 1..2^31-1 (ids are int32)");
-    STRIX_CHECK(d >= 1 && d <= kMaxRowLen, "embedding_lookup: d = ", d, ", expected 1..", kMaxRowLen);
+    FAF_CHECK(d >= 1 && d <= kMaxRowLen, "embedding_lookup: d = ", d, ", expected 1..", kMaxRowLen);
     const int64_t ts = copy_layout("embedding_lookup", d, copies, out_ts);
     dim3 grid((unsigned)n_tokens), block(kThreads);
     switch (act) {
@@ -219,24 +219,24 @@ void embedding_lookup(const int32_t *ids, int64_t n_tokens, const uint16_t *tabl
             embedding_kernel<uint16_t><<<grid, block, 0, stream>>>(ids, table, vocab, d, static_cast<uint16_t *>(out),
                                                                    err_dev, copies, ts);
             break;
-        default: STRIX_FAIL("embedding_lookup: unsupported activation dtype ", (int)act);
+        default: FAF_FAIL("embedding_lookup: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("embedding_lookup ", act_name(act), " n_tokens=", n_tokens, " vocab=", vocab, " d=", d);
+    FAF_HIP_CHECK_LAUNCH("embedding_lookup ", act_name(act), " n_tokens=", n_tokens, " vocab=", vocab, " d=", d);
 }
 
 void embedding_lookup(const int32_t *ids, int64_t n_tokens, const Q8DeviceView &table, void *out,
                       Act act, EmbeddingError *err_dev, hipStream_t stream, int64_t copies, int64_t out_ts) {
-    STRIX_CHECK(ids != nullptr && table.q != nullptr && table.scale != nullptr && table.minv != nullptr &&
+    FAF_CHECK(ids != nullptr && table.q != nullptr && table.scale != nullptr && table.minv != nullptr &&
                 out != nullptr && err_dev != nullptr,
                 "embedding_lookup (q8): null pointer");
-    STRIX_CHECK(n_tokens >= 1 && n_tokens <= kMaxTokens, "embedding_lookup: n_tokens = ", n_tokens, ", expected 1..",
+    FAF_CHECK(n_tokens >= 1 && n_tokens <= kMaxTokens, "embedding_lookup: n_tokens = ", n_tokens, ", expected 1..",
                 kMaxTokens);
-    STRIX_CHECK(table.N >= 1 && table.N <= 0x7fffffff, "embedding_lookup: vocab = ", table.N,
+    FAF_CHECK(table.N >= 1 && table.N <= 0x7fffffff, "embedding_lookup: vocab = ", table.N,
                 ", expected 1..2^31-1 (ids are int32)");
-    STRIX_CHECK(table.K >= 1 && table.K <= kMaxRowLen, "embedding_lookup: d = ", table.K, ", expected 1..", kMaxRowLen);
-    STRIX_CHECK(table.G == 32 || table.G == 64 || table.G == 128, "embedding_lookup: G = ", table.G,
+    FAF_CHECK(table.K >= 1 && table.K <= kMaxRowLen, "embedding_lookup: d = ", table.K, ", expected 1..", kMaxRowLen);
+    FAF_CHECK(table.G == 32 || table.G == 64 || table.G == 128, "embedding_lookup: G = ", table.G,
                 ", expected 32, 64, or 128");
-    STRIX_CHECK(table.K % table.G == 0, "embedding_lookup: d (", table.K, ") must be divisible by G (", table.G, ")");
+    FAF_CHECK(table.K % table.G == 0, "embedding_lookup: d (", table.K, ") must be divisible by G (", table.G, ")");
     const int64_t ts = copy_layout("embedding_lookup (q8)", table.K, copies, out_ts);
     dim3 grid((unsigned)n_tokens), block(kThreads);
     switch (act) {
@@ -250,17 +250,17 @@ void embedding_lookup(const int32_t *ids, int64_t n_tokens, const Q8DeviceView &
                 ids, table.q, table.scale, table.minv, table.N, table.K, table.G,
                 static_cast<uint16_t *>(out), err_dev, copies, ts);
             break;
-        default: STRIX_FAIL("embedding_lookup: unsupported activation dtype ", (int)act);
+        default: FAF_FAIL("embedding_lookup: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("embedding_lookup_q8 ", act_name(act), " n_tokens=", n_tokens, " vocab=", table.N, " d=", table.K);
+    FAF_HIP_CHECK_LAUNCH("embedding_lookup_q8 ", act_name(act), " n_tokens=", n_tokens, " vocab=", table.N, " d=", table.K);
 }
 
 void embedding_lookup_scalar(int32_t token_id, const uint16_t *table, int64_t vocab, int64_t d, void *out, Act act,
                              EmbeddingError *err_dev, hipStream_t stream, int64_t copies) {
-    STRIX_CHECK(table != nullptr && out != nullptr && err_dev != nullptr, "embedding_lookup_scalar: null pointer");
-    STRIX_CHECK(vocab >= 1 && vocab <= 0x7fffffff, "embedding_lookup_scalar: invalid vocab");
-    STRIX_CHECK(d >= 1 && d <= kMaxRowLen, "embedding_lookup_scalar: invalid d");
-    STRIX_CHECK(copies >= 1 && copies <= 64, "embedding_lookup_scalar: invalid copies");
+    FAF_CHECK(table != nullptr && out != nullptr && err_dev != nullptr, "embedding_lookup_scalar: null pointer");
+    FAF_CHECK(vocab >= 1 && vocab <= 0x7fffffff, "embedding_lookup_scalar: invalid vocab");
+    FAF_CHECK(d >= 1 && d <= kMaxRowLen, "embedding_lookup_scalar: invalid d");
+    FAF_CHECK(copies >= 1 && copies <= 64, "embedding_lookup_scalar: invalid copies");
     if (act == Act::BF16) {
         embedding_scalar_kernel<uint16_t><<<dim3(1), dim3(kThreads), 0, stream>>>(
             token_id, table, vocab, d, static_cast<uint16_t *>(out), err_dev, copies);
@@ -268,21 +268,21 @@ void embedding_lookup_scalar(int32_t token_id, const uint16_t *table, int64_t vo
         embedding_scalar_kernel<float><<<dim3(1), dim3(kThreads), 0, stream>>>(
             token_id, table, vocab, d, static_cast<float *>(out), err_dev, copies);
     } else {
-        STRIX_FAIL("embedding_lookup_scalar: unsupported activation dtype ", (int)act);
+        FAF_FAIL("embedding_lookup_scalar: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("embedding_lookup_scalar ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH("embedding_lookup_scalar ", act_name(act));
 }
 
 void embedding_lookup_scalar(int32_t token_id, const Q8DeviceView &table, void *out, Act act, EmbeddingError *err_dev,
                              hipStream_t stream, int64_t copies) {
-    STRIX_CHECK(table.q != nullptr && table.scale != nullptr && table.minv != nullptr && out != nullptr &&
+    FAF_CHECK(table.q != nullptr && table.scale != nullptr && table.minv != nullptr && out != nullptr &&
                     err_dev != nullptr,
                 "embedding_lookup_scalar (q8): null pointer");
-    STRIX_CHECK(table.N >= 1 && table.N <= 0x7fffffff, "embedding_lookup_scalar: invalid vocab");
-    STRIX_CHECK(table.K >= 1 && table.K <= kMaxRowLen, "embedding_lookup_scalar: invalid d");
-    STRIX_CHECK(table.G == 32 || table.G == 64 || table.G == 128, "embedding_lookup_scalar: invalid G");
-    STRIX_CHECK(table.K % table.G == 0, "embedding_lookup_scalar: d not divisible by G");
-    STRIX_CHECK(copies >= 1 && copies <= 64, "embedding_lookup_scalar: invalid copies");
+    FAF_CHECK(table.N >= 1 && table.N <= 0x7fffffff, "embedding_lookup_scalar: invalid vocab");
+    FAF_CHECK(table.K >= 1 && table.K <= kMaxRowLen, "embedding_lookup_scalar: invalid d");
+    FAF_CHECK(table.G == 32 || table.G == 64 || table.G == 128, "embedding_lookup_scalar: invalid G");
+    FAF_CHECK(table.K % table.G == 0, "embedding_lookup_scalar: d not divisible by G");
+    FAF_CHECK(copies >= 1 && copies <= 64, "embedding_lookup_scalar: invalid copies");
     if (act == Act::BF16) {
         embedding_q8_scalar_kernel<uint16_t><<<dim3(1), dim3(kThreads), 0, stream>>>(
             token_id, table.q, table.scale, table.minv, table.N, table.K, table.G, static_cast<uint16_t *>(out),
@@ -292,18 +292,18 @@ void embedding_lookup_scalar(int32_t token_id, const Q8DeviceView &table, void *
             token_id, table.q, table.scale, table.minv, table.N, table.K, table.G, static_cast<float *>(out), err_dev,
             copies);
     } else {
-        STRIX_FAIL("embedding_lookup_scalar: unsupported activation dtype ", (int)act);
+        FAF_FAIL("embedding_lookup_scalar: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("embedding_lookup_q8_scalar ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH("embedding_lookup_q8_scalar ", act_name(act));
 }
 
 void embedding_lookup_ids16(const EmbIds16 &ids, int64_t n_tokens, const uint16_t *table, int64_t vocab, int64_t d,
                             void *out, Act act, EmbeddingError *err_dev, hipStream_t stream, int64_t copies,
                             int64_t out_ts) {
-    STRIX_CHECK(table != nullptr && out != nullptr && err_dev != nullptr, "embedding_lookup_ids16: null pointer");
-    STRIX_CHECK(n_tokens >= 1 && n_tokens <= 16, "embedding_lookup_ids16: invalid n_tokens");
-    STRIX_CHECK(vocab >= 1 && vocab <= 0x7fffffff, "embedding_lookup_ids16: invalid vocab");
-    STRIX_CHECK(d >= 1 && d <= kMaxRowLen, "embedding_lookup_ids16: invalid d");
+    FAF_CHECK(table != nullptr && out != nullptr && err_dev != nullptr, "embedding_lookup_ids16: null pointer");
+    FAF_CHECK(n_tokens >= 1 && n_tokens <= 16, "embedding_lookup_ids16: invalid n_tokens");
+    FAF_CHECK(vocab >= 1 && vocab <= 0x7fffffff, "embedding_lookup_ids16: invalid vocab");
+    FAF_CHECK(d >= 1 && d <= kMaxRowLen, "embedding_lookup_ids16: invalid d");
     const int64_t ts = copy_layout("embedding_lookup_ids16", d, copies, out_ts);
     dim3 grid((unsigned)n_tokens), block(kThreads);
     if (act == Act::BF16) {
@@ -313,21 +313,21 @@ void embedding_lookup_ids16(const EmbIds16 &ids, int64_t n_tokens, const uint16_
         embedding_ids16_kernel<float><<<grid, block, 0, stream>>>(
             ids, n_tokens, table, vocab, d, static_cast<float *>(out), err_dev, copies, ts);
     } else {
-        STRIX_FAIL("embedding_lookup_ids16: unsupported activation dtype ", (int)act);
+        FAF_FAIL("embedding_lookup_ids16: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("embedding_lookup_ids16 ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH("embedding_lookup_ids16 ", act_name(act));
 }
 
 void embedding_lookup_ids16(const EmbIds16 &ids, int64_t n_tokens, const Q8DeviceView &table, void *out, Act act,
                             EmbeddingError *err_dev, hipStream_t stream, int64_t copies, int64_t out_ts) {
-    STRIX_CHECK(table.q != nullptr && table.scale != nullptr && table.minv != nullptr && out != nullptr &&
+    FAF_CHECK(table.q != nullptr && table.scale != nullptr && table.minv != nullptr && out != nullptr &&
                     err_dev != nullptr,
                 "embedding_lookup_ids16 (q8): null pointer");
-    STRIX_CHECK(n_tokens >= 1 && n_tokens <= 16, "embedding_lookup_ids16: invalid n_tokens");
-    STRIX_CHECK(table.N >= 1 && table.N <= 0x7fffffff, "embedding_lookup_ids16: invalid vocab");
-    STRIX_CHECK(table.K >= 1 && table.K <= kMaxRowLen, "embedding_lookup_ids16: invalid d");
-    STRIX_CHECK(table.G == 32 || table.G == 64 || table.G == 128, "embedding_lookup_ids16: invalid G");
-    STRIX_CHECK(table.K % table.G == 0, "embedding_lookup_ids16: d not divisible by G");
+    FAF_CHECK(n_tokens >= 1 && n_tokens <= 16, "embedding_lookup_ids16: invalid n_tokens");
+    FAF_CHECK(table.N >= 1 && table.N <= 0x7fffffff, "embedding_lookup_ids16: invalid vocab");
+    FAF_CHECK(table.K >= 1 && table.K <= kMaxRowLen, "embedding_lookup_ids16: invalid d");
+    FAF_CHECK(table.G == 32 || table.G == 64 || table.G == 128, "embedding_lookup_ids16: invalid G");
+    FAF_CHECK(table.K % table.G == 0, "embedding_lookup_ids16: d not divisible by G");
     const int64_t ts = copy_layout("embedding_lookup_ids16 (q8)", table.K, copies, out_ts);
     dim3 grid((unsigned)n_tokens), block(kThreads);
     if (act == Act::BF16) {
@@ -339,15 +339,15 @@ void embedding_lookup_ids16(const EmbIds16 &ids, int64_t n_tokens, const Q8Devic
             ids, n_tokens, table.q, table.scale, table.minv, table.N, table.K, table.G, static_cast<float *>(out),
             err_dev, copies, ts);
     } else {
-        STRIX_FAIL("embedding_lookup_ids16: unsupported activation dtype ", (int)act);
+        FAF_FAIL("embedding_lookup_ids16: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("embedding_lookup_q8_ids16 ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH("embedding_lookup_q8_ids16 ", act_name(act));
 }
 
 void report_embedding_error(const EmbeddingError &e, int64_t vocab) {
-    STRIX_CHECK(e.packed == kNoError, "embedding_lookup: token id ", (int32_t)(uint32_t)(e.packed & 0xffffffffull),
+    FAF_CHECK(e.packed == kNoError, "embedding_lookup: token id ", (int32_t)(uint32_t)(e.packed & 0xffffffffull),
                 " at position ", e.packed >> 32, " is outside [0, ", vocab,
                 ") - that row was zeroed (lowest bad position shown)");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

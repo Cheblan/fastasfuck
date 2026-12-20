@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -70,12 +70,12 @@ __device__ __forceinline__ void load_q4_chunk(const uint8_t *q, const uint16_t *
 }
 
 template <typename T, int G, int HB, bool P16 = false>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     linear_q4_experts_gather_swiglu_kernel(const T *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                                            const int32_t *ids, int64_t E, int64_t A, T *y, int64_t N, int64_t K,
                                            int KS, uint32_t *err) {
     __shared__ float part_g[kThreads / 32], part_u[kThreads / 32];
-    const int lane = threadIdx.x % warpSize, wave = strix_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
+    const int lane = threadIdx.x % warpSize, wave = faf_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
     const int64_t I = N / 2, j = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
     const int64_t slot = (int64_t)blockIdx.z * A + blockIdx.y;
     const int32_t id = ids[slot];
@@ -185,7 +185,7 @@ __global__ void __launch_bounds__(256)
 }
 
 template <typename T, int G, int HB, bool P16, int MAX_R>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     linear_q4_experts_gather_swiglu_dedup_kernel(const T *x, const uint8_t *q, const uint16_t *scale,
                                                  const uint16_t *minv, const int32_t *ws, int64_t S, int64_t E,
                                                  int64_t A, T *y, int64_t N, int64_t K, int KS) {
@@ -209,7 +209,7 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
     }
     __syncthreads();
 
-    const int lane = threadIdx.x % warpSize, wave = strix_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
+    const int lane = threadIdx.x % warpSize, wave = faf_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
     const int64_t I = N / 2, j = (int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS;
     const bool ok = id >= 0 && id < E;
     float vg[MAX_R], vu[MAX_R];
@@ -295,7 +295,7 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
 // Co-schedules tokens on blockIdx.x (m = blockIdx.x, col_blk = blockIdx.y) for L2/MALL reuse,
 // caches ids/coef in LDS, and eliminates integer division/modulo from the K loop.
 template <typename T, int G, int HB, bool P16 = false>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     linear_q4_experts_combine_kernel(const T *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                                      const int32_t *ids, const float *coef, int64_t E, int64_t A, T *y, int64_t N,
                                      int64_t K, int KS, uint32_t *err) {
@@ -304,7 +304,7 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
     __shared__ int32_t s_ids[64];
     __shared__ float s_coef[64];
     __shared__ uint8_t s_ok[64];
-    const int lane = threadIdx.x % warpSize, wave = strix_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
+    const int lane = threadIdx.x % warpSize, wave = faf_uniform_i32(threadIdx.x / warpSize), ks = wave % KS;
     const int64_t m = blockIdx.x;
     const int64_t n = (int64_t)blockIdx.y * (blockDim.x / warpSize / KS) + wave / KS;
     const uint32_t kc = (uint32_t)(K / kChunk);  // chunks per expert row (32-bit: A*kc < 2^32, checked on launch)
@@ -385,12 +385,12 @@ __global__ void __launch_bounds__(kThreads) STRIX_CUMODE
 
 // Short 125B down: preserve combine's (token, column) grid and flattened A*K reduction.
 // One wave owns each output. Keep route metadata in lanes 0..A-1 instead of staging terms in LDS.
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     q4_combine_wave_kernel(const uint16_t *h, const uint8_t *q, const uint16_t *scale, const uint16_t *minv,
                            const int32_t *ids, const float *coef, int E, int A, uint16_t *y, uint32_t *err) {
     constexpr int K = 640, N = 2560, chunks = K / kChunk;
     const int m = blockIdx.x, lane = threadIdx.x % 32;
-    const int n = blockIdx.y * (kThreads / 32) + strix_uniform_i32(threadIdx.x / 32);
+    const int n = blockIdx.y * (kThreads / 32) + faf_uniform_i32(threadIdx.x / 32);
     const int slot = m * A + lane;
     const int id = lane < A ? ids[slot] : 0;
     const float weight = lane < A ? coef[slot] : 0.f;
@@ -441,16 +441,16 @@ void launch_experts(const T *x, const Q4DeviceView &w, int64_t E, const int32_t 
     // measured slower (2560x640 x10: 85% unsplit, 78% at 2 waves, 64% at 8).
     const int KS = linear_q_split_k<4>(w.K);
     const int waves = kThreads / device_warp_size();
-    STRIX_CHECK(waves % KS == 0, "linear_q4 experts: split-K factor ", KS, " must divide the ", waves, " waves");
+    FAF_CHECK(waves % KS == 0, "linear_q4 experts: split-K factor ", KS, " must divide the ", waves, " waves");
     const int64_t rows_per_block = waves / KS;
     // combine walks its A*K reduction as one 32-bit chunk index (the kernel's kc) and caches ids/coef in LDS[64].
-    STRIX_CHECK(!combine || A <= 64, "linear_q4 experts combine: A = ", A, " exceeds LDS cache 64");
-    STRIX_CHECK(!combine || A * (w.K / kChunk) <= (int64_t)UINT32_MAX, "linear_q4 experts combine: A = ", A,
+    FAF_CHECK(!combine || A <= 64, "linear_q4 experts combine: A = ", A, " exceeds LDS cache 64");
+    FAF_CHECK(!combine || A * (w.K / kChunk) <= (int64_t)UINT32_MAX, "linear_q4 experts combine: A = ", A,
                 " x K / ", kChunk, " = ", A * (w.K / kChunk), " chunks, expected < 2^32 (a 32-bit index)");
     const int64_t out_rows = swiglu ? N / 2 : N;  // swiglu: a wave per (gate, up) row pair
     const unsigned bx = (unsigned)((out_rows + rows_per_block - 1) / rows_per_block);
     dim3 block(kThreads);
-#define STRIX_Q4_EXPERTS(G)                                                                                              \
+#define FAF_Q4_EXPERTS(G)                                                                                              \
     if (swiglu)                                                                                                          \
         linear_q4_experts_gather_swiglu_kernel<T, G, HB, P16><<<dim3(bx, (unsigned)A, (unsigned)M), block, 0, stream>>>( \
             x, w.q, w.scale, w.minv, ids, E, A, y, N, w.K, KS, err);                                                     \
@@ -458,28 +458,28 @@ void launch_experts(const T *x, const Q4DeviceView &w, int64_t E, const int32_t 
         linear_q4_experts_combine_kernel<T, G, HB, P16><<<dim3((unsigned)M, bx), block, 0, stream>>>(                    \
             x, w.q, w.scale, w.minv, ids, coef, E, A, y, N, w.K, KS, err);
     switch (w.G) {
-        case 32: STRIX_Q4_EXPERTS(32) break;
-        case 64: STRIX_Q4_EXPERTS(64) break;
-        case 128: STRIX_Q4_EXPERTS(128) break;
-        default: STRIX_FAIL("linear_q4 experts: group size ", w.G, " unsupported (32, 64 or 128)");
+        case 32: FAF_Q4_EXPERTS(32) break;
+        case 64: FAF_Q4_EXPERTS(64) break;
+        case 128: FAF_Q4_EXPERTS(128) break;
+        default: FAF_FAIL("linear_q4 experts: group size ", w.G, " unsupported (32, 64 or 128)");
     }
-#undef STRIX_Q4_EXPERTS
+#undef FAF_Q4_EXPERTS
 }
 
 void check_weight_view(const char *fn, const Q4DeviceView &w) {
-    STRIX_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
+    FAF_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null weight pointer (q=",
                 (const void *)w.q, ", scale=", w.scale, ", min=", w.minv, ")");
-    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(w.N >= 1 && w.N <= kMaxN, fn, ": N = ", w.N, ", expected 1..", kMaxN);
-    STRIX_CHECK(w.K >= w.G && w.K <= kMaxK && w.K % w.G == 0, fn, ": K = ", w.K,
+    FAF_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(w.N >= 1 && w.N <= kMaxN, fn, ": N = ", w.N, ", expected 1..", kMaxN);
+    FAF_CHECK(w.K >= w.G && w.K <= kMaxK && w.K % w.G == 0, fn, ": K = ", w.K,
                 " must be a positive multiple of group size ", w.G, " and <= ", kMaxK);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
                 " must be 16-byte aligned for vector loads");
 }
 
 void check_no_overlap(const char *fn, const void *in, int64_t in_bytes, const void *out, int64_t out_bytes) {
     auto ib = reinterpret_cast<uintptr_t>(in), ob = reinterpret_cast<uintptr_t>(out);
-    STRIX_CHECK(ob + (uintptr_t)out_bytes <= ib || ib + (uintptr_t)in_bytes <= ob, fn, ": output [", out, ", +",
+    FAF_CHECK(ob + (uintptr_t)out_bytes <= ib || ib + (uintptr_t)in_bytes <= ob, fn, ": output [", out, ", +",
                 out_bytes, " B) overlaps input [", in, ", +", in_bytes, " B)");
 }
 
@@ -489,23 +489,23 @@ void check_no_overlap(const char *fn, const void *in, int64_t in_bytes, const vo
 void linear_q4_experts(const char *fn, const void *x, const Q4DeviceView &w, int64_t E, const int32_t *ids,
                        const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err, hipStream_t stream,
                        int hb = 0, bool swiglu = false, bool p16 = false) {
-    STRIX_CHECK(x != nullptr && y != nullptr && ids != nullptr && err != nullptr, fn, ": null pointer (x=", x,
+    FAF_CHECK(x != nullptr && y != nullptr && ids != nullptr && err != nullptr, fn, ": null pointer (x=", x,
                 ", y=", y, ", ids=", (const void *)ids, ", err=", (const void *)err, ")");
     check_weight_view(fn, w);
-    STRIX_CHECK(hb == 0 || hb == 1, fn, ": high bits ", hb, ", expected 0 (Q4) or 1 (Q5)");
-    STRIX_CHECK(hb == 0 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
-    STRIX_CHECK(E >= 1 && w.N % E == 0, fn, ": weight has ", w.N, " rows, not a multiple of E = ", E, " experts");
-    STRIX_CHECK(!p16 || ((hb == 0 || hb == 1) && (w.N / E) % 16 == 0), fn,
+    FAF_CHECK(hb == 0 || hb == 1, fn, ": high bits ", hb, ", expected 0 (Q4) or 1 (Q5)");
+    FAF_CHECK(hb == 0 || w.K % 128 == 0, fn, ": Q5 K = ", w.K, " is not a multiple of 128 (the layout's)");
+    FAF_CHECK(E >= 1 && w.N % E == 0, fn, ": weight has ", w.N, " rows, not a multiple of E = ", E, " experts");
+    FAF_CHECK(!p16 || ((hb == 0 || hb == 1) && (w.N / E) % 16 == 0), fn,
                 ": Panel16 requires Q4/Q5 and (N/E) % 16 == 0");
-    STRIX_CHECK(M >= 1 && M <= 65535, fn, ": M (tokens) = ", M, ", expected 1..65535");
-    STRIX_CHECK(A >= 1 && A <= 64 && A <= E, fn, ": A (active experts per token) = ", A, ", expected 1..min(64, E=",
+    FAF_CHECK(M >= 1 && M <= 65535, fn, ": M (tokens) = ", M, ", expected 1..65535");
+    FAF_CHECK(A >= 1 && A <= 64 && A <= E, fn, ": A (active experts per token) = ", A, ", expected 1..min(64, E=",
                 E, ")");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": input ", x, " must be 16-byte aligned");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": input ", x, " must be 16-byte aligned");
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported activation dtype ", (int)act);
     const int64_t es = act == Act::F32 ? 4 : 2, N = w.N / E;
     const bool combine = coef != nullptr;
-    STRIX_CHECK(!(swiglu && combine), fn, ": the SwiGLU epilogue is for gathers only");
-    STRIX_CHECK(!swiglu || N % 2 == 0, fn, ": SwiGLU gather needs an even row count per expert ([gate | up]), got ",
+    FAF_CHECK(!(swiglu && combine), fn, ": the SwiGLU epilogue is for gathers only");
+    FAF_CHECK(!swiglu || N % 2 == 0, fn, ": SwiGLU gather needs an even row count per expert ([gate | up]), got ",
                 N);
     check_no_overlap(fn, x, (combine ? M * A : M) * w.K * es, y, (combine ? M : M * A) * (swiglu ? N / 2 : N) * es);
     auto go = [&](auto hbc, auto p16c) {
@@ -525,7 +525,7 @@ void linear_q4_experts(const char *fn, const void *x, const Q4DeviceView &w, int
         if (p16) go(std::integral_constant<int, 0>{}, std::true_type{});
         else go(std::integral_constant<int, 0>{}, std::false_type{});
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", E, " N=", N, " K=", w.K, " G=", w.G,
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " A=", A, " E=", E, " N=", N, " K=", w.K, " G=", w.G,
                            swiglu ? " swiglu" : "");
 }
 
@@ -554,7 +554,7 @@ void linear_q5_experts_gather_swiglu(const void *x, const Q5DeviceView &w, int64
 void linear_q4_experts_combine(const void *h, const Q4DeviceView &w, int64_t E, const int32_t *ids,
                                const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err,
                                hipStream_t stream) {
-    STRIX_CHECK(coef != nullptr, "linear_q4_experts_combine: null coef");
+    FAF_CHECK(coef != nullptr, "linear_q4_experts_combine: null coef");
     linear_q4_experts("linear_q4_experts_combine", h, w, E, ids, coef, M, A, y, act, err, stream, 0, false,
                       w.layout == WeightLayout::Panel16);
 }
@@ -562,20 +562,20 @@ void linear_q4_experts_combine(const void *h, const Q4DeviceView &w, int64_t E, 
 void linear_q5_experts_combine(const void *h, const Q5DeviceView &w, int64_t E, const int32_t *ids,
                                const float *coef, int64_t M, int64_t A, void *y, Act act, uint32_t *err,
                                hipStream_t stream) {
-    STRIX_CHECK(coef != nullptr, "linear_q5_experts_combine: null coef");
+    FAF_CHECK(coef != nullptr, "linear_q5_experts_combine: null coef");
     linear_q4_experts("linear_q5_experts_combine", h, {w.q, w.scale, w.minv, w.N, w.K, w.G}, E, ids, coef, M, A, y,
                       act, err, stream, 1, false, w.layout == Q5Layout::Panel16);
 }
 
 void check_expert_error(const uint32_t *err, const char *what) {
-    STRIX_CHECK(err != nullptr, "check_expert_error(", what, "): null err");
+    FAF_CHECK(err != nullptr, "check_expert_error(", what, "): null err");
     uint32_t e[3];
-    STRIX_HIP_CHECK(hipMemcpy(e, err, sizeof(e), hipMemcpyDeviceToHost), "reading expert error word for ", what);
+    FAF_HIP_CHECK(hipMemcpy(e, err, sizeof(e), hipMemcpyDeviceToHost), "reading expert error word for ", what);
     report_expert_error(e, what);
 }
 
 void report_expert_error(const uint32_t e[3], const char *what) {
-    STRIX_CHECK(e[0] == 0, what, ": expert id ", (int32_t)e[1], " at slot ", e[2],
+    FAF_CHECK(e[0] == 0, what, ": expert id ", (int32_t)e[1], " at slot ", e[2],
                 " (token * A + a) is out of range; outputs for that token are NaN");
 }
 
@@ -585,11 +585,11 @@ bool try_q4_combine_wave(const void *h, const Q4DeviceView &w, int64_t E, const 
         w.K != 640 || w.G != 128 || w.layout != WeightLayout::RowMajor || act != Act::BF16 ||
         linear_q_split_k<4>(w.K) != 1 || device_warp_size() != 32) return false;
     check_weight_view("try_q4_combine_wave", w);
-    STRIX_CHECK(ids && coef && h && y && err && (uintptr_t)h % 16 == 0, "try_q4_combine_wave: bad pointer or alignment");
+    FAF_CHECK(ids && coef && h && y && err && (uintptr_t)h % 16 == 0, "try_q4_combine_wave: bad pointer or alignment");
     check_no_overlap("try_q4_combine_wave", h, M * A * w.K * 2, y, M * 2560 * 2);
     q4_combine_wave_kernel<<<dim3((unsigned)M, 2560 / (kThreads / 32)), kThreads, 0, stream>>>(
         static_cast<const uint16_t *>(h), w.q, w.scale, w.minv, ids, coef, (int)E, (int)A, static_cast<uint16_t *>(y), err);
-    STRIX_HIP_CHECK_LAUNCH("q4_combine_wave M=", M, " A=", A);
+    FAF_HIP_CHECK_LAUNCH("q4_combine_wave M=", M, " A=", A);
     return true;
 }
 
@@ -601,11 +601,11 @@ size_t moe_dedup_small_bytes(int64_t M, int64_t A) {
 void moe_dedup_small(const int32_t *ids, int64_t M, int64_t A, int64_t E, void *ws, size_t ws_bytes, uint32_t *err,
                      hipStream_t stream) {
     const int64_t S = M * A;
-    STRIX_CHECK(M >= 1 && M <= kSmallDedupMaxM && S <= kSmallDedupMaxS && E >= 1 && E <= kSmallDedupMaxE,
+    FAF_CHECK(M >= 1 && M <= kSmallDedupMaxM && S <= kSmallDedupMaxS && E >= 1 && E <= kSmallDedupMaxE,
                 "moe_dedup_small: M=", M, " A=", A, " E=", E);
-    STRIX_CHECK(ws_bytes >= moe_dedup_small_bytes(M, A), "moe_dedup_small: ws_bytes too small");
+    FAF_CHECK(ws_bytes >= moe_dedup_small_bytes(M, A), "moe_dedup_small: ws_bytes too small");
     moe_dedup_small_kernel<<<1, 256, 0, stream>>>(ids, S, E, static_cast<int32_t *>(ws), err);
-    STRIX_HIP_CHECK_LAUNCH("moe_dedup_small M=", M, " A=", A, " E=", E);
+    FAF_HIP_CHECK_LAUNCH("moe_dedup_small M=", M, " A=", A, " E=", E);
 }
 
 template <typename T, int HB, bool P16>
@@ -638,16 +638,16 @@ void launch_experts_dedup(const T *x, const Q4DeviceView &w, int64_t E, const in
         case 32: go(std::integral_constant<int, 32>{}); break;
         case 64: go(std::integral_constant<int, 64>{}); break;
         case 128: go(std::integral_constant<int, 128>{}); break;
-        default: STRIX_FAIL("linear_q4 experts dedup: group size ", w.G, " unsupported");
+        default: FAF_FAIL("linear_q4 experts dedup: group size ", w.G, " unsupported");
     }
-    STRIX_HIP_CHECK_LAUNCH("linear_q4_experts_gather_swiglu_dedup M=", M, " A=", A, " E=", E);
+    FAF_HIP_CHECK_LAUNCH("linear_q4_experts_gather_swiglu_dedup M=", M, " A=", A, " E=", E);
 }
 
 void linear_q4_experts_gather_swiglu_dedup(const void *x, const Q4DeviceView &w, int64_t E, const void *ws,
                                            size_t ws_bytes, int64_t M, int64_t A, void *h, Act act, uint32_t *err,
                                            hipStream_t stream) {
     (void)err;
-    STRIX_CHECK(ws_bytes >= moe_dedup_small_bytes(M, A), "dedup ws_bytes");
+    FAF_CHECK(ws_bytes >= moe_dedup_small_bytes(M, A), "dedup ws_bytes");
     check_weight_view("linear_q4_experts_gather_swiglu_dedup", w);
     const auto *wsi = static_cast<const int32_t *>(ws);
     if (act == Act::BF16) {
@@ -667,7 +667,7 @@ void linear_q5_experts_gather_swiglu_dedup(const void *x, const Q5DeviceView &w,
                                            size_t ws_bytes, int64_t M, int64_t A, void *h, Act act, uint32_t *err,
                                            hipStream_t stream) {
     (void)err;
-    STRIX_CHECK(ws_bytes >= moe_dedup_small_bytes(M, A), "dedup ws_bytes");
+    FAF_CHECK(ws_bytes >= moe_dedup_small_bytes(M, A), "dedup ws_bytes");
     Q4DeviceView qv{w.q, w.scale, w.minv, w.N, w.K, w.G, w.layout};
     const auto *wsi = static_cast<const int32_t *>(ws);
     if (act == Act::BF16) {
@@ -683,4 +683,4 @@ void linear_q5_experts_gather_swiglu_dedup(const void *x, const Q5DeviceView &w,
     }
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

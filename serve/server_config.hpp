@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct ConfigOption {
     enum class Kind {
@@ -96,12 +96,12 @@ constexpr int64_t kServedNgramCacheRows = 16777216;
 // fastasfuck_server's option table. models_dir: $STRIX_MODELS_DIR (else ~/models/strix-infer), under which the default
 // paths live. Every default is the served value (the defaults are what a dedicated headless Strix Halo serving a
 // coding agent uses), and deploy/fastasfuck-server.conf lists the same values.
-std::vector<ConfigOption> strix_server_options(const std::string &models_dir);
+std::vector<ConfigOption> faf_server_options(const std::string &models_dir);
 inline std::vector<ConfigOption> fastasfuck_server_options(const std::string &models_dir) {
-    return strix_server_options(models_dir);
+    return faf_server_options(models_dir);
 }
 
 // An option whose value is a secret (the API key): the startup config lines print it as ***.
 inline bool config_option_secret(const std::string &name) { return name == "api-key"; }
 
-}  // namespace strix
+}  // namespace faf

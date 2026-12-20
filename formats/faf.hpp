@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 enum class FafEncoding : uint8_t { Q4RowMajor = 1, Q4ChunkMajor = 2, BF16 = 3, F32 = 4, I64 = 5, Q8RowMajor = 6,
                                   Q8ChunkMajor = 7, Q6RowMajor = 8, Q5RowMajor = 9, HT4 = 10, MXFP4 = 11 };
@@ -52,16 +52,16 @@ struct FafTensor {
 std::vector<FafComponent> faf_components(const FafTensor &t);
 
 // 64-bit hash of a byte range (4 interleaved multiply-xorshift lanes; not a standard hash - defined here).
-uint64_t strix_hash64(const void *p, size_t n);
+uint64_t faf_hash64(const void *p, size_t n);
 
 // The same hash fed in pieces: n is the TOTAL length (the lanes are seeded by it), update() takes any split,
 // final() wants all of it. The prompt cache's writer needs this for a paged entry: its state bytes live in
 // two places (the entry's small-state buffer and the parked pages) and the file's
-// hash must be exactly the value strix_hash64 gives for those bytes assembled - strix_hash64 is this class
+// hash must be exactly the value faf_hash64 gives for those bytes assembled - faf_hash64 is this class
 // over one update, so the two can never disagree.
-class StrixHasher {
+class FafHasher {
 public:
-    explicit StrixHasher(size_t n);
+    explicit FafHasher(size_t n);
     void update(const void *data, size_t len);
     uint64_t final();  // throws unless every byte was fed
 
@@ -129,4 +129,4 @@ private:
     std::map<std::string, size_t> by_name_;
 };
 
-}  // namespace strix
+}  // namespace faf

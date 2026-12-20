@@ -58,7 +58,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace strix {
+namespace faf {
 using runtime::KvPagePool;
 using runtime::KvPoolSpec;
 using runtime::kKvPageMask;
@@ -532,14 +532,14 @@ public:
     void set_positions(int seq, std::vector<int64_t> pos3);
     int64_t rope_delta() const { return st().rope_delta; }  // rows after the last image: rope angle at seq + delta
     int64_t rope_delta(int seq) const {
-        STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::rope_delta: seq out of range");
+        FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::rope_delta: seq out of range");
         return seqs_[(size_t)seq]->rope_delta;
     }
     // Whether slot seq's runs may share a multi-run forward (forward_batch with > 1 runs: scalar positions only).
     // False while a forward has pending 3D positions (image prefill in flight). During decode and verify,
     // positions are scalar (pos + rope_delta) and batchable with other slots.
     bool batchable(int seq) const {
-        STRIX_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::batchable: seq ", seq, ", expected 0..", n_slots() - 1);
+        FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::batchable: seq ", seq, ", expected 0..", n_slots() - 1);
         const Qwen4MoeSeqState &s = *seqs_[(size_t)seq];
         if (!s.pending3.empty()) return false;
         // Do not allow an interleaved slot into multi-run batch until its trailing QSA block is closed
@@ -1057,4 +1057,4 @@ private:
     void drop_verify_seq(Qwen4MoeSeqState &sq);
 };
 
-}  // namespace strix
+}  // namespace faf

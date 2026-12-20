@@ -36,7 +36,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct ToolCallOut {
     std::string id, name;
@@ -228,4 +228,4 @@ private:
     std::mt19937_64 rng_;
 };
 
-}  // namespace strix
+}  // namespace faf

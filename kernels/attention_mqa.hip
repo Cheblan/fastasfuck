@@ -8,7 +8,7 @@
 
 #include <cfloat>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -499,10 +499,10 @@ void dsa_mqa_attention(const void *q, const void *k_cache, const void *v_cache, 
                        int64_t T, int64_t pos0, int64_t Hq, int64_t D, int64_t topk, float scale, Act act,
                        hipStream_t stream, float *split_ws, const int32_t *block_table, int64_t page_stride_bytes) {
     if (T <= 0) return;
-    STRIX_CHECK(D == 256, "dsa_mqa_attention: expected D=256, got ", D);
+    FAF_CHECK(D == 256, "dsa_mqa_attention: expected D=256, got ", D);
     const int64_t elem_bytes = (act == Act::BF16) ? 2 : 4;
     if (block_table != nullptr) {
-        STRIX_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
+        FAF_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
                     "dsa_mqa_attention: invalid page_stride_bytes=", page_stride_bytes);
     }
     const int64_t page_stride_elems = block_table ? (page_stride_bytes / elem_bytes) : 0;
@@ -542,7 +542,7 @@ void dsa_mqa_attention(const void *q, const void *k_cache, const void *v_cache, 
                                topk, scale, block_table, page_stride_elems);
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "dsa_mqa_attention launch");
+    FAF_HIP_CHECK(hipGetLastError(), "dsa_mqa_attention launch");
 }
 
 void split_dsa_qkv_and_cache(const void *qkv, void *q_out, void *k_cache, void *v_cache, int64_t T, int64_t pos0,
@@ -551,7 +551,7 @@ void split_dsa_qkv_and_cache(const void *qkv, void *q_out, void *k_cache, void *
     if (T <= 0) return;
     const int64_t elem_bytes = (act == Act::BF16) ? 2 : 4;
     if (block_table != nullptr) {
-        STRIX_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
+        FAF_CHECK(page_stride_bytes > 0 && (page_stride_bytes % elem_bytes) == 0,
                     "split_dsa_qkv_and_cache: invalid page_stride_bytes=", page_stride_bytes);
     }
     const int64_t page_stride_elems = block_table ? (page_stride_bytes / elem_bytes) : 0;
@@ -568,7 +568,7 @@ void split_dsa_qkv_and_cache(const void *qkv, void *q_out, void *k_cache, void *
                            static_cast<float *>(k_cache), static_cast<float *>(v_cache), T, pos0, q_dim, kv_dim,
                            block_table, page_stride_elems);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "split_dsa_qkv_and_cache launch");
+    FAF_HIP_CHECK(hipGetLastError(), "split_dsa_qkv_and_cache launch");
 }
 
 namespace {
@@ -1250,8 +1250,8 @@ void dsa_mqa_attention_kv8(const void *q, const Kv8View &kv, const int32_t *topk
                            int64_t pos0, int64_t Hq, int64_t D, int64_t topk, float scale, Act act,
                            hipStream_t stream, float *split_ws, AttnPrecision precision) {
     if (T <= 0) return;
-    STRIX_CHECK(D == 256, "dsa_mqa_attention_kv8: expected D=256, got ", D);
-    STRIX_CHECK(kv.W == D, "dsa_mqa_attention_kv8: expected kv.W=", D, ", got ", kv.W);
+    FAF_CHECK(D == 256, "dsa_mqa_attention_kv8: expected D=256, got ", D);
+    FAF_CHECK(kv.W == D, "dsa_mqa_attention_kv8: expected kv.W=", D, ", got ", kv.W);
     if (act == Act::BF16 && Hq == 16 && D == 256 && T >= 32) {
         const bool staged = (kv.staged_k != nullptr && kv.staged_v != nullptr &&
                              kv.staged_rows >= kv8_exact_from(pos0 + T - 1));
@@ -1300,7 +1300,7 @@ void dsa_mqa_attention_kv8(const void *q, const Kv8View &kv, const int32_t *topk
                                topk, scale);
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "dsa_mqa_attention_kv8 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "dsa_mqa_attention_kv8 launch");
 }
 
 void split_dsa_q_kv8(const void *qkv, void *q_out, void *verify_kv_out, int64_t T, int64_t q_dim, int64_t kv_dim,
@@ -1316,7 +1316,7 @@ void split_dsa_q_kv8(const void *qkv, void *q_out, void *verify_kv_out, int64_t 
         hipLaunchKernelGGL(split_dsa_q_kv8_kernel<float>, grid, dim3(256), 0, stream, static_cast<const float *>(qkv),
                            static_cast<float *>(q_out), static_cast<float *>(verify_kv_out), T, q_dim, kv_dim);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "split_dsa_q_kv8 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "split_dsa_q_kv8 launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

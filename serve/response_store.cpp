@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -89,4 +89,4 @@ size_t ResponseStore::bytes() const {
     return current_bytes_;
 }
 
-}  // namespace strix
+}  // namespace faf

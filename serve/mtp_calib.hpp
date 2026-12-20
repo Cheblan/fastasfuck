@@ -9,7 +9,7 @@
 #include <vector>
 #include "serve/json.hpp"
 
-namespace strix {
+namespace faf {
 
 struct MtpHardwareProfile {
     float draft_step_ms = 1.64f;            // solo draft latency (m = 1)
@@ -199,4 +199,4 @@ private:
     uint64_t updates_total_ = 0;
 };
 
-} // namespace strix
+} // namespace faf

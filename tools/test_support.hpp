@@ -18,7 +18,7 @@
 #include <unistd.h>
 #include <vector>
 
-namespace strix::test_support {
+namespace faf::test_support {
 
 struct TempDir {
     std::string path;
@@ -151,7 +151,7 @@ inline std::string write_synthetic_tokenizer(const std::string &prefix,
     const std::string path = "/tmp/" + prefix + "_tok_" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json";
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    STRIX_CHECK(f.good(), "failed to write synthetic tokenizer to ", path);
+    FAF_CHECK(f.good(), "failed to write synthetic tokenizer to ", path);
     f << root.dump();
     f.close();
     return path;
@@ -189,7 +189,7 @@ public:
 
     std::vector<float> forward(const std::vector<int32_t> &ids, int64_t n_logits) override {
         for (int32_t id : ids) {
-            STRIX_CHECK(id >= 0 && id < vocab_, "ScriptedBackend: invalid token id ", id);
+            FAF_CHECK(id >= 0 && id < vocab_, "ScriptedBackend: invalid token id ", id);
             ctx_.push_back(id);
         }
         {
@@ -229,8 +229,8 @@ public:
     }
     bool can_restore_snapshot(int slot) const override { return snaps_.count(slot) != 0; }
     void restore_snapshot(int slot) override { ctx_ = snaps_.at(slot); }
-    void export_snapshot(int, HostBuffer &, int64_t) override { STRIX_FAIL("no export"); }
-    void import_state(const HostBuffer &, int64_t, int64_t) override { STRIX_FAIL("no import"); }
+    void export_snapshot(int, HostBuffer &, int64_t) override { FAF_FAIL("no export"); }
+    void import_state(const HostBuffer &, int64_t, int64_t) override { FAF_FAIL("no import"); }
     std::string state_fingerprint() const override { return "scripted-fake"; }
     std::string describe() const override { return "scripted fake backend"; }
 
@@ -279,4 +279,4 @@ inline std::vector<SseEvent> parse_sse(const std::string &body) {
     return out;
 }
 
-}  // namespace strix::test_support
+}  // namespace faf::test_support

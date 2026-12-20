@@ -7,7 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -63,7 +63,7 @@ void launch_rmsnorm_zc(const char *op, const void *x, const float *w, void *out,
             rmsnorm_zc_kernel<uint16_t><<<grid, block, 0, stream>>>(static_cast<const uint16_t *>(x), w,
                                                                     static_cast<uint16_t *>(out), d, groups, eps);
             break;
-        default: STRIX_FAIL(op, ": unsupported activation dtype ", (int)act);
+        default: FAF_FAIL(op, ": unsupported activation dtype ", (int)act);
     }
 }
 
@@ -142,11 +142,11 @@ bool gated_d128_fits(const void *x, const void *z, const float *w, const void *o
 }
 
 void check_common(const char *op, const void *x, const float *w, const void *out, int64_t rows, int64_t d, float eps) {
-    STRIX_CHECK(x != nullptr && w != nullptr && out != nullptr, op, ": null pointer (x=", x, ", w=", w, ", out=", out,
+    FAF_CHECK(x != nullptr && w != nullptr && out != nullptr, op, ": null pointer (x=", x, ", w=", w, ", out=", out,
                 ")");
-    STRIX_CHECK(rows >= 1 && rows <= kMaxRows, op, ": rows = ", rows, ", expected 1..", kMaxRows);
-    STRIX_CHECK(d >= 1 && d <= kMaxRowLen, op, ": d = ", d, ", expected 1..", kMaxRowLen);
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, op, ": eps must be finite and > 0, got ", eps);
+    FAF_CHECK(rows >= 1 && rows <= kMaxRows, op, ": rows = ", rows, ", expected 1..", kMaxRows);
+    FAF_CHECK(d >= 1 && d <= kMaxRowLen, op, ": d = ", d, ", expected 1..", kMaxRowLen);
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, op, ": eps must be finite and > 0, got ", eps);
 }
 
 }  // namespace
@@ -155,38 +155,38 @@ void rmsnorm_zc(const void *x, const float *w, void *out, int64_t rows, int64_t 
                 hipStream_t stream) {
     check_common("rmsnorm_zc", x, w, out, rows, d, eps);
     launch_rmsnorm_zc("rmsnorm_zc", x, w, out, rows, d, 1, eps, act, stream);
-    STRIX_HIP_CHECK_LAUNCH("rmsnorm_zc ", act_name(act), " rows=", rows, " d=", d);
+    FAF_HIP_CHECK_LAUNCH("rmsnorm_zc ", act_name(act), " rows=", rows, " d=", d);
 }
 
 void group_rmsnorm_zc(const void *x, const float *w, void *out, int64_t tokens, int64_t groups, int64_t d, float eps,
                       Act act, hipStream_t stream) {
-    STRIX_CHECK(groups >= 1 && groups <= kMaxGroups, "group_rmsnorm_zc: groups = ", groups, ", expected 1..",
+    FAF_CHECK(groups >= 1 && groups <= kMaxGroups, "group_rmsnorm_zc: groups = ", groups, ", expected 1..",
                 kMaxGroups);
-    STRIX_CHECK(tokens >= 1 && tokens <= kMaxRows / groups, "group_rmsnorm_zc: tokens = ", tokens, ", expected 1..",
+    FAF_CHECK(tokens >= 1 && tokens <= kMaxRows / groups, "group_rmsnorm_zc: tokens = ", tokens, ", expected 1..",
                 kMaxRows / groups, " (tokens * groups = rows must fit the grid)");
     // rows/d/eps/pointers: the same limits as rmsnorm_zc, on the [tokens * groups, d] view.
     check_common("group_rmsnorm_zc", x, w, out, tokens * groups, d, eps);
     launch_rmsnorm_zc("group_rmsnorm_zc", x, w, out, tokens * groups, d, (int)groups, eps, act, stream);
-    STRIX_HIP_CHECK_LAUNCH("group_rmsnorm_zc ", act_name(act), " tokens=", tokens, " groups=", groups, " d=", d);
+    FAF_HIP_CHECK_LAUNCH("group_rmsnorm_zc ", act_name(act), " tokens=", tokens, " groups=", groups, " d=", d);
 }
 
 void rmsnorm_gated(const void *x, const void *z, const float *w, void *out, int64_t rows, int64_t d, float eps,
                    GateAct gate, Act act, hipStream_t stream, int64_t z_heads, int64_t z_token_stride) {
     check_common("rmsnorm_gated", x, w, out, rows, d, eps);
-    STRIX_CHECK(z != nullptr, "rmsnorm_gated: gate z is null");
-    STRIX_CHECK(z_heads >= 0 && (z_heads == 0 || (rows % z_heads == 0 && z_token_stride >= z_heads * d)),
+    FAF_CHECK(z != nullptr, "rmsnorm_gated: gate z is null");
+    FAF_CHECK(z_heads >= 0 && (z_heads == 0 || (rows % z_heads == 0 && z_token_stride >= z_heads * d)),
                 "rmsnorm_gated: z layout z_heads = ", z_heads, ", z_token_stride = ", z_token_stride, " for rows = ", rows,
                 ", d = ", d, " (expected z_heads 0, or dividing rows with a token stride >= z_heads * d)");
-    STRIX_CHECK(gate == GateAct::Sigmoid, "rmsnorm_gated: unknown gate activation ", (int)gate);
+    FAF_CHECK(gate == GateAct::Sigmoid, "rmsnorm_gated: unknown gate activation ", (int)gate);
     if (gated_d128_fits(x, z, w, out, d, act, z_heads, z_token_stride)) {
-        STRIX_CHECK(device_warp_size(kGatedRows * 32) == 32, "rmsnorm_gated: the d128 kernel needs wave32, the device "
+        FAF_CHECK(device_warp_size(kGatedRows * 32) == 32, "rmsnorm_gated: the d128 kernel needs wave32, the device "
                     "runs wave", device_warp_size(kGatedRows * 32));
         dim3 grid((unsigned)((rows + kGatedRows - 1) / kGatedRows)), block(kGatedRows * 32);
         rmsnorm_gated_d128_kernel<<<grid, block, 0, stream>>>(static_cast<const uint16_t *>(x),
                                                               static_cast<const uint16_t *>(z), w,
                                                               static_cast<uint16_t *>(out), rows, eps, z_heads,
                                                               z_token_stride);
-        STRIX_HIP_CHECK_LAUNCH("rmsnorm_gated d128 sigmoid rows=", rows);
+        FAF_HIP_CHECK_LAUNCH("rmsnorm_gated d128 sigmoid rows=", rows);
         return;
     }
     dim3 grid((unsigned)rows), block(kThreads);
@@ -202,9 +202,9 @@ void rmsnorm_gated(const void *x, const void *z, const float *w, void *out, int6
                                                                        static_cast<uint16_t *>(out), d, eps,
                                                                        z_heads, z_token_stride);
             break;
-        default: STRIX_FAIL("rmsnorm_gated: unsupported activation dtype ", (int)act);
+        default: FAF_FAIL("rmsnorm_gated: unsupported activation dtype ", (int)act);
     }
-    STRIX_HIP_CHECK_LAUNCH("rmsnorm_gated sigmoid ", act_name(act), " rows=", rows, " d=", d);
+    FAF_HIP_CHECK_LAUNCH("rmsnorm_gated sigmoid ", act_name(act), " rows=", rows, " d=", d);
 }
 
 namespace {
@@ -432,7 +432,7 @@ void rmsnorm_standard(const void *x, const float *w, void *out, int64_t rows, in
         hipLaunchKernelGGL(rmsnorm_standard_kernel<float>, dim3((unsigned)rows), dim3(256), 0, stream,
                            static_cast<const float *>(x), w, static_cast<float *>(out), rows, D, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "rmsnorm_standard launch");
+    FAF_HIP_CHECK(hipGetLastError(), "rmsnorm_standard launch");
 }
 
 void rmsnorm_pair_concat(const void *a, const float *wa, const void *b, const float *wb, void *out, int64_t rows,
@@ -448,7 +448,7 @@ void rmsnorm_pair_concat(const void *a, const float *wa, const void *b, const fl
                            static_cast<const float *>(a), wa, static_cast<const float *>(b), wb,
                            static_cast<float *>(out), rows, D, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "rmsnorm_pair_concat launch");
+    FAF_HIP_CHECK(hipGetLastError(), "rmsnorm_pair_concat launch");
 }
 
 void rmsnorm_dual(const void *x, const float *w1, const float *w2, void *out1, void *out2, int64_t rows, int64_t D,
@@ -463,7 +463,7 @@ void rmsnorm_dual(const void *x, const float *w1, const float *w2, void *out1, v
                            static_cast<const float *>(x), w1, w2, static_cast<float *>(out1),
                            static_cast<float *>(out2), rows, D, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "rmsnorm_dual launch");
+    FAF_HIP_CHECK(hipGetLastError(), "rmsnorm_dual launch");
 }
 
 void residual_add_rmsnorm_inplace(void *x, const void *y, const float *w, void *norm_out, int64_t rows, int64_t D,
@@ -478,7 +478,7 @@ void residual_add_rmsnorm_inplace(void *x, const void *y, const float *w, void *
                            stream, static_cast<float *>(x), static_cast<const float *>(y), w,
                            static_cast<float *>(norm_out), rows, D, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "residual_add_rmsnorm_inplace launch");
+    FAF_HIP_CHECK(hipGetLastError(), "residual_add_rmsnorm_inplace launch");
 }
 
 void residual_add3_rmsnorm_dup(const void *a, const void *b, const void *c, const float *w, void *out1, void *out2,
@@ -495,7 +495,7 @@ void residual_add3_rmsnorm_dup(const void *a, const void *b, const void *c, cons
                            static_cast<const float *>(c), w, static_cast<float *>(out1), static_cast<float *>(out2),
                            rows, D, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "residual_add3_rmsnorm_dup launch");
+    FAF_HIP_CHECK(hipGetLastError(), "residual_add3_rmsnorm_dup launch");
 }
 
 void layernorm_f32(const void *x, const float *w, const float *b, void *out, int64_t T, int64_t D, float eps,
@@ -514,7 +514,7 @@ void layernorm_f32(const void *x, const float *w, const float *b, void *out, int
         hipLaunchKernelGGL((layernorm_kernel<float, float>), dim3((unsigned)T), dim3(256), 0, stream,
                            static_cast<const float *>(x), w, b, static_cast<float *>(out), T, D, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "layernorm_f32 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "layernorm_f32 launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

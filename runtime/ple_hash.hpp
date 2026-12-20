@@ -7,7 +7,7 @@
 #include <array>
 #include <cstdint>
 
-namespace strix {
+namespace faf {
 
 // From the checkpoint's ple.ple_embedding buffers (never recomputed): the per-position multipliers, and per
 // head (order-2 heads 0..7, then order-3 heads 8..15) the prime vocab size and the row offset.
@@ -36,4 +36,4 @@ struct PleHistory {
 // = XOR over k < n of s_k * M_k (64-bit wrap-around), row = (hash mod vocab_j, non-negative) + offset_j.
 void ple_ngram_ids(const PleHashParams &p, const int64_t *ids, int64_t T, PleHistory &hist, int64_t *out);
 
-}  // namespace strix
+}  // namespace faf

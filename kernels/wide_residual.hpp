@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Mix S residual streams with sigmoid(read_logit) and apply RMSNorm:
 //   mix[t, d] = sum_s round_act(sigmoid(read_logit[s])) * streams[t, s, d]
@@ -43,4 +43,4 @@ void fwht128_out_wide_residual_write(void *streams, const float *y_rot, const fl
                                      const float *ablit_r = nullptr, float ablit_w = 0.0f,
                                      bool ablit_pos_only = true, int ablit_rank = 1);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

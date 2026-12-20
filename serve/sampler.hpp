@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 struct SamplingParams {
     double temperature = 1.0;         // >= 0
@@ -210,4 +210,4 @@ private:
     TruncDist trunc_dist_row(const float *x) const;
 };
 
-}  // namespace strix
+}  // namespace faf

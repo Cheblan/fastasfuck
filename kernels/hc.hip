@@ -8,7 +8,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -490,18 +490,18 @@ struct QArrays {
 };
 
 void check_weight(const char *fn, const QArrays &w, int bits) {
-    STRIX_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null Q", bits,
+    FAF_CHECK(w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn, ": null Q", bits,
                 " weight pointer (q=", (const void *)w.q, ", scale=", w.scale, ", min=", w.minv, ")");
-    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
-    STRIX_CHECK(w.K >= w.G && w.K % w.G == 0, fn, ": K = ", w.K, " must be a positive multiple of group size ", w.G);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
+    FAF_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    FAF_CHECK(w.K >= w.G && w.K % w.G == 0, fn, ": K = ", w.K, " must be a positive multiple of group size ", w.G);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0, fn, ": code array ", (const void *)w.q,
                 " must be 16-byte aligned for vector loads");
 }
 
 void check_shape(const char *fn, int64_t T, int64_t H, int64_t d) {
-    STRIX_CHECK(H == kH, fn, ": H = ", H, " streams, only ", kH, " (qwen4_exp) is supported");
-    STRIX_CHECK(T >= 1 && T <= kMaxTokens, fn, ": T = ", T, " tokens, expected 1..", kMaxTokens);
-    STRIX_CHECK(d >= kChunk && d <= kMaxD && d % kChunk == 0, fn, ": d = ", d, ", expected a multiple of ", kChunk,
+    FAF_CHECK(H == kH, fn, ": H = ", H, " streams, only ", kH, " (qwen4_exp) is supported");
+    FAF_CHECK(T >= 1 && T <= kMaxTokens, fn, ": T = ", T, " tokens, expected 1..", kMaxTokens);
+    FAF_CHECK(d >= kChunk && d <= kMaxD && d % kChunk == 0, fn, ": d = ", d, ", expected a multiple of ", kChunk,
                 " in ", kChunk, "..", kMaxD);
 }
 
@@ -512,16 +512,16 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
     check_shape(fn, T, H, d);
     check_weight(fn, w, BITS);
     act_elem_size(fn, act);
-    STRIX_CHECK(x != nullptr && h != nullptr && inv != nullptr, fn, ": null pointer (x=", x, ", h=", (void *)h,
+    FAF_CHECK(x != nullptr && h != nullptr && inv != nullptr, fn, ": null pointer (x=", x, ", h=", (void *)h,
                 ", inv=", (void *)inv, ")");
-    STRIX_CHECK(inject == (w_in != nullptr), fn, ": w_in must be given exactly when inject (inject=", inject,
+    FAF_CHECK(inject == (w_in != nullptr), fn, ": w_in must be given exactly when inject (inject=", inject,
                 ", w_in=", (void *)w_in, ")");
-    STRIX_CHECK(r >= 1 && r <= kMaxR, fn, ": r = ", r, ", expected 1..", kMaxR);
-    STRIX_CHECK(w.K == H * d, fn, ": weight K = ", w.K, " != H*d = ", H * d);
+    FAF_CHECK(r >= 1 && r <= kMaxR, fn, ": r = ", r, ", expected 1..", kMaxR);
+    FAF_CHECK(w.K == H * d, fn, ": weight K = ", w.K, " != H*d = ", H * d);
     const int64_t R = r + (inject ? H : 0);
-    STRIX_CHECK(w.N == R, fn, ": weight has ", w.N, " rows, expected r", inject ? " + H" : "", " = ", R);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned");
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
+    FAF_CHECK(w.N == R, fn, ": weight has ", w.N, " rows, expected r", inject ? " + H" : "", " = ", R);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0, fn, ": x ", x, " must be 16-byte aligned");
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
     const int waves = kThreads / device_warp_size(kThreads);
     if (ks_override <= 0 && T >= 1 && device_warp_size(kThreads) == 32) {
         const int MT_down = (T == 1) ? 1 : (T <= 8 ? 2 : 6);
@@ -535,59 +535,59 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
                 hc_inv_exact_kernel<uint16_t><<<(unsigned)T, 32, 0, stream>>>(static_cast<const uint16_t *>(x), w.K, d,
                                                                               eps, inv);
         }
-#define STRIX_HC_DOWN_MT_CALL(TT, G, MTV, P16V, CINV) \
+#define FAF_HC_DOWN_MT_CALL(TT, G, MTV, P16V, CINV) \
     hc_down_mt_kernel<TT, G, BITS, MTV, P16V, CINV><<<grid_mt, block_mt, 0, stream>>>( \
         static_cast<const TT *>(x), w.q, w.scale, w.minv, R, w.K, d, (int)r, eps, T, h, w_in, inv)
-#define STRIX_HC_DOWN_MT_DISPATCH(TT, G, P16V) \
-    if (T == 1) STRIX_HC_DOWN_MT_CALL(TT, G, 1, P16V, true); \
-    else if (T <= 8) STRIX_HC_DOWN_MT_CALL(TT, G, 2, P16V, true); \
-    else STRIX_HC_DOWN_MT_CALL(TT, G, 6, P16V, false)
-#define STRIX_HC_DOWN_MT_G(TT, P16V) \
+#define FAF_HC_DOWN_MT_DISPATCH(TT, G, P16V) \
+    if (T == 1) FAF_HC_DOWN_MT_CALL(TT, G, 1, P16V, true); \
+    else if (T <= 8) FAF_HC_DOWN_MT_CALL(TT, G, 2, P16V, true); \
+    else FAF_HC_DOWN_MT_CALL(TT, G, 6, P16V, false)
+#define FAF_HC_DOWN_MT_G(TT, P16V) \
     switch (w.G) { \
-        case 32: STRIX_HC_DOWN_MT_DISPATCH(TT, 32, P16V); break; \
-        case 64: STRIX_HC_DOWN_MT_DISPATCH(TT, 64, P16V); break; \
-        default: STRIX_HC_DOWN_MT_DISPATCH(TT, 128, P16V); break; \
+        case 32: FAF_HC_DOWN_MT_DISPATCH(TT, 32, P16V); break; \
+        case 64: FAF_HC_DOWN_MT_DISPATCH(TT, 64, P16V); break; \
+        default: FAF_HC_DOWN_MT_DISPATCH(TT, 128, P16V); break; \
     }
         if (w.layout == WeightLayout::Panel16) {
-            if (act == Act::F32) STRIX_HC_DOWN_MT_G(float, true) else STRIX_HC_DOWN_MT_G(uint16_t, true)
+            if (act == Act::F32) FAF_HC_DOWN_MT_G(float, true) else FAF_HC_DOWN_MT_G(uint16_t, true)
         } else {
-            if (act == Act::F32) STRIX_HC_DOWN_MT_G(float, false) else STRIX_HC_DOWN_MT_G(uint16_t, false)
+            if (act == Act::F32) FAF_HC_DOWN_MT_G(float, false) else FAF_HC_DOWN_MT_G(uint16_t, false)
         }
-#undef STRIX_HC_DOWN_MT_G
-#undef STRIX_HC_DOWN_MT_DISPATCH
-#undef STRIX_HC_DOWN_MT_CALL
-        STRIX_HIP_CHECK_LAUNCH(fn, " mt Q", BITS, " ", act_name(act), " T=", T, " R=", R, " K=", w.K, " G=", w.G);
+#undef FAF_HC_DOWN_MT_G
+#undef FAF_HC_DOWN_MT_DISPATCH
+#undef FAF_HC_DOWN_MT_CALL
+        FAF_HIP_CHECK_LAUNCH(fn, " mt Q", BITS, " ", act_name(act), " T=", T, " R=", R, " K=", w.K, " G=", w.G);
         return;
     }
     const int KS = ks_override > 0 ? ks_override : split_k(T);
-    STRIX_CHECK(waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
+    FAF_CHECK(waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
     const int RW = rows_per_wave(T);
     const int64_t rows_per_block = waves / KS * RW;
     dim3 grid((unsigned)((R + rows_per_block - 1) / rows_per_block), (unsigned)T), block(kThreads);
-#define STRIX_HC_DOWN_RW(TT, G, RWV, P16V)                                                                        \
+#define FAF_HC_DOWN_RW(TT, G, RWV, P16V)                                                                        \
     hc_down_kernel<TT, G, RWV, BITS, P16V><<<grid, block, 0, stream>>>(static_cast<const TT *>(x), w.q, w.scale,  \
                                                                        w.minv, R, w.K, d, (int)r, eps, KS, h,     \
                                                                        w_in, inv)
-#define STRIX_HC_DOWN(TT, G, P16V)                                                              \
+#define FAF_HC_DOWN(TT, G, P16V)                                                              \
     switch (RW) {                                                                               \
-        case 1: STRIX_HC_DOWN_RW(TT, G, 1, P16V); break;                                        \
-        default: STRIX_HC_DOWN_RW(TT, G, 2, P16V); break;                                       \
+        case 1: FAF_HC_DOWN_RW(TT, G, 1, P16V); break;                                        \
+        default: FAF_HC_DOWN_RW(TT, G, 2, P16V); break;                                       \
     }
-#define STRIX_HC_DOWN_G(TT, P16V)                                                               \
+#define FAF_HC_DOWN_G(TT, P16V)                                                               \
     switch (w.G) {                                                                              \
-        case 32: STRIX_HC_DOWN(TT, 32, P16V); break;                                            \
-        case 64: STRIX_HC_DOWN(TT, 64, P16V); break;                                            \
-        default: STRIX_HC_DOWN(TT, 128, P16V); break;                                           \
+        case 32: FAF_HC_DOWN(TT, 32, P16V); break;                                            \
+        case 64: FAF_HC_DOWN(TT, 64, P16V); break;                                            \
+        default: FAF_HC_DOWN(TT, 128, P16V); break;                                           \
     }
     if (w.layout == WeightLayout::Panel16) {
-        if (act == Act::F32) STRIX_HC_DOWN_G(float, true) else STRIX_HC_DOWN_G(uint16_t, true)
+        if (act == Act::F32) FAF_HC_DOWN_G(float, true) else FAF_HC_DOWN_G(uint16_t, true)
     } else {
-        if (act == Act::F32) STRIX_HC_DOWN_G(float, false) else STRIX_HC_DOWN_G(uint16_t, false)
+        if (act == Act::F32) FAF_HC_DOWN_G(float, false) else FAF_HC_DOWN_G(uint16_t, false)
     }
-#undef STRIX_HC_DOWN_G
-#undef STRIX_HC_DOWN
-#undef STRIX_HC_DOWN_RW
-    STRIX_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " R=", R, " K=", w.K, " G=", w.G);
+#undef FAF_HC_DOWN_G
+#undef FAF_HC_DOWN
+#undef FAF_HC_DOWN_RW
+    FAF_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " R=", R, " K=", w.K, " G=", w.G);
 }
 
 template <int BITS>
@@ -597,38 +597,38 @@ void mix_up(const float *h, const QArrays &w_up, const void *x, const float *nor
     check_shape(fn, T, H, d);
     check_weight(fn, w_up, BITS);
     const size_t es = act_elem_size(fn, act);
-    STRIX_CHECK(h != nullptr && x != nullptr && norm_w != nullptr && inv != nullptr && u != nullptr, fn,
+    FAF_CHECK(h != nullptr && x != nullptr && norm_w != nullptr && inv != nullptr && u != nullptr, fn,
                 ": null pointer (h=", (const void *)h, ", x=", x, ", norm_w=", (const void *)norm_w,
                 ", inv=", (const void *)inv, ", u=", u, ")");
-    STRIX_CHECK(w_up.N == H * d, fn, ": W_up has ", w_up.N, " rows, expected H*d = ", H * d);
-    STRIX_CHECK(w_up.K >= kChunk && w_up.K <= kMaxR && w_up.K % kChunk == 0, fn, ": W_up K (the rank r) = ", w_up.K,
+    FAF_CHECK(w_up.N == H * d, fn, ": W_up has ", w_up.N, " rows, expected H*d = ", H * d);
+    FAF_CHECK(w_up.K >= kChunk && w_up.K <= kMaxR && w_up.K % kChunk == 0, fn, ": W_up K (the rank r) = ", w_up.K,
                 ", expected a multiple of ", kChunk, " up to ", kMaxR);
-    STRIX_CHECK(!buffers_overlap(u, (size_t)(T * d) * es, x, (size_t)(T * H * d) * es), fn,
+    FAF_CHECK(!buffers_overlap(u, (size_t)(T * d) * es, x, (size_t)(T * H * d) * es), fn,
                 ": u overlaps the streams x");
     const int MT = tokens_per_block(T);
     dim3 grid((unsigned)((d + kUpJ - 1) / kUpJ), (unsigned)((T + MT - 1) / MT)), block(kThreads);
-#define STRIX_HC_UP_MT(TT, G, MTV)                                                                                 \
+#define FAF_HC_UP_MT(TT, G, MTV)                                                                                 \
     hc_up_kernel<TT, G, BITS, MTV><<<grid, block, 0, stream>>>(h, w_up.q, w_up.scale, w_up.minv,                   \
                                                               static_cast<const TT *>(x), norm_w, inv, d,           \
                                                               (int)w_up.K, T, static_cast<TT *>(u))
-#define STRIX_HC_UP(TT, G)                                                                      \
+#define FAF_HC_UP(TT, G)                                                                      \
     switch (MT) {                                                                               \
-        case 1: STRIX_HC_UP_MT(TT, G, 1); break;                                                \
-        case 2: STRIX_HC_UP_MT(TT, G, 2); break;                                                \
-        case 4: STRIX_HC_UP_MT(TT, G, 4); break;                                                \
-        default: STRIX_HC_UP_MT(TT, G, 6); break;                                               \
+        case 1: FAF_HC_UP_MT(TT, G, 1); break;                                                \
+        case 2: FAF_HC_UP_MT(TT, G, 2); break;                                                \
+        case 4: FAF_HC_UP_MT(TT, G, 4); break;                                                \
+        default: FAF_HC_UP_MT(TT, G, 6); break;                                               \
     }
-#define STRIX_HC_UP_G(TT)                                                                       \
+#define FAF_HC_UP_G(TT)                                                                       \
     switch (w_up.G) {                                                                           \
-        case 32: STRIX_HC_UP(TT, 32); break;                                                    \
-        case 64: STRIX_HC_UP(TT, 64); break;                                                    \
-        default: STRIX_HC_UP(TT, 128); break;                                                   \
+        case 32: FAF_HC_UP(TT, 32); break;                                                    \
+        case 64: FAF_HC_UP(TT, 64); break;                                                    \
+        default: FAF_HC_UP(TT, 128); break;                                                   \
     }
-    if (act == Act::F32) STRIX_HC_UP_G(float) else STRIX_HC_UP_G(uint16_t)
-#undef STRIX_HC_UP_G
-#undef STRIX_HC_UP
-#undef STRIX_HC_UP_MT
-    STRIX_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " d=", d, " r=", w_up.K, " G=", w_up.G,
+    if (act == Act::F32) FAF_HC_UP_G(float) else FAF_HC_UP_G(uint16_t)
+#undef FAF_HC_UP_G
+#undef FAF_HC_UP
+#undef FAF_HC_UP_MT
+    FAF_HIP_CHECK_LAUNCH(fn, " Q", BITS, " ", act_name(act), " T=", T, " d=", d, " r=", w_up.K, " G=", w_up.G,
                            " MT=", MT);
 }
 
@@ -657,9 +657,9 @@ void hc_inject(void *x, const float *w_in, const void *y, int64_t T, int64_t H, 
     const char *fn = "hc_inject";
     check_shape(fn, T, H, d);
     const size_t es = act_elem_size(fn, act);
-    STRIX_CHECK(x != nullptr && w_in != nullptr && y != nullptr, fn, ": null pointer (x=", x, ", w_in=",
+    FAF_CHECK(x != nullptr && w_in != nullptr && y != nullptr, fn, ": null pointer (x=", x, ", w_in=",
                 (const void *)w_in, ", y=", y, ")");
-    STRIX_CHECK(!buffers_overlap(x, (size_t)(T * H * d) * es, y, (size_t)(T * d) * es), fn,
+    FAF_CHECK(!buffers_overlap(x, (size_t)(T * H * d) * es, y, (size_t)(T * d) * es), fn,
                 ": y overlaps the streams x");
     const int64_t n_rows = T * H;
     const unsigned grid_x = (unsigned)((d + kThreads - 1) / kThreads);
@@ -671,7 +671,7 @@ void hc_inject(void *x, const float *w_in, const void *y, int64_t T, int64_t H, 
     else
         hc_inject_kernel<uint16_t><<<grid, kThreads, 0, stream>>>(static_cast<uint16_t *>(x), w_in,
                                                                   static_cast<const uint16_t *>(y), n_rows, d);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " d=", d);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " d=", d);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

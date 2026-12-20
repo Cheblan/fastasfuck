@@ -21,7 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix::runtime {
+namespace faf::runtime {
 
 struct KvPoolSpec {
     int n_attn_layers = 0;
@@ -148,4 +148,4 @@ private:
     int32_t find_page_locked(uint64_t h, int32_t page_idx, const int32_t *tokens) const;
 };
 
-}  // namespace strix::runtime
+}  // namespace faf::runtime

@@ -19,7 +19,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 struct Ht4DeviceView {
     const uint8_t *q = nullptr;  // [N/16, K/16, 128] bytes, 16-byte aligned
@@ -113,4 +113,4 @@ void linear_ht4_clamped_relu2_rot_from_rot(const uint16_t *x_rot_f16, const Ht4D
 // Verification helper: write all 65536 ht4_codebook_f16_bits values on device.
 void ht4_dump_codebook_f16(uint16_t *out65536, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

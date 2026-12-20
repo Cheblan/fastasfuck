@@ -6,7 +6,7 @@
 #include <climits>
 #include <cmath>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -125,7 +125,7 @@ int64_t groups_of(int64_t n) { return (n + kGroup - 1) / kGroup; }
 }  // namespace
 
 size_t logits_topk_workspace_bytes(int64_t rows, int64_t n_valid) {
-    STRIX_CHECK(rows >= 1 && n_valid >= 1 && n_valid <= kLogitsTopkMaxValid, "logits_topk_workspace_bytes: rows = ",
+    FAF_CHECK(rows >= 1 && n_valid >= 1 && n_valid <= kLogitsTopkMaxValid, "logits_topk_workspace_bytes: rows = ",
                 rows, ", n_valid = ", n_valid, " (expected rows >= 1, n_valid 1..", kLogitsTopkMaxValid, ")");
     const int64_t g1 = groups_of(n_valid);
     // Two ping-pong candidate buffers (level 1's output is the largest), then the level-1 NaN flags.
@@ -135,27 +135,27 @@ size_t logits_topk_workspace_bytes(int64_t rows, int64_t n_valid) {
 void logits_topk(const float *logits, int64_t rows, int64_t ld, int64_t n_valid, LogitCand *out, uint32_t *nan,
                  void *workspace, size_t workspace_bytes, hipStream_t stream, const uint32_t *mask, int64_t mask_words) {
     const char *fn = "logits_topk";
-    STRIX_CHECK(logits && out && nan && workspace, fn, ": null pointer (logits=", (const void *)logits, ", out=",
+    FAF_CHECK(logits && out && nan && workspace, fn, ": null pointer (logits=", (const void *)logits, ", out=",
                 (void *)out, ", nan=", (void *)nan, ", workspace=", workspace, ")");
-    STRIX_CHECK(rows >= 1 && rows <= 65535, fn, ": rows = ", rows, ", expected 1..65535");
-    STRIX_CHECK(n_valid >= 1 && n_valid <= kLogitsTopkMaxValid, fn, ": n_valid = ", n_valid, ", expected 1..",
+    FAF_CHECK(rows >= 1 && rows <= 65535, fn, ": rows = ", rows, ", expected 1..65535");
+    FAF_CHECK(n_valid >= 1 && n_valid <= kLogitsTopkMaxValid, fn, ": n_valid = ", n_valid, ", expected 1..",
                 kLogitsTopkMaxValid);
-    STRIX_CHECK(ld >= n_valid, fn, ": row stride ld = ", ld, " < n_valid = ", n_valid);
-    STRIX_CHECK(workspace_bytes >= logits_topk_workspace_bytes(rows, n_valid), fn, ": workspace ", workspace_bytes,
+    FAF_CHECK(ld >= n_valid, fn, ": row stride ld = ", ld, " < n_valid = ", n_valid);
+    FAF_CHECK(workspace_bytes >= logits_topk_workspace_bytes(rows, n_valid), fn, ": workspace ", workspace_bytes,
                 " bytes, need ", logits_topk_workspace_bytes(rows, n_valid), " for ", rows, " rows of ", n_valid);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(workspace) % 8 == 0, fn, ": workspace must be 8-byte aligned");
+    FAF_CHECK(reinterpret_cast<uintptr_t>(workspace) % 8 == 0, fn, ": workspace must be 8-byte aligned");
     if (mask != nullptr) {
-        STRIX_CHECK(mask_words >= (n_valid + 31) / 32, fn, ": mask_words = ", mask_words, " per row covers ",
+        FAF_CHECK(mask_words >= (n_valid + 31) / 32, fn, ": mask_words = ", mask_words, " per row covers ",
                     mask_words * 32, " ids, need ", (n_valid + 31) / 32, " words for n_valid = ", n_valid);
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(mask) % 4 == 0, fn, ": mask must be 4-byte aligned");
+        FAF_CHECK(reinterpret_cast<uintptr_t>(mask) % 4 == 0, fn, ": mask must be 4-byte aligned");
     } else {
-        STRIX_CHECK(mask_words == 0, fn, ": mask_words = ", mask_words, " without a mask (pass 0 when mask is null)");
+        FAF_CHECK(mask_words == 0, fn, ": mask_words = ", mask_words, " without a mask (pass 0 when mask is null)");
     }
     {  // out is written while the workspace still holds the partial candidates
         const uintptr_t out_b = reinterpret_cast<uintptr_t>(out),
                         out_e = out_b + (size_t)rows * kLogitCands * sizeof(LogitCand);
         const uintptr_t ws_b = reinterpret_cast<uintptr_t>(workspace), ws_e = ws_b + workspace_bytes;
-        STRIX_CHECK(out_e <= ws_b || ws_e <= out_b, fn, ": out [", (void *)out, ", +", out_e - out_b, " B) overlaps the workspace [",
+        FAF_CHECK(out_e <= ws_b || ws_e <= out_b, fn, ": out [", (void *)out, ", +", out_e - out_b, " B) overlaps the workspace [",
                     workspace, ", +", workspace_bytes, " B)");
     }
     const int64_t g1 = groups_of(n_valid);
@@ -171,15 +171,15 @@ void logits_topk(const float *logits, int64_t rows, int64_t ld, int64_t n_valid,
         reduce_kernel<true, false><<<dim3((unsigned)g1, (unsigned)rows), kThreads, 0, stream>>>(
             logits, ld, (int)n_valid, nullptr, 0, (int)g1, cur, nan1, nullptr, 0, g1 == 1 ? nan : nullptr, nullptr, 0);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " level 1 rows=", rows, " n_valid=", n_valid, mask != nullptr ? " masked" : "");
+    FAF_HIP_CHECK_LAUNCH(fn, " level 1 rows=", rows, " n_valid=", n_valid, mask != nullptr ? " masked" : "");
     for (int64_t groups = g1, level = 2; groups > 1; ++level) {
         const int64_t n_in = groups * kLogitCands, next = groups_of(n_in);
         LogitCand *dst = next == 1 ? out : (cur == buf0 ? buf1 : buf0);
         reduce_kernel<false, false><<<dim3((unsigned)next, (unsigned)rows), kThreads, 0, stream>>>(
             logits, ld, 0, cur, (int)n_in, (int)next, dst, nullptr, nan1, (int)g1, next == 1 ? nan : nullptr, nullptr, 0);
-        STRIX_HIP_CHECK_LAUNCH(fn, " level ", level, " rows=", rows, " candidates=", n_in);
+        FAF_HIP_CHECK_LAUNCH(fn, " level ", level, " rows=", rows, " candidates=", n_in);
         cur = dst, groups = next;
     }
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

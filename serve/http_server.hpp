@@ -23,7 +23,7 @@ class Server;
 struct Request;
 }
 
-namespace strix {
+namespace faf {
 
 struct ResponsesRequest;
 
@@ -105,4 +105,4 @@ private:
                                            int64_t &prefix_len, std::vector<StoredImage> &session_images);
 };
 
-}  // namespace strix
+}  // namespace faf

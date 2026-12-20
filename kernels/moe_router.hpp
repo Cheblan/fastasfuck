@@ -28,7 +28,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // logits: token m's E router logits at logits[m * ld .. m * ld + E) (ld >= E,
 // so they can sit in a merged projection's output), F32 or BF16 (act).
@@ -75,4 +75,4 @@ void linear_bf16w_moe_router(const uint16_t *x, const uint16_t *w, float *logits
 void sigmoid_bias_router_topk(const float *logits, const float *bias, int32_t *topk_ids, float *topk_weights,
                               int64_t T, int64_t E, int64_t K, float routed_scale, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

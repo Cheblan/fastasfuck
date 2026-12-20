@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -30,14 +30,14 @@ __global__ void __launch_bounds__(kThreads) swiglu_bf16(const uint16_t *gu, uint
 }  // namespace
 
 void swiglu(const void *gu, void *h, int64_t rows, int64_t I, Act act, hipStream_t stream) {
-    STRIX_CHECK(gu != nullptr && h != nullptr, "swiglu: null pointer (gu=", gu, ", h=", h, ")");
-    STRIX_CHECK(rows >= 1 && I >= 1, "swiglu: rows = ", rows, ", I = ", I, ", both must be >= 1");
-    STRIX_CHECK(rows <= kMaxElems / I / 2, "swiglu: rows * 2I = ", rows, " * ", 2 * I, " exceeds ", kMaxElems,
+    FAF_CHECK(gu != nullptr && h != nullptr, "swiglu: null pointer (gu=", gu, ", h=", h, ")");
+    FAF_CHECK(rows >= 1 && I >= 1, "swiglu: rows = ", rows, ", I = ", I, ", both must be >= 1");
+    FAF_CHECK(rows <= kMaxElems / I / 2, "swiglu: rows * 2I = ", rows, " * ", 2 * I, " exceeds ", kMaxElems,
                 " elements (rows/I swapped?)");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, "swiglu: unsupported activation dtype ", (int)act);
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, "swiglu: unsupported activation dtype ", (int)act);
     const int64_t es = act == Act::F32 ? 4 : 2, n = rows * I;
     auto gb = reinterpret_cast<uintptr_t>(gu), hb = reinterpret_cast<uintptr_t>(h);
-    STRIX_CHECK(hb + (uintptr_t)(n * es) <= gb || gb + (uintptr_t)(2 * n * es) <= hb, "swiglu: output h [", h, ", +",
+    FAF_CHECK(hb + (uintptr_t)(n * es) <= gb || gb + (uintptr_t)(2 * n * es) <= hb, "swiglu: output h [", h, ", +",
                 n * es, " B) overlaps input gu [", gu, ", +", 2 * n * es, " B)");
     const int64_t blocks = (n + kThreads - 1) / kThreads;
     dim3 grid((unsigned)(blocks < 65535 * 16 ? blocks : 65535 * 16)), block(kThreads);
@@ -45,7 +45,7 @@ void swiglu(const void *gu, void *h, int64_t rows, int64_t I, Act act, hipStream
         swiglu_f32<<<grid, block, 0, stream>>>(static_cast<const float *>(gu), static_cast<float *>(h), n, I);
     else
         swiglu_bf16<<<grid, block, 0, stream>>>(static_cast<const uint16_t *>(gu), static_cast<uint16_t *>(h), n, I);
-    STRIX_HIP_CHECK_LAUNCH("swiglu ", act_name(act), " rows=", rows, " I=", I);
+    FAF_HIP_CHECK_LAUNCH("swiglu ", act_name(act), " rows=", rows, " I=", I);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

@@ -3,7 +3,7 @@
 #include "runtime/qwen4moe.hpp"
 #include "serve/qwen_session_backend.hpp"
 
-namespace strix {
+namespace faf {
 
 struct Qwen4MoeTraits {
     using Model = Qwen4MoeModel;
@@ -15,4 +15,4 @@ struct Qwen4MoeTraits {
 
 using Qwen4MoeBackend = QwenSessionBackend<Qwen4MoeTraits>;
 
-}  // namespace strix
+}  // namespace faf

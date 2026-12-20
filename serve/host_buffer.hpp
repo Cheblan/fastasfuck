@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix {
+namespace faf {
 
 class HostBuffer {
 public:
@@ -40,4 +40,4 @@ private:
     size_t size_ = 0, cap_ = 0;
 };
 
-}  // namespace strix
+}  // namespace faf

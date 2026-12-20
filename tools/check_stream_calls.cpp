@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -114,7 +114,7 @@ Run run(const Tokenizer &tok, const std::vector<int32_t> &ids, const json::Value
                 r.arg_pieces.push_back(0);
                 if (in_call) r.regions.back().started = true, r.regions.back().name = e.call.name;
             } else {
-                STRIX_CHECK(!r.events.empty() && (r.events.back().kind == 'S' || r.events.back().kind == 'A'),
+                FAF_CHECK(!r.events.empty() && (r.events.back().kind == 'S' || r.events.back().kind == 'A'),
                             "ToolCallArgs outside a call");
                 push(r.events, 'A', e.text);
                 ++r.arg_pieces.back();
@@ -273,7 +273,7 @@ int main(int argc, char **argv) {
             const auto calls = tokens(tok, call + call, 0, fixed_rng);
             pair.insert(pair.end(), calls.begin(), calls.end());
             const Run adjacent = run(tok, pair, nullptr, thinking, true, {});
-            STRIX_CHECK(!adjacent.threw && adjacent.tool_calls == 2 && adjacent.regions.size() == 2 &&
+            FAF_CHECK(!adjacent.threw && adjacent.tool_calls == 2 && adjacent.regions.size() == 2 &&
                         adjacent.regions[0].closed && adjacent.regions[1].closed, "missing adjacent call");
         }
     }
@@ -333,14 +333,14 @@ int main(int argc, char **argv) {
         const std::string text = prefix + spaces + "x中!";
         for (size_t i = 0; i < text.size(); ++i) {
             const bool stopped = p.feed(tok.byte_token(static_cast<unsigned char>(text[i])), events);
-            STRIX_CHECK(stopped == (i + 1 == text.size()), "unexpected stop at ", i);
+            FAF_CHECK(stopped == (i + 1 == text.size()), "unexpected stop at ", i);
             if (trim && i + 1 == prefix.size())
-                STRIX_CHECK(events.size() == 1 && events.front().text == "a", "released held space early");
+                FAF_CHECK(events.size() == 1 && events.front().text == "a", "released held space early");
         }
         p.finish(events);
         std::string got;
         for (const auto &e : events) got += e.text;
-        STRIX_CHECK(p.stop_sequence() == "x中!" && got == (trim ? prefix : prefix + spaces),
+        FAF_CHECK(p.stop_sequence() == "x中!" && got == (trim ? prefix : prefix + spaces),
                     "wrong text or stop across token boundaries");
     }
     {  // a long string value streams in pieces

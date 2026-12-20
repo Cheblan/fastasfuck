@@ -2,7 +2,7 @@
 
 #include "formats/q_common.hpp"
 
-namespace strix {
+namespace faf {
 
 bool q4_group_size_supported(int64_t G) { return qfmt::group_size_supported(G); }
 
@@ -32,4 +32,4 @@ std::vector<float> dequantize_q4(const Q4Weight &q) {
                                    });
 }
 
-}  // namespace strix
+}  // namespace faf

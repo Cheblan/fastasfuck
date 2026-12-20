@@ -2,7 +2,7 @@
 
 #include "formats/convert_common.hpp"
 
-namespace strix {
+namespace faf {
 
 ConvertResult convert_qwen4exp(const ConvertOptions &opt) {
     detail::ConvertArchSpec spec;
@@ -14,4 +14,4 @@ ConvertResult convert_qwen4exp(const ConvertOptions &opt) {
     return detail::convert_qwen4_impl(opt, spec);
 }
 
-}  // namespace strix
+}  // namespace faf

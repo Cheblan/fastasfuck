@@ -9,7 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // Indexer head weights projection: out_f32[t, h] = dot(x[t], w_f32[h]) * scale.
 void dsa_indexer_weights_proj(const void *x, const float *w_f32, float *out_f32, int64_t T, int64_t H_idx, int64_t D,
@@ -36,4 +36,4 @@ void layernorm_f32_copy_k_idx(const void *k_in, const float *norm_w, const float
                               int64_t pos0, int64_t D, float eps, Act act, hipStream_t stream,
                               const int32_t *block_table = nullptr, int64_t page_stride_bytes = 0);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

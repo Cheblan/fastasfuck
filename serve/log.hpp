@@ -15,13 +15,13 @@
 #include "common/check.hpp"
 #include "common/log.hpp"
 
-namespace strix {
+namespace faf {
 
 namespace detail {
 
 // Inserts a comma every 3 digits: "1234567" -> "1,234,567". `digits` is plain digits; `negative` re-prepends the sign.
 inline std::string group_thousands(const std::string &digits, bool negative) {
-    STRIX_CHECK(!digits.empty() && digits.find_first_not_of("0123456789") == std::string::npos,
+    FAF_CHECK(!digits.empty() && digits.find_first_not_of("0123456789") == std::string::npos,
                 "group_thousands: not plain digits: '", digits, "'");
     std::string out = negative ? "-" : "";
     for (size_t i = 0; i < digits.size();) {
@@ -39,18 +39,18 @@ inline std::string group_thousands(const std::string &digits, bool negative) {
 inline std::string fmt_n(long long count) {
     char buf[32];
     const int n = std::snprintf(buf, sizeof buf, "%lld", count);
-    STRIX_CHECK(n > 0 && n < (int)sizeof buf, "fmt_n: formatting ", count, " failed");
+    FAF_CHECK(n > 0 && n < (int)sizeof buf, "fmt_n: formatting ", count, " failed");
     const bool neg = buf[0] == '-';
     return detail::group_thousands(neg ? buf + 1 : buf, neg);
 }
 
 // A rate: `decimals` fixed decimals, comma-grouped whole part: (1485.4, 1) -> "1,485.4".
 inline std::string fmt_rate(double value, int decimals) {
-    STRIX_CHECK(decimals >= 0 && decimals <= 9, "fmt_rate: decimals ", decimals, ", expected 0-9");
-    STRIX_CHECK(std::isfinite(value), "fmt_rate: value ", value, " isn't finite");
+    FAF_CHECK(decimals >= 0 && decimals <= 9, "fmt_rate: decimals ", decimals, ", expected 0-9");
+    FAF_CHECK(std::isfinite(value), "fmt_rate: value ", value, " isn't finite");
     char buf[512];
     const int n = std::snprintf(buf, sizeof buf, "%.*f", decimals, value);
-    STRIX_CHECK(n > 0 && n < (int)sizeof buf, "fmt_rate: formatting ", value, " failed");
+    FAF_CHECK(n > 0 && n < (int)sizeof buf, "fmt_rate: formatting ", value, " failed");
     const std::string s = buf;
     const bool neg = s[0] == '-';
     const size_t dot = s.find('.');
@@ -60,4 +60,4 @@ inline std::string fmt_rate(double value, int decimals) {
     return detail::group_thousands(whole, neg) + frac;
 }
 
-}  // namespace strix
+}  // namespace faf

@@ -28,7 +28,7 @@
 #include <set>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class GpuArbiter {
 public:
@@ -297,4 +297,4 @@ private:
     int64_t verify_rows_ = 0;  // the pending verify's rows (keep_verify keeps them all)
 };
 
-}  // namespace strix
+}  // namespace faf

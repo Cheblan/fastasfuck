@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -909,28 +909,28 @@ void qsa_block_keys(const void *raw, int64_t raw_ts, int64_t T, int64_t pos0, co
                     const MropePos &pos3, int64_t rope_delta, const int32_t *block_table, int64_t page_stride) {
     const char *fn = "qsa_block_keys";
     const size_t es = act_elem_size(fn, act);
-    STRIX_CHECK(raw && k_norm && inv_freq && block_keys && tail_out && (tail_in || pos0 % kQsaBlock == 0), fn,
+    FAF_CHECK(raw && k_norm && inv_freq && block_keys && tail_out && (tail_in || pos0 % kQsaBlock == 0), fn,
                 ": null pointer (raw=", raw, ", k_norm=", (const void *)k_norm, ", inv_freq=", (const void *)inv_freq,
                 ", block_keys=", block_keys, ", tail_in=", tail_in, ", tail_out=", tail_out, ")");
-    STRIX_CHECK(T >= 1 && pos0 >= 0 && pos0 + T <= kMaxPos, fn, ": T = ", T, ", pos0 = ", pos0, " (positions up to ",
+    FAF_CHECK(T >= 1 && pos0 >= 0 && pos0 + T <= kMaxPos, fn, ": T = ", T, ", pos0 = ", pos0, " (positions up to ",
                 kMaxPos, ")");
-    STRIX_CHECK(D >= 8 && D <= kMaxD && D % 8 == 0, fn, ": D = ", D, ", expected a multiple of 8 up to ", kMaxD);
-    STRIX_CHECK(raw_ts >= D, fn, ": raw row stride ", raw_ts, " < D = ", D);
-    STRIX_CHECK(rot_dim >= 2 && rot_dim % 2 == 0 && rot_dim <= D, fn, ": rot_dim = ", rot_dim, ", expected even, 2..", D);
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
-    STRIX_CHECK(std::isfinite(cos_sin_scale) && cos_sin_scale >= 1.0f && cos_sin_scale <= 2.0f, fn,
+    FAF_CHECK(D >= 8 && D <= kMaxD && D % 8 == 0, fn, ": D = ", D, ", expected a multiple of 8 up to ", kMaxD);
+    FAF_CHECK(raw_ts >= D, fn, ": raw row stride ", raw_ts, " < D = ", D);
+    FAF_CHECK(rot_dim >= 2 && rot_dim % 2 == 0 && rot_dim <= D, fn, ": rot_dim = ", rot_dim, ", expected even, 2..", D);
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps must be finite and > 0, got ", eps);
+    FAF_CHECK(std::isfinite(cos_sin_scale) && cos_sin_scale >= 1.0f && cos_sin_scale <= 2.0f, fn,
                 ": cos_sin_scale = ", cos_sin_scale, ", expected finite, 1..2 (YaRN's attention factor)");
     const int64_t b0 = pos0 / kQsaBlock, b1 = (pos0 + T) / kQsaBlock, nblocks = std::max<int64_t>(0, b1 - b0);
     if (block_table) {
-        STRIX_CHECK(cap_blocks == 64 && page_stride > 0, fn, ": paged mode requires cap_blocks = 64 and page_stride > 0");
+        FAF_CHECK(cap_blocks == 64 && page_stride > 0, fn, ": paged mode requires cap_blocks = 64 and page_stride > 0");
     } else {
-        STRIX_CHECK(b1 <= cap_blocks, fn, ": block ", b1 - 1, " beyond the cache's ", cap_blocks, " blocks");
+        FAF_CHECK(b1 <= cap_blocks, fn, ": block ", b1 - 1, " beyond the cache's ", cap_blocks, " blocks");
     }
-    STRIX_CHECK(tail_in == nullptr || !buffers_overlap(tail_in, (size_t)(3 * D) * es, tail_out, (size_t)(3 * D) * es),
+    FAF_CHECK(tail_in == nullptr || !buffers_overlap(tail_in, (size_t)(3 * D) * es, tail_out, (size_t)(3 * D) * es),
                 fn, ": tail_out overlaps tail_in (use two buffers: other workgroups may still read tail_in)");
     if (pos3.pos3 != nullptr) {
         const int64_t tail0 = b0 * kQsaBlock;  // the earliest position a completed block's key ropes at
-        STRIX_CHECK(pos3.base == tail0 && pos3.rows >= pos0 + T - tail0 &&
+        FAF_CHECK(pos3.base == tail0 && pos3.rows >= pos0 + T - tail0 &&
                         reinterpret_cast<uintptr_t>(pos3.pos3) % 8 == 0,
                     fn, ": mRoPE positions cover rows [", pos3.base, ", ", pos3.base + pos3.rows,
                     "), expected to start at the block start ", tail0, " and reach pos0+T = ", pos0 + T);
@@ -947,7 +947,7 @@ void qsa_block_keys(const void *raw, int64_t raw_ts, int64_t T, int64_t pos0, co
             static_cast<uint16_t *>(tail_out), (int)D, k_norm, eps, inv_freq, cos_sin_scale, (int)rot_dim,
             static_cast<uint16_t *>(block_keys), cap_blocks, b0, nblocks, pos3.pos3, pos3.base, rope_delta,
             block_table, page_stride);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " pos0=", pos0, " blocks=", nblocks);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " pos0=", pos0, " blocks=", nblocks);
 }
 
 void qsa_scores(const void *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t pos0, int64_t H, int64_t D,
@@ -955,39 +955,39 @@ void qsa_scores(const void *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t po
                 ScoresPath path, const int32_t *block_table, int64_t page_stride) {
     const char *fn = "qsa_scores";
     act_elem_size(fn, act);
-    STRIX_CHECK(q && block_keys && scores, fn, ": null pointer (q=", q, ", block_keys=", block_keys, ", scores=",
+    FAF_CHECK(q && block_keys && scores, fn, ": null pointer (q=", q, ", block_keys=", block_keys, ", scores=",
                 (void *)scores, ")");
-    STRIX_CHECK(T >= 1 && T <= kMaxTokens && pos0 >= 0, fn, ": T = ", T, " (1..", kMaxTokens, "), pos0 = ", pos0);
-    STRIX_CHECK(H >= 1 && H <= kMaxH, fn, ": H = ", H, " heads, expected 1..", kMaxH);
-    STRIX_CHECK(D >= 8 && D <= kMaxD && D % 8 == 0, fn, ": D = ", D, ", expected a multiple of 8 up to ", kMaxD);
+    FAF_CHECK(T >= 1 && T <= kMaxTokens && pos0 >= 0, fn, ": T = ", T, " (1..", kMaxTokens, "), pos0 = ", pos0);
+    FAF_CHECK(H >= 1 && H <= kMaxH, fn, ": H = ", H, " heads, expected 1..", kMaxH);
+    FAF_CHECK(D >= 8 && D <= kMaxD && D % 8 == 0, fn, ": D = ", D, ", expected a multiple of 8 up to ", kMaxD);
     const int64_t nb = (pos0 + T) / kQsaBlock;
     if (block_table) {
-        STRIX_CHECK(cap_blocks == 64 && page_stride > 0, fn, ": paged mode requires cap_blocks = 64 and page_stride > 0");
+        FAF_CHECK(cap_blocks == 64 && page_stride > 0, fn, ": paged mode requires cap_blocks = 64 and page_stride > 0");
     } else {
-        STRIX_CHECK(nb <= cap_blocks, fn, ": ", nb, " blocks beyond the cache's ", cap_blocks);
+        FAF_CHECK(nb <= cap_blocks, fn, ": ", nb, " blocks beyond the cache's ", cap_blocks);
     }
-    STRIX_CHECK(ld >= std::max<int64_t>(nb, 1), fn, ": scores row stride ld = ", ld, " < ", nb, " blocks");
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(block_keys) % 16 == 0, fn, ": block_keys must be 16-byte aligned");
+    FAF_CHECK(ld >= std::max<int64_t>(nb, 1), fn, ": scores row stride ld = ", ld, " < ", nb, " blocks");
+    FAF_CHECK(reinterpret_cast<uintptr_t>(block_keys) % 16 == 0, fn, ": block_keys must be 16-byte aligned");
     if (nb == 0) return;  // no complete block yet: nothing to score
-    STRIX_CHECK(path == ScoresPath::Auto || path == ScoresPath::Scalar || path == ScoresPath::Wmma, fn, ": path ",
+    FAF_CHECK(path == ScoresPath::Auto || path == ScoresPath::Scalar || path == ScoresPath::Wmma, fn, ": path ",
                 (int)path);
     const bool wmma_ok = act == Act::BF16 && D % 16 == 0 && q_ts % 8 == 0 && q_hs % 8 == 0 &&
                          reinterpret_cast<uintptr_t>(q) % 16 == 0;
     if (path == ScoresPath::Wmma || (path == ScoresPath::Auto && wmma_ok && T >= kQsaScoresWmmaMinT)) {
-        STRIX_CHECK(wmma_ok, fn, ": the matrix-unit path needs BF16 activations, D % 16 == 0 and 16-byte aligned query "
+        FAF_CHECK(wmma_ok, fn, ": the matrix-unit path needs BF16 activations, D % 16 == 0 and 16-byte aligned query "
                     "rows (act ", act_name(act), ", D = ", D, ", q_ts = ", q_ts, ", q_hs = ", q_hs, ", q = ", q, ")");
         // The scale before the relu sum is applied after it, as in scores_kernel: s / sqrt(D).
         const size_t ks_bytes = (size_t)kSwKeys * (size_t)(D + 8) * sizeof(uint16_t);
         scores_wmma_kernel<<<(unsigned)((nb + kSwKeys - 1) / kSwKeys), kSwThreads, ks_bytes, stream>>>(
             static_cast<const uint16_t *>(q), q_ts, q_hs, T, pos0, (int)H, (int)D,
             static_cast<const uint16_t *>(block_keys), cap_blocks, nb, scores, ld, block_table, page_stride);
-        STRIX_HIP_CHECK_LAUNCH(fn, " wmma T=", T, " pos0=", pos0, " blocks=", nb);
+        FAF_HIP_CHECK_LAUNCH(fn, " wmma T=", T, " pos0=", pos0, " blocks=", nb);
         return;
     }
     const int qn = T == 1 ? 1 : (T <= 4 ? 4 : kScQ);
     dim3 grid((unsigned)((nb + kThreads - 1) / kThreads), (unsigned)((T + qn - 1) / qn)), block(kThreads);
     const size_t lds = (size_t)qn * (size_t)H * (size_t)D * sizeof(float);
-    STRIX_CHECK(lds <= 64 * 1024, fn, ": ", qn, " queries x ", H, " heads x ", D, " dims = ", lds,
+    FAF_CHECK(lds <= 64 * 1024, fn, ": ", qn, " queries x ", H, " heads x ", D, " dims = ", lds,
                 " bytes of LDS, over 64 KiB");
     auto launch = [&](auto qn_c, auto hn_c) {
         constexpr int QN = decltype(qn_c)::value;
@@ -1011,7 +1011,7 @@ void qsa_scores(const void *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t po
         dispatch_h(std::integral_constant<int, 4>{});
     else
         dispatch_h(std::integral_constant<int, kScQ>{});
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " pos0=", pos0, " blocks=", nb);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " T=", T, " pos0=", pos0, " blocks=", nb);
 }
 
 // The filter path's words for T queries: per query kFwStride (bound, count, candidates), then one fallback counter
@@ -1019,24 +1019,24 @@ void qsa_scores(const void *q, int64_t q_ts, int64_t q_hs, int64_t T, int64_t po
 static int64_t filter_words(int64_t T) { return T * kFwStride + 1; }
 
 size_t qsa_topk_workspace_bytes(int64_t T) {
-    STRIX_CHECK(T >= 1 && T <= kMaxTokens, "qsa_topk_workspace_bytes: T = ", T, ", expected 1..", kMaxTokens);
+    FAF_CHECK(T >= 1 && T <= kMaxTokens, "qsa_topk_workspace_bytes: T = ", T, ", expected 1..", kMaxTokens);
     return (size_t)(T * kWsStride + filter_words(T)) * sizeof(uint32_t);
 }
 
 void qsa_topk(const float *scores, int64_t ld, int64_t T, int64_t pos0, int64_t k, int32_t *sel, int32_t *nsel,
               void *workspace, size_t workspace_bytes, hipStream_t stream, TopkPath path) {
     const char *fn = "qsa_topk";
-    STRIX_CHECK(scores && sel && nsel && workspace, fn, ": null pointer (scores=", (const void *)scores, ", sel=",
+    FAF_CHECK(scores && sel && nsel && workspace, fn, ": null pointer (scores=", (const void *)scores, ", sel=",
                 (void *)sel, ", nsel=", (void *)nsel, ", workspace=", workspace, ")");
-    STRIX_CHECK(T >= 1 && T <= kMaxTokens && pos0 >= 0, fn, ": T = ", T, " (1..", kMaxTokens, "), pos0 = ", pos0);
-    STRIX_CHECK(k >= 1 && k <= kMaxK, fn, ": k = ", k, ", expected 1..", kMaxK);
+    FAF_CHECK(T >= 1 && T <= kMaxTokens && pos0 >= 0, fn, ": T = ", T, " (1..", kMaxTokens, "), pos0 = ", pos0);
+    FAF_CHECK(k >= 1 && k <= kMaxK, fn, ": k = ", k, ", expected 1..", kMaxK);
     const int64_t nb = (pos0 + T) / kQsaBlock;
-    STRIX_CHECK(nb <= (int64_t)UINT32_MAX, fn, ": ", nb, " blocks overflow the 32-bit block index");
-    STRIX_CHECK(ld >= std::max<int64_t>(nb, 1), fn, ": scores row stride ld = ", ld, " < ", nb, " blocks");
-    STRIX_CHECK(workspace_bytes >= qsa_topk_workspace_bytes(T), fn, ": workspace ", workspace_bytes,
+    FAF_CHECK(nb <= (int64_t)UINT32_MAX, fn, ": ", nb, " blocks overflow the 32-bit block index");
+    FAF_CHECK(ld >= std::max<int64_t>(nb, 1), fn, ": scores row stride ld = ", ld, " < ", nb, " blocks");
+    FAF_CHECK(workspace_bytes >= qsa_topk_workspace_bytes(T), fn, ": workspace ", workspace_bytes,
                 " bytes, need ", qsa_topk_workspace_bytes(T), " for T = ", T);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(workspace) % 4 == 0, fn, ": workspace must be 4-byte aligned");
-    STRIX_CHECK(path == TopkPath::Auto || path == TopkPath::Split || path == TopkPath::Row || path == TopkPath::Filter,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(workspace) % 4 == 0, fn, ": workspace must be 4-byte aligned");
+    FAF_CHECK(path == TopkPath::Auto || path == TopkPath::Split || path == TopkPath::Row || path == TopkPath::Filter,
                 fn, ": path ", (int)path);
     if (path == TopkPath::Auto) {
         if (nb <= kQsaTopkRowMaxBlocks || (T <= kQsaTopkRowSmallMaxT && nb <= kQsaTopkRowSmallMaxBlocks))
@@ -1050,23 +1050,23 @@ void qsa_topk(const float *scores, int64_t ld, int64_t T, int64_t pos0, int64_t 
         uint32_t *end = static_cast<uint32_t *>(workspace) + workspace_bytes / 4;
         uint32_t *fallbacks = end - 1, *fw = end - filter_words(T);
         topk_filter_bound_kernel<<<(unsigned)T, kThreads, 0, stream>>>(scores, ld, pos0, (int)k, fw);
-        STRIX_HIP_CHECK_LAUNCH(fn, " filter bound T=", T, " pos0=", pos0, " k=", k);
+        FAF_HIP_CHECK_LAUNCH(fn, " filter bound T=", T, " pos0=", pos0, " k=", k);
         const dim3 grid((unsigned)std::max<int64_t>(1, (nb + kTopkChunk - 1) / kTopkChunk), (unsigned)T);
         topk_filter_kernel<<<grid, kThreads, 0, stream>>>(scores, ld, pos0, (int)k, fw, cap);
-        STRIX_HIP_CHECK_LAUNCH(fn, " filter T=", T, " pos0=", pos0, " k=", k);
+        FAF_HIP_CHECK_LAUNCH(fn, " filter T=", T, " pos0=", pos0, " k=", k);
         topk_filter_exact_kernel<<<(unsigned)T, kRowThreads, 0, stream>>>(scores, ld, pos0, (int)k, sel, nsel, fw, cap,
                                                                          fallbacks);
-        STRIX_HIP_CHECK_LAUNCH(fn, " filter exact T=", T, " pos0=", pos0, " k=", k);
+        FAF_HIP_CHECK_LAUNCH(fn, " filter exact T=", T, " pos0=", pos0, " k=", k);
         return;
     }
     // Row also for prefill chunks (any T) up to kQsaTopkRowMaxBlocks: T = 2048 - row 0.33 / 0.47 /
     // 0.71 / 1.24 / 1.80 ms vs split 1.23 / 3.91 / 4.53 / 5.11 / 5.82 at 1k / 4k / 8k / 12k / 16k blocks; at 32k
     // blocks row 14.7 vs split 9.2, so split past the limit.
     if (path == TopkPath::Row) {
-        STRIX_CHECK(nb < (int64_t)kRowEqMask && kMaxK < (1 << (32 - kRowEqBits)), fn, ": the row path takes rows of fewer than ",
+        FAF_CHECK(nb < (int64_t)kRowEqMask && kMaxK < (1 << (32 - kRowEqBits)), fn, ": the row path takes rows of fewer than ",
                     kRowEqMask, " blocks (its packed counts), got ", nb);
         topk_row_kernel<<<(unsigned)T, kRowThreads, 0, stream>>>(scores, ld, pos0, (int)k, sel, nsel);
-        STRIX_HIP_CHECK_LAUNCH(fn, " row T=", T, " pos0=", pos0, " k=", k);
+        FAF_HIP_CHECK_LAUNCH(fn, " row T=", T, " pos0=", pos0, " k=", k);
         return;
     }
     auto *ws = static_cast<uint32_t *>(workspace);
@@ -1074,16 +1074,16 @@ void qsa_topk(const float *scores, int64_t ld, int64_t T, int64_t pos0, int64_t 
     if (nb > k)  // otherwise every query takes all its blocks
         for (int pass = 0; pass < 3; ++pass) {
             topk_hist_kernel<<<grid, kThreads, 0, stream>>>(scores, ld, pos0, (int)k, pass, ws);
-            STRIX_HIP_CHECK_LAUNCH(fn, " histogram pass ", pass, " T=", T, " pos0=", pos0, " k=", k);
+            FAF_HIP_CHECK_LAUNCH(fn, " histogram pass ", pass, " T=", T, " pos0=", pos0, " k=", k);
         }
     topk_select_kernel<<<grid, kThreads, 0, stream>>>(scores, ld, pos0, (int)k, sel, nsel, ws);
-    STRIX_HIP_CHECK_LAUNCH(fn, " select T=", T, " pos0=", pos0, " k=", k);
+    FAF_HIP_CHECK_LAUNCH(fn, " select T=", T, " pos0=", pos0, " k=", k);
     if (nb > k) {
         int p2 = 1;
         while (p2 < k) p2 <<= 1;
         topk_sort_kernel<<<(unsigned)T, kThreads, 0, stream>>>(sel, pos0, (int)k, p2);
-        STRIX_HIP_CHECK_LAUNCH(fn, " sort T=", T, " pos0=", pos0, " k=", k);
+        FAF_HIP_CHECK_LAUNCH(fn, " sort T=", T, " pos0=", pos0, " k=", k);
     }
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

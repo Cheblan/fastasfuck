@@ -8,7 +8,7 @@
 #include <cstdlib>
 #include <type_traits>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -24,7 +24,7 @@ __global__ void __launch_bounds__(kThreads)
                               int64_t M, int64_t N, int64_t K, int KS) {
     __shared__ float part[kThreads / 32][2][kWideRowsPerPass];
     const int lane = threadIdx.x % warpSize;
-    const int wave = strix_uniform_i32(threadIdx.x / warpSize);
+    const int wave = faf_uniform_i32(threadIdx.x / warpSize);
     const int64_t n0 = ((int64_t)blockIdx.x * (blockDim.x / warpSize / KS) + wave / KS) * 2;
     const int ks = wave % KS;
     const int64_t m0 = (int64_t)blockIdx.y * kWideRowsPerPass;
@@ -120,7 +120,7 @@ template <typename TY>
 void launch_wide_rw2(const char *fn, const uint16_t *x, const Q6DeviceView &w, TY *y, int64_t M, int KS,
                      hipStream_t stream) {
     const int waves = kThreads / device_warp_size(kThreads);
-    STRIX_CHECK(KS >= 1 && waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
+    FAF_CHECK(KS >= 1 && waves % KS == 0, fn, ": split-K factor ", KS, " must divide the ", waves, " waves of a block");
     const int64_t rows_per_block = (waves / KS) * 2;
     const dim3 grid((unsigned)((w.N + rows_per_block - 1) / rows_per_block),
                     (unsigned)((M + kWideRowsPerPass - 1) / kWideRowsPerPass)),
@@ -131,7 +131,7 @@ void launch_wide_rw2(const char *fn, const uint16_t *x, const Q6DeviceView &w, T
             case 32: linear_q6_wide_rw2_kernel<TY, 32, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
             case 64: linear_q6_wide_rw2_kernel<TY, 64, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
             case 128: linear_q6_wide_rw2_kernel<TY, 128, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K, KS); break;
-            default: STRIX_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+            default: FAF_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
         }
     };
     if (w.layout == WeightLayout::Panel16) go(std::true_type{});
@@ -163,7 +163,7 @@ void linear_q6(const void *x, const Q6DeviceView &w, void *y, int64_t M, Act act
     else if (out_act == Act::F32)
         launch<uint16_t, float>(fn, static_cast<const uint16_t *>(x), w, static_cast<float *>(y), M, stream);
     else launch<uint16_t, uint16_t>(fn, static_cast<const uint16_t *>(x), w, static_cast<uint16_t *>(y), M, stream);
-    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K, " G=", w.G);
+    FAF_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K, " G=", w.G);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

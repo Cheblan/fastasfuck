@@ -5,7 +5,7 @@
 
 #include <cstdio>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -572,4 +572,4 @@ std::string AnthropicStream::finish(const GenerationResult &r, bool clamped) {
     return out + frame(e) + frame(typed("message_stop"));
 }
 
-}  // namespace strix
+}  // namespace faf

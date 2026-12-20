@@ -26,7 +26,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // X [T, H*d] -> h [T, r] = silu(a / H) for the first r rows of w,
 // w_in [T, H] = 2 sigmoid(a / H) for the next H rows (when inject; the final
@@ -54,4 +54,4 @@ void hc_mix_up(const float *h, const Q8ChunkMajorView &w_up, const void *x, cons
 void hc_inject(void *x, const float *w_in, const void *y, int64_t T, int64_t H, int64_t d, Act act,
                hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

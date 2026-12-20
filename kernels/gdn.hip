@@ -10,7 +10,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -115,15 +115,15 @@ struct DrNormParams {
 };
 
 template <typename T>
-__global__ void __launch_bounds__(kThreads) STRIX_CUMODE
+__global__ void __launch_bounds__(kThreads) FAF_CUMODE
     delta_rule_kernel(const T *qkv, const float *beta, const float *g, const float *state_in, float *state_out, T *out,
                       DrParams p) {
     constexpr int64_t D = kGdnHeadDim;
     const int64_t col_blocks = D / kDrCols;
     const int64_t h = blockIdx.x / col_blocks, v0 = (blockIdx.x % col_blocks) * kDrCols;
     const int64_t kh = h / (p.Hv / p.Hk);
-    const int tid = threadIdx.x, vl = tid % kDrCols, ks = (kDrCols >= warpSize) ? strix_uniform_i32(tid / kDrCols) : (tid / kDrCols);
-    const int lane = tid % warpSize, wave = strix_uniform_i32(tid / warpSize), waves_per_vec = (int)D / warpSize;
+    const int tid = threadIdx.x, vl = tid % kDrCols, ks = (kDrCols >= warpSize) ? faf_uniform_i32(tid / kDrCols) : (tid / kDrCols);
+    const int lane = tid % warpSize, wave = faf_uniform_i32(tid / warpSize), waves_per_vec = (int)D / warpSize;
 
     __shared__ float qn[D], kn[D];                 // normalized q (scaled) and k of this token
     __shared__ float red_kv[kDrSlices][kDrCols];   // partial S^T k
@@ -695,7 +695,7 @@ __global__ void __launch_bounds__(kWgWaves * 32)
             wg_lds_barrier();  // o_bf16 visible in Qh and all waves finished reading Ph/Pl from shared_tp
             const float4 wv = *reinterpret_cast<const float4 *>(np.gdn_norm + 4 * lane);
             const float ww[4] = {wv.x, wv.y, wv.z, wv.w};
-            const int uw = strix_uniform_i32(w);
+            const int uw = faf_uniform_i32(w);
 #pragma nounroll
             for (int k = 0; k < 4; ++k) {
                 const int t = uw + k * 8;
@@ -801,33 +801,33 @@ void gdn_front(const void *in_proj, const GdnFrontShape &s, const float *conv_w,
                bool reset_state,
                const float *A_log, const float *dt_bias, void *qkv_out, float *beta, float *g, Act act,
                hipStream_t stream) {
-    STRIX_CHECK(in_proj && conv_w && (conv_state_in || reset_state) && conv_state_out && A_log && dt_bias && qkv_out &&
+    FAF_CHECK(in_proj && conv_w && (conv_state_in || reset_state) && conv_state_out && A_log && dt_bias && qkv_out &&
                     beta && g,
                 "gdn_front: null pointer (in_proj=", in_proj, ", conv_w=", conv_w, ", conv_state_in=", conv_state_in,
                 " - may be null only with reset_state, conv_state_out=", conv_state_out,
                 ", A_log=", A_log, ", dt_bias=", dt_bias, ", qkv_out=", qkv_out, ", beta=", beta, ", g=", g, ")");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, "gdn_front: unsupported activation dtype ", (int)act);
-    STRIX_CHECK(s.T >= 1 && s.T <= kMaxT, "gdn_front: T = ", s.T, ", expected 1..", kMaxT);
-    STRIX_CHECK(s.Hk >= 1 && s.Dk >= 1 && s.Hv >= 1 && s.Dv >= 1 && s.Hv % s.Hk == 0, "gdn_front: heads Hk = ", s.Hk,
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, "gdn_front: unsupported activation dtype ", (int)act);
+    FAF_CHECK(s.T >= 1 && s.T <= kMaxT, "gdn_front: T = ", s.T, ", expected 1..", kMaxT);
+    FAF_CHECK(s.Hk >= 1 && s.Dk >= 1 && s.Hv >= 1 && s.Dv >= 1 && s.Hv % s.Hk == 0, "gdn_front: heads Hk = ", s.Hk,
                 " x Dk = ", s.Dk, ", Hv = ", s.Hv, " x Dv = ", s.Dv,
                 " - expected all >= 1 and Hv a multiple of Hk (value head h pairs with key head h / (Hv/Hk))");
-    STRIX_CHECK(s.Hk * s.Dk <= kMaxChannels && s.Hv * s.Dv <= kMaxChannels, "gdn_front: Hk*Dk = ", s.Hk * s.Dk,
+    FAF_CHECK(s.Hk * s.Dk <= kMaxChannels && s.Hv * s.Dv <= kMaxChannels, "gdn_front: Hk*Dk = ", s.Hk * s.Dk,
                 ", Hv*Dv = ", s.Hv * s.Dv, " exceed ", kMaxChannels, " (shape mix-up?)");
     const int64_t C = s.channels();
-    STRIX_CHECK(s.in_ts >= C, "gdn_front: in_proj row stride ", s.in_ts, " < qkv channels ", C);
-    STRIX_CHECK(s.b_col >= C && s.b_col + s.Hv <= s.in_ts && s.a_col >= C && s.a_col + s.Hv <= s.in_ts,
+    FAF_CHECK(s.in_ts >= C, "gdn_front: in_proj row stride ", s.in_ts, " < qkv channels ", C);
+    FAF_CHECK(s.b_col >= C && s.b_col + s.Hv <= s.in_ts && s.a_col >= C && s.a_col + s.Hv <= s.in_ts,
                 "gdn_front: b columns [", s.b_col, ", ", s.b_col + s.Hv, ") and a columns [", s.a_col, ", ",
                 s.a_col + s.Hv, ") must lie in [", C, ", ", s.in_ts, ") - after qkv, within the row");
-    STRIX_CHECK(s.b_col + s.Hv <= s.a_col || s.a_col + s.Hv <= s.b_col, "gdn_front: b columns [", s.b_col, ", ",
+    FAF_CHECK(s.b_col + s.Hv <= s.a_col || s.a_col + s.Hv <= s.b_col, "gdn_front: b columns [", s.b_col, ", ",
                 s.b_col + s.Hv, ") overlap a columns [", s.a_col, ", ", s.a_col + s.Hv, ")");
     const int64_t es = act == Act::F32 ? 4 : 2;
     for (auto [p, name] : {std::pair<const void *, const char *>{in_proj, "in_proj"},
                            {conv_state_in, "conv_state_in"}, {conv_state_out, "conv_state_out"}, {qkv_out, "qkv_out"}})
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(p) % es == 0, "gdn_front: ", name, " = ", p, " not aligned to ", es,
+        FAF_CHECK(reinterpret_cast<uintptr_t>(p) % es == 0, "gdn_front: ", name, " = ", p, " not aligned to ", es,
                     " bytes for ", act_name(act));
     for (auto [p, name] : {std::pair<const void *, const char *>{conv_w, "conv_w"}, {A_log, "A_log"},
                            {dt_bias, "dt_bias"}, {beta, "beta"}, {g, "g"}})
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(p) % 4 == 0, "gdn_front: ", name, " = ", p, " not 4-byte aligned");
+        FAF_CHECK(reinterpret_cast<uintptr_t>(p) % 4 == 0, "gdn_front: ", name, " = ", p, " not 4-byte aligned");
 
     const int64_t in_bytes = s.T * s.in_ts * es, out_bytes = s.T * C * es,
                   state_bytes = kS * C * es, gate_bytes = s.T * s.Hv * 4;
@@ -845,13 +845,13 @@ void gdn_front(const void *in_proj, const GdnFrontShape &s, const float *conv_w,
     for (size_t i = 0; i < std::size(bufs); ++i)
         for (size_t j = i + 1; j < std::size(bufs); ++j)
             if (bufs[i].p && bufs[j].p)
-                STRIX_CHECK(!overlaps(bufs[i].p, bufs[i].bytes, bufs[j].p, bufs[j].bytes), "gdn_front: ",
+                FAF_CHECK(!overlaps(bufs[i].p, bufs[i].bytes, bufs[j].p, bufs[j].bytes), "gdn_front: ",
                             bufs[i].name, " [", bufs[i].p, ", +", bufs[i].bytes, " B) overlaps ", bufs[j].name, " [",
                             bufs[j].p, ", +", bufs[j].bytes, " B)");
 
     const int64_t tiles = (s.T + kTile - 1) / kTile, cblocks = (C + kThreads - 1) / kThreads;
     const int64_t conv_blocks = cblocks * tiles, gate_blocks = (s.T * s.Hv + kThreads - 1) / kThreads;
-    STRIX_CHECK(conv_blocks + gate_blocks <= 0x7fffffff, "gdn_front: grid of ", conv_blocks + gate_blocks,
+    FAF_CHECK(conv_blocks + gate_blocks <= 0x7fffffff, "gdn_front: grid of ", conv_blocks + gate_blocks,
                 " blocks exceeds the launch limit (T = ", s.T, ", C = ", C, ")");
     const Params p{s.T, C, s.in_ts, s.b_col, s.a_col, s.Hv, tiles, conv_blocks, reset_state};
     dim3 grid((unsigned)(conv_blocks + gate_blocks)), block(kThreads);
@@ -865,50 +865,50 @@ void gdn_front(const void *in_proj, const GdnFrontShape &s, const float *conv_w,
                                                                static_cast<const uint16_t *>(conv_state_in),
                                                                static_cast<uint16_t *>(conv_state_out), A_log, dt_bias,
                                                                static_cast<uint16_t *>(qkv_out), beta, g, p);
-    STRIX_HIP_CHECK_LAUNCH("gdn_front ", act_name(act), " T=", s.T, " C=", C, " Hv=", s.Hv);
+    FAF_HIP_CHECK_LAUNCH("gdn_front ", act_name(act), " T=", s.T, " C=", C, " Hv=", s.Hv);
 }
 
 void delta_rule(const void *qkv, const float *beta, const float *g, const DeltaRuleShape &s, const float *state_in,
                 float *state_out, bool reset_state, void *out, Act act, hipStream_t stream, DeltaRulePath path,
                 DrPrecision precision, DeltaRuleNorm norm) {
-    STRIX_CHECK(path == DeltaRulePath::Auto || path == DeltaRulePath::PerToken || path == DeltaRulePath::ChunkedWmma,
+    FAF_CHECK(path == DeltaRulePath::Auto || path == DeltaRulePath::PerToken || path == DeltaRulePath::ChunkedWmma,
                 "delta_rule: unknown path ", (int)path);
-    STRIX_CHECK(precision == DrPrecision::Exact || precision == DrPrecision::Fast || precision == DrPrecision::Half || precision == DrPrecision::HalfU,
+    FAF_CHECK(precision == DrPrecision::Exact || precision == DrPrecision::Fast || precision == DrPrecision::Half || precision == DrPrecision::HalfU,
                 "delta_rule: unknown precision ",
                 (int)precision);
-    STRIX_CHECK(qkv && beta && g && (state_in || reset_state) && state_out && out, "delta_rule: null pointer (qkv=", qkv,
+    FAF_CHECK(qkv && beta && g && (state_in || reset_state) && state_out && out, "delta_rule: null pointer (qkv=", qkv,
                 ", beta=", beta, ", g=", g, ", state_in=", state_in, " - may be null only with reset_state, state_out=",
                 state_out, ", out=", out, ")");
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, "delta_rule: unsupported activation dtype ", (int)act);
-    STRIX_CHECK(s.T >= 1 && s.T <= kMaxT, "delta_rule: T = ", s.T, ", expected 1..", kMaxT);
-    STRIX_CHECK(s.Hk >= 1 && s.Hv >= s.Hk && s.Hv % s.Hk == 0 && s.Hv <= 4096, "delta_rule: Hk = ", s.Hk, ", Hv = ",
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, "delta_rule: unsupported activation dtype ", (int)act);
+    FAF_CHECK(s.T >= 1 && s.T <= kMaxT, "delta_rule: T = ", s.T, ", expected 1..", kMaxT);
+    FAF_CHECK(s.Hk >= 1 && s.Hv >= s.Hk && s.Hv % s.Hk == 0 && s.Hv <= 4096, "delta_rule: Hk = ", s.Hk, ", Hv = ",
                 s.Hv, " - expected 1 <= Hk <= Hv <= 4096, Hv a multiple of Hk");
     constexpr int64_t D = kGdnHeadDim;
     const int64_t C = (2 * s.Hk + s.Hv) * D;
-    STRIX_CHECK(s.qkv_ts >= C, "delta_rule: qkv row stride ", s.qkv_ts, " < q|k|v width ", C, " (Hk = ", s.Hk,
+    FAF_CHECK(s.qkv_ts >= C, "delta_rule: qkv row stride ", s.qkv_ts, " < q|k|v width ", C, " (Hk = ", s.Hk,
                 ", Hv = ", s.Hv, ", head dim ", D, ")");
     const int wsize = device_warp_size(kThreads);
-    STRIX_CHECK(wsize >= 32 && D % wsize == 0, "delta_rule: wave size ", wsize, " - the L2-norm reduction needs a wave "
+    FAF_CHECK(wsize >= 32 && D % wsize == 0, "delta_rule: wave size ", wsize, " - the L2-norm reduction needs a wave "
                 "size >= 32 that divides ", D);
     const int64_t es = act == Act::F32 ? 4 : 2;
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(qkv) % es == 0 && reinterpret_cast<uintptr_t>(out) % es == 0,
+    FAF_CHECK(reinterpret_cast<uintptr_t>(qkv) % es == 0 && reinterpret_cast<uintptr_t>(out) % es == 0,
                 "delta_rule: qkv = ", qkv, ", out = ", out, " not aligned to ", es, " bytes for ", act_name(act));
     for (auto [p, name] : {std::pair<const void *, const char *>{beta, "beta"}, {g, "g"}, {state_in, "state_in"},
                            {state_out, "state_out"}})
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(p) % 4 == 0, "delta_rule: ", name, " = ", p, " not 4-byte aligned");
+        FAF_CHECK(reinterpret_cast<uintptr_t>(p) % 4 == 0, "delta_rule: ", name, " = ", p, " not 4-byte aligned");
     const int64_t qkv_bytes = s.T * s.qkv_ts * es, gate_bytes = s.T * s.Hv * 4, state_bytes = s.Hv * D * D * 4,
                   out_bytes = s.T * s.Hv * D * es;
     const bool fused_norm = norm.z != nullptr;
     int64_t z_bytes = 0;
     if (fused_norm) {
-        STRIX_CHECK(act == Act::BF16, "delta_rule (fused norm): requires BF16 activations");
-        STRIX_CHECK(path == DeltaRulePath::ChunkedWmma, "delta_rule (fused norm): requires ChunkedWmma path");
-        STRIX_CHECK(norm.w != nullptr && norm.eps > 0.0f, "delta_rule (fused norm): null weight or non-positive eps");
-        STRIX_CHECK(norm.z_ts >= s.Hv * D && norm.z_ts % 4 == 0, "delta_rule (fused norm): z_ts = ", norm.z_ts,
+        FAF_CHECK(act == Act::BF16, "delta_rule (fused norm): requires BF16 activations");
+        FAF_CHECK(path == DeltaRulePath::ChunkedWmma, "delta_rule (fused norm): requires ChunkedWmma path");
+        FAF_CHECK(norm.w != nullptr && norm.eps > 0.0f, "delta_rule (fused norm): null weight or non-positive eps");
+        FAF_CHECK(norm.z_ts >= s.Hv * D && norm.z_ts % 4 == 0, "delta_rule (fused norm): z_ts = ", norm.z_ts,
                     " must be >= ", s.Hv * D, " and a multiple of 4");
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(norm.z) % 8 == 0 && reinterpret_cast<uintptr_t>(out) % 8 == 0,
+        FAF_CHECK(reinterpret_cast<uintptr_t>(norm.z) % 8 == 0 && reinterpret_cast<uintptr_t>(out) % 8 == 0,
                     "delta_rule (fused norm): z and out must be 8-byte aligned");
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(norm.w) % 16 == 0, "delta_rule (fused norm): w must be 16-byte aligned");
+        FAF_CHECK(reinterpret_cast<uintptr_t>(norm.w) % 16 == 0, "delta_rule (fused norm): w must be 16-byte aligned");
         z_bytes = ((s.T - 1) * norm.z_ts + s.Hv * D) * es;
     }
     const struct {
@@ -927,14 +927,14 @@ void delta_rule(const void *qkv, const float *beta, const float *g, const DeltaR
         for (size_t j = i + 1; j < std::size(bufs); ++j)
             // qkv (i=0) and norm.z (j=5) are read-only column slices of the same in_proj buffer.
             if (bufs[i].p && bufs[j].p && !(i == 0 && j == 5))
-                STRIX_CHECK(!overlaps(bufs[i].p, bufs[i].bytes, bufs[j].p, bufs[j].bytes), "delta_rule: ",
+                FAF_CHECK(!overlaps(bufs[i].p, bufs[i].bytes, bufs[j].p, bufs[j].bytes), "delta_rule: ",
                             bufs[i].name, " [", bufs[i].p, ", +", bufs[i].bytes, " B) overlaps ", bufs[j].name, " [",
                             bufs[j].p, ", +", bufs[j].bytes, " B)");
 
     const DrParams p{s.T, s.Hk, s.Hv, s.qkv_ts, reset_state};
     const DrNormParams np{static_cast<const uint16_t *>(norm.z), norm.z_ts, norm.w, norm.eps};
     if (path == DeltaRulePath::ChunkedWmma) {
-        STRIX_CHECK(wsize == 32, "delta_rule (WMMA): needs wave32 (gfx11 WMMA), wave size ", wsize);
+        FAF_CHECK(wsize == 32, "delta_rule (WMMA): needs wave32 (gfx11 WMMA), wave size ", wsize);
         dim3 grid((unsigned)s.Hv), block(kWgWaves * 32);
         auto launch = [&](auto one) {
             constexpr bool One = decltype(one)::value != 0, F16 = decltype(one)::value >= 2, U2 = decltype(one)::value == 3;
@@ -962,7 +962,7 @@ void delta_rule(const void *qkv, const float *beta, const float *g, const DeltaR
                                                                     state_in, state_out,
                                                                     static_cast<uint16_t *>(out), p);
     }
-    STRIX_HIP_CHECK_LAUNCH("delta_rule ", path == DeltaRulePath::ChunkedWmma ? "chunked-wmma " : "per-token ", act_name(act), " T=", s.T, " Hk=", s.Hk,
+    FAF_HIP_CHECK_LAUNCH("delta_rule ", path == DeltaRulePath::ChunkedWmma ? "chunked-wmma " : "per-token ", act_name(act), " T=", s.T, " Hk=", s.Hk,
                            " Hv=", s.Hv);
 }
 
@@ -1198,20 +1198,20 @@ void gdn_decode_fused(const void *in_proj, const GdnFrontShape &s, int64_t z_col
 void gdn_decode_fused_batch(const FusedGdnRun *runs, int n_runs, const GdnFrontShape &s, int64_t z_col,
                             const float *conv_w, const float *A_log, const float *dt_bias, const float *gdn_norm,
                             float eps, Act act, hipStream_t stream) {
-    STRIX_CHECK(n_runs >= 1 && n_runs <= kMaxFusedGdnBatch, "gdn_decode_fused_batch: n_runs = ", n_runs,
+    FAF_CHECK(n_runs >= 1 && n_runs <= kMaxFusedGdnBatch, "gdn_decode_fused_batch: n_runs = ", n_runs,
                 ", expected 1..", kMaxFusedGdnBatch);
-    STRIX_CHECK(act == Act::BF16, "gdn_decode_fused_batch: only BF16 supported");
-    STRIX_CHECK(s.Dk == kGdnHeadDim && s.Dv == kGdnHeadDim, "gdn_decode_fused_batch: D must be 128");
+    FAF_CHECK(act == Act::BF16, "gdn_decode_fused_batch: only BF16 supported");
+    FAF_CHECK(s.Dk == kGdnHeadDim && s.Dv == kGdnHeadDim, "gdn_decode_fused_batch: D must be 128");
     const int wsize = device_warp_size(kFusedThreads);
-    STRIX_CHECK(wsize == 32, "gdn_decode_fused_batch: needs wave32");
+    FAF_CHECK(wsize == 32, "gdn_decode_fused_batch: needs wave32");
     FusedGdnBatchArgs args{};
     const bool write_out = runs[0].gnorm_out != nullptr;
     for (int i = 0; i < n_runs; ++i) {
         const FusedGdnRun &r = runs[i];
-        STRIX_CHECK(r.T >= 1 && r.T <= 16, "gdn_decode_fused_batch: run ", i, " T = ", r.T, ", expected 1..16");
-        STRIX_CHECK(r.conv_state_in != r.conv_state_out || r.reset_conv,
+        FAF_CHECK(r.T >= 1 && r.T <= 16, "gdn_decode_fused_batch: run ", i, " T = ", r.T, ", expected 1..16");
+        FAF_CHECK(r.conv_state_in != r.conv_state_out || r.reset_conv,
                     "gdn_decode_fused_batch: run ", i, " conv_state_in == conv_state_out without reset_conv");
-        STRIX_CHECK((r.gnorm_out != nullptr) == write_out,
+        FAF_CHECK((r.gnorm_out != nullptr) == write_out,
                     "gdn_decode_fused_batch: mixed gnorm_out null/non-null across batch");
         args.runs[i] = r;
     }
@@ -1223,7 +1223,7 @@ void gdn_decode_fused_batch(const FusedGdnRun *runs, int n_runs, const GdnFrontS
     } else {
         gdn_decode_fused_batch_kernel<false><<<grid, block, 0, stream>>>(args, conv_w, A_log, dt_bias, gdn_norm, p);
     }
-    STRIX_HIP_CHECK_LAUNCH("gdn_decode_fused_batch BF16 runs=", n_runs, " Hk=", s.Hk, " Hv=", s.Hv);
+    FAF_HIP_CHECK_LAUNCH("gdn_decode_fused_batch BF16 runs=", n_runs, " Hk=", s.Hk, " Hv=", s.Hv);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

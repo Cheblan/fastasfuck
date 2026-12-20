@@ -8,11 +8,11 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 inline void ht4_check_aligned16(const char *fn, const char *what, const void *p) {
-    STRIX_CHECK(p != nullptr, fn, ": null ", what);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(p) % 16 == 0, fn, ": ", what, " (", p, ") is not 16-byte aligned");
+    FAF_CHECK(p != nullptr, fn, ": null ", what);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(p) % 16 == 0, fn, ": ", what, " (", p, ") is not 16-byte aligned");
 }
 
 inline void ht4_check_no_overlap(const char *fn, const char *a_name, const void *a, int64_t a_bytes,
@@ -20,13 +20,13 @@ inline void ht4_check_no_overlap(const char *fn, const char *a_name, const void 
     if (a == nullptr || b == nullptr || a_bytes <= 0 || b_bytes <= 0) return;
     const auto pa = reinterpret_cast<uintptr_t>(a);
     const auto pb = reinterpret_cast<uintptr_t>(b);
-    STRIX_CHECK(pa + (uintptr_t)a_bytes <= pb || pb + (uintptr_t)b_bytes <= pa, fn, ": ", a_name, " [", a, ", +",
+    FAF_CHECK(pa + (uintptr_t)a_bytes <= pb || pb + (uintptr_t)b_bytes <= pa, fn, ": ", a_name, " [", a, ", +",
                 a_bytes, " B) overlaps ", b_name, " [", b, ", +", b_bytes, " B)");
 }
 
 inline void ht4_check_acts(const char *fn, Act act, Act out_act) {
-    STRIX_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported input act ", (int)act);
-    STRIX_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), fn, ": unsupported out_act ",
+    FAF_CHECK(act == Act::F32 || act == Act::BF16, fn, ": unsupported input act ", (int)act);
+    FAF_CHECK(out_act == act || (act == Act::BF16 && out_act == Act::F32), fn, ": unsupported out_act ",
                 (int)out_act, " for input act ", act_name(act));
 }
 
@@ -211,4 +211,4 @@ __device__ __forceinline__ void ht4_record_bad_expert(uint32_t *err, int32_t id,
 
 #endif
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

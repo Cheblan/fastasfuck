@@ -6,7 +6,7 @@
 #include "kernels/math_utils.hpp"
 #include "kernels/wmma.hpp"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -112,7 +112,7 @@ void gdp_front_fused_kernel(const T *__restrict__ in_proj, int64_t in_ts, const 
 }
 
 template <typename T>
-__launch_bounds__(32) STRIX_CUMODE __global__
+__launch_bounds__(32) FAF_CUMODE __global__
 void gdp_front_from_ht4_kernel(const float *__restrict__ y_rot, const float *__restrict__ sv, int64_t in_ts,
                                T *__restrict__ z_out, const float *__restrict__ conv_w,
                                const T *__restrict__ conv_state_in, T *__restrict__ conv_state_out, bool reset_state,
@@ -208,7 +208,7 @@ void gdp_front_from_ht4_kernel(const float *__restrict__ y_rot, const float *__r
 // PerToken Householder-3 GDP recurrence:
 // Grid: (Hv, Dv / 2), Block: 32 (1 Wave32). Each lane holds 4 rows of Dk=128 across 2 columns of Dv.
 template <typename T>
-__launch_bounds__(32) STRIX_CUMODE __global__
+__launch_bounds__(32) FAF_CUMODE __global__
 void gdp_per_token_kernel(const T *__restrict__ qkv, int64_t C, const float *__restrict__ beta,
                           const float *__restrict__ g, int64_t T_len, int64_t Hk, int64_t Dk, int64_t Hv, int64_t Dv,
                           int64_t nh, const float *__restrict__ state_in, float *__restrict__ state_out,
@@ -775,7 +775,7 @@ void gdp_gated_rmsnorm_kernel(const T *__restrict__ out_in, const T *__restrict_
 }
 
 template <typename T>
-__launch_bounds__(32) STRIX_CUMODE __global__
+__launch_bounds__(32) FAF_CUMODE __global__
 void gdp_gated_rmsnorm_fwht128_in_f16_kernel(const T *__restrict__ out_in, const T *__restrict__ gate, int64_t gate_ts,
                                              int64_t gate_col, const float *__restrict__ o_norm_w,
                                              const float *__restrict__ wo_su, uint16_t *__restrict__ out_rot_f16,
@@ -1363,7 +1363,7 @@ void gdp_front(const void *in_proj, const void *decay_beta, const GdpFrontShape 
                            reset_state, static_cast<float *>(qkv_out), s.T, C, cblocks,
                            static_cast<const float *>(decay_beta), s.db_ts, A_log, dt_bias, beta, g, s.Hv, s.nh);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp launch");
 }
 
 void gdp_front_from_ht4(const float *y_rot, const float *sv, void *z_out, const void *decay_beta,
@@ -1372,7 +1372,7 @@ void gdp_front_from_ht4(const float *y_rot, const float *sv, void *z_out, const 
                         float *g, Act act, hipStream_t stream, bool write_all_proj) {
     if (s.T <= 0) return;
     const int64_t C = s.channels();
-    STRIX_CHECK((C % 128) == 0 && (s.in_ts % 128) == 0, "gdp_front_from_ht4: C and in_ts must be multiples of 128");
+    FAF_CHECK((C % 128) == 0 && (s.in_ts % 128) == 0, "gdp_front_from_ht4: C and in_ts must be multiples of 128");
     const int64_t fw_blocks = s.in_ts / 128;
     const int64_t gate_blocks = (s.T * s.Hv + 31) / 32;
     const dim3 grid(static_cast<unsigned>(fw_blocks + gate_blocks));
@@ -1389,14 +1389,14 @@ void gdp_front_from_ht4(const float *y_rot, const float *sv, void *z_out, const 
                            fw_blocks, static_cast<const float *>(decay_beta), s.db_ts, A_log, dt_bias, beta, g, s.Hv,
                            s.nh, write_all_proj);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp_front_from_ht4 launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp_front_from_ht4 launch");
 }
 
 void gdp_delta_rule(const void *qkv, const float *beta, const float *g, int64_t T, int64_t Hk, int64_t Dk, int64_t Hv,
                     int64_t Dv, int64_t nh, const float *state_in, float *state_out, bool reset_state, void *out,
                     Act act, hipStream_t stream, GdpPath path) {
     if (T <= 0) return;
-    STRIX_CHECK(Hk == Hv && Dk == 128 && Dv == 64 && nh == 3,
+    FAF_CHECK(Hk == Hv && Dk == 128 && Dv == 64 && nh == 3,
                 "gdp_delta_rule: expected Hk=Hv, Dk=128, Dv=64, nh=3");
     const int64_t C = Hk * Dk + Hk * nh * Dk + Hv * nh * Dv;
     const bool use_chunked = (path == GdpPath::Chunked) || (path == GdpPath::Auto && T >= 32);
@@ -1423,14 +1423,14 @@ void gdp_delta_rule(const void *qkv, const float *beta, const float *g, int64_t 
                                state_out, reset_state, static_cast<float *>(out));
         }
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp launch");
 }
 
 void gdp_wy_wmma_prefill(const void *qkv, int64_t qkv_ts, const float *beta, const float *g,
                          const float *state_in, float *state_out, void *out_raw, int64_t T, int64_t Hk, int64_t Hv,
                          bool reset_state, bool half_u, hipStream_t stream) {
     if (T <= 0) return;
-    STRIX_CHECK(Hk == Hv, "gdp_wy_wmma_prefill: expected Hk=Hv");
+    FAF_CHECK(Hk == Hv, "gdp_wy_wmma_prefill: expected Hk=Hv");
     const dim3 grid(static_cast<unsigned>(Hv));
     if (half_u) {
         hipLaunchKernelGGL(gdp_wy_wmma_kernel<false>, grid, dim3(256), 0, stream,
@@ -1441,7 +1441,7 @@ void gdp_wy_wmma_prefill(const void *qkv, int64_t qkv_ts, const float *beta, con
                            static_cast<const uint16_t *>(qkv), qkv_ts, beta, g, state_in, state_out,
                            static_cast<uint16_t *>(out_raw), T, Hk, Hv, reset_state);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp_wy_wmma_prefill launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp_wy_wmma_prefill launch");
 }
 
 void gdp_fused_scan(const void *in_proj, const void *decay_beta, const GdpFrontShape &s, const float *conv_w,
@@ -1449,7 +1449,7 @@ void gdp_fused_scan(const void *in_proj, const void *decay_beta, const GdpFrontS
                     const float *dt_bias, const float *state_in, float *state_out, const float *o_norm_w,
                     void *y_out, float eps, Act act, hipStream_t stream) {
     if (s.T <= 0) return;
-    STRIX_CHECK(s.Hk == s.Hv && s.Dk == 128 && s.Dv == 64 && s.nh == 3,
+    FAF_CHECK(s.Hk == s.Hv && s.Dk == 128 && s.Dv == 64 && s.nh == 3,
                 "gdp_fused_scan: expected Hk=Hv, Dk=128, Dv=64, nh=3");
     const dim3 grid(static_cast<unsigned>(s.Hv), 4);
     if (act == Act::BF16) {
@@ -1465,7 +1465,7 @@ void gdp_fused_scan(const void *in_proj, const void *decay_beta, const GdpFrontS
                            static_cast<float *>(conv_state_out), reset_state, A_log, dt_bias, state_in, state_out,
                            static_cast<float *>(y_out), s.T, s.Hk, s.Hv);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp_fused_scan launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp_fused_scan launch");
     if (o_norm_w != nullptr) {
         gdp_gated_rmsnorm(y_out, in_proj, s.in_ts, s.channels(), o_norm_w, y_out, s.T, s.Hv, s.Dv, eps, act, stream);
     }
@@ -1474,7 +1474,7 @@ void gdp_fused_scan(const void *in_proj, const void *decay_beta, const GdpFrontS
 void gdp_gated_rmsnorm(const void *out_in, const void *gate, int64_t gate_ts, int64_t gate_col, const float *o_norm_w,
                        void *y_out, int64_t T, int64_t Hv, int64_t Dv, float eps, Act act, hipStream_t stream) {
     if (T <= 0) return;
-    STRIX_CHECK(Dv == 64, "gdp_gated_rmsnorm: expected Dv=64");
+    FAF_CHECK(Dv == 64, "gdp_gated_rmsnorm: expected Dv=64");
     const dim3 grid(static_cast<unsigned>(Hv), static_cast<unsigned>(T));
     if (act == Act::BF16) {
         hipLaunchKernelGGL(gdp_gated_rmsnorm_kernel<uint16_t>, grid, dim3(32), 0, stream,
@@ -1485,14 +1485,14 @@ void gdp_gated_rmsnorm(const void *out_in, const void *gate, int64_t gate_ts, in
                            static_cast<const float *>(out_in), static_cast<const float *>(gate), gate_ts, gate_col,
                            o_norm_w, static_cast<float *>(y_out), T, Hv, Dv, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp launch");
 }
 
 void gdp_gated_rmsnorm_fwht128_in_f16(const void *out_in, const void *gate, int64_t gate_ts, int64_t gate_col,
                                       const float *o_norm_w, const float *wo_su, uint16_t *out_rot_f16, int64_t T,
                                       int64_t Hv, int64_t Dv, float eps, Act act, hipStream_t stream) {
     if (T <= 0) return;
-    STRIX_CHECK(Dv == 64 && (Hv % 2) == 0, "gdp_gated_rmsnorm_fwht128_in_f16: expected Dv=64, even Hv");
+    FAF_CHECK(Dv == 64 && (Hv % 2) == 0, "gdp_gated_rmsnorm_fwht128_in_f16: expected Dv=64, even Hv");
     const dim3 grid(static_cast<unsigned>(Hv / 2), static_cast<unsigned>(T));
     if (act == Act::BF16) {
         hipLaunchKernelGGL(gdp_gated_rmsnorm_fwht128_in_f16_kernel<uint16_t>, grid, dim3(32), 0, stream,
@@ -1503,7 +1503,7 @@ void gdp_gated_rmsnorm_fwht128_in_f16(const void *out_in, const void *gate, int6
                            static_cast<const float *>(out_in), static_cast<const float *>(gate), gate_ts, gate_col,
                            o_norm_w, wo_su, out_rot_f16, T, Hv, eps);
     }
-    STRIX_HIP_CHECK(hipGetLastError(), "gdp fused norm_rot launch");
+    FAF_HIP_CHECK(hipGetLastError(), "gdp fused norm_rot launch");
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

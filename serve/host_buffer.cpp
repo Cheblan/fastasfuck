@@ -8,7 +8,7 @@
 #include <cstring>
 #include <utility>
 
-namespace strix {
+namespace faf {
 
 HostBuffer::~HostBuffer() { release(); }
 
@@ -35,13 +35,13 @@ void HostBuffer::resize(size_t bytes) {
     }
     constexpr size_t kHuge = size_t{2} << 20;  // 2 MiB: the transparent huge page size on x86-64
     const size_t cap = (bytes + kHuge - 1) / kHuge * kHuge;
-    STRIX_CHECK(cap >= bytes, "HostBuffer::resize: ", bytes, " bytes overflows when rounded up to 2 MiB");
+    FAF_CHECK(cap >= bytes, "HostBuffer::resize: ", bytes, " bytes overflows when rounded up to 2 MiB");
     // Populating is not a hint: a failure means the memory isn't there, and the copy into it would fault anyway.
     auto populate = [](void *p, size_t off, size_t len, size_t total) {
         if (::madvise(static_cast<uint8_t *>(p) + off, len, MADV_POPULATE_WRITE) != 0) {
             const int err = errno;
             ::munmap(p, total);
-            STRIX_FAIL("HostBuffer::resize: populating ", len, " bytes at ", off, " of a ", total, "-byte mapping failed: ",
+            FAF_FAIL("HostBuffer::resize: populating ", len, " bytes at ", off, " of a ", total, "-byte mapping failed: ",
                        std::strerror(err), " (MADV_POPULATE_WRITE needs Linux >= 5.14)");
         }
     };
@@ -50,7 +50,7 @@ void HostBuffer::resize(size_t bytes) {
         // populated. A conversation's state grows 3-80 MB a turn, so re-mapping the whole buffer cost ~100 ms per GB
         // on every large export once the RAM tier sat at its margin (2-6 GB exports 278-546 ms median).
         void *p = ::mremap(p_, cap_, cap, MREMAP_MAYMOVE);
-        STRIX_CHECK(p != MAP_FAILED, "HostBuffer::resize: growing a ", cap_, "-byte mapping to ", cap, " bytes failed: ",
+        FAF_CHECK(p != MAP_FAILED, "HostBuffer::resize: growing a ", cap_, "-byte mapping to ", cap, " bytes failed: ",
                     std::strerror(errno));
         const size_t old = cap_;
         p_ = nullptr, size_ = 0, cap_ = 0;  // populate() unmaps on failure: never leave a dangling p_
@@ -59,7 +59,7 @@ void HostBuffer::resize(size_t bytes) {
         return;
     }
     void *p = ::mmap(nullptr, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    STRIX_CHECK(p != MAP_FAILED, "HostBuffer::resize: mmap of ", cap, " bytes failed: ", std::strerror(errno));
+    FAF_CHECK(p != MAP_FAILED, "HostBuffer::resize: mmap of ", cap, " bytes failed: ", std::strerror(errno));
     // 4 KiB pages, not transparent huge pages: with free memory ~0 (the n-gram table in the page cache) a
     // MADV_HUGEPAGE fault compacts in the faulting thread - a fresh 5 GiB buffer 287 ms median but up to 1,094 ms
     // under pressure, and the prompt cache's exports stalled seconds. 4 KiB:
@@ -70,4 +70,4 @@ void HostBuffer::resize(size_t bytes) {
     p_ = static_cast<uint8_t *>(p), size_ = bytes, cap_ = cap;
 }
 
-}  // namespace strix
+}  // namespace faf

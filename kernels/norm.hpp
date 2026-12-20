@@ -17,7 +17,7 @@
 
 #include "kernels/types.hpp"
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // out = cast(x * rsqrt(mean(x^2) + eps) * (1 + w)); w has d elements.
 // Used for input/post-attention/final norms (d = hidden) and q_norm/k_norm
@@ -69,4 +69,4 @@ void residual_add3_rmsnorm_dup(const void *a, const void *b, const void *c, cons
 void layernorm_f32(const void *x, const float *w, const float *b, void *out, int64_t T, int64_t D, float eps,
                    Act act_in, Act act_out, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

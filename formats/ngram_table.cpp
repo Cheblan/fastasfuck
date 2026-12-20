@@ -3,7 +3,7 @@
 #include "common/bf16.hpp"
 #include "common/check.hpp"
 #include "common/io.hpp"
-#include "formats/faf.hpp"  // strix_hash64
+#include "formats/faf.hpp"  // faf_hash64
 
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -17,7 +17,7 @@
 #include <filesystem>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -48,21 +48,21 @@ std::vector<uint8_t> encode(const NgramTableInfo &in) {
     put_str(h.data() + 336, in.source_fingerprint, "source fingerprint");
     put_str(h.data() + 368, in.converter_git, "converter git");
     put(400, in.fp8_scale);
-    put(kHashAt, strix_hash64(h.data(), kHashAt));
+    put(kHashAt, faf_hash64(h.data(), kHashAt));
     return h;
 }
 
 void check_info(const NgramTableInfo &in, const std::string &where) {
-    STRIX_CHECK(in.rows >= 1 && in.rows <= (1ll << 40), where, ": rows = ", in.rows, ", expected 1..2^40");
-    STRIX_CHECK(in.row_dim >= 1 && in.row_dim <= 65536, where, ": row_dim = ", in.row_dim, ", expected 1..65536");
-    STRIX_CHECK(in.dtype == NgramDtype::BF16 || in.dtype == NgramDtype::FP8E4M3 || in.dtype == NgramDtype::Q8Row, where,
+    FAF_CHECK(in.rows >= 1 && in.rows <= (1ll << 40), where, ": rows = ", in.rows, ", expected 1..2^40");
+    FAF_CHECK(in.row_dim >= 1 && in.row_dim <= 65536, where, ": row_dim = ", in.row_dim, ", expected 1..65536");
+    FAF_CHECK(in.dtype == NgramDtype::BF16 || in.dtype == NgramDtype::FP8E4M3 || in.dtype == NgramDtype::Q8Row, where,
                 ": dtype ", (uint32_t)in.dtype, ", expected 1 (BF16), 2 (FP8E4M3) or 3 (Q8Row)");
     if (in.dtype == NgramDtype::FP8E4M3)
-        STRIX_CHECK(std::isfinite(in.fp8_scale) && in.fp8_scale > 0, where, ": FP8 table scale ", in.fp8_scale,
+        FAF_CHECK(std::isfinite(in.fp8_scale) && in.fp8_scale > 0, where, ": FP8 table scale ", in.fp8_scale,
                     ", expected finite > 0");
     else
-        STRIX_CHECK(in.fp8_scale == 0, where, ": fp8_scale ", in.fp8_scale, " set on a ", ngram_dtype_name(in.dtype), " table");
-    STRIX_CHECK(in.params.table_rows == in.rows, where, ": hashing constants say ", in.params.table_rows,
+        FAF_CHECK(in.fp8_scale == 0, where, ": fp8_scale ", in.fp8_scale, " set on a ", ngram_dtype_name(in.dtype), " table");
+    FAF_CHECK(in.params.table_rows == in.rows, where, ": hashing constants say ", in.params.table_rows,
                 " table rows, the table has ", in.rows);
 }
 
@@ -85,7 +85,7 @@ NgramDtype parse_ngram_dtype(const std::string &s) {
     if (s == "bf16") return NgramDtype::BF16;
     if (s == "fp8") return NgramDtype::FP8E4M3;
     if (s == "q8") return NgramDtype::Q8Row;
-    STRIX_FAIL("n-gram table dtype '", s, "', expected bf16, fp8 or q8");
+    FAF_FAIL("n-gram table dtype '", s, "', expected bf16, fp8 or q8");
 }
 
 uint64_t NgramTableInfo::row_bytes() const {
@@ -94,7 +94,7 @@ uint64_t NgramTableInfo::row_bytes() const {
     case NgramDtype::FP8E4M3: return (uint64_t)row_dim;
     case NgramDtype::Q8Row: return (uint64_t)row_dim + 2;
     }
-    STRIX_FAIL("NgramTableInfo::row_bytes: dtype ", (uint32_t)dtype);
+    FAF_FAIL("NgramTableInfo::row_bytes: dtype ", (uint32_t)dtype);
 }
 
 uint8_t f32_to_e4m3(float x) {
@@ -119,12 +119,12 @@ float e4m3_to_f32(uint8_t code) {
 }
 
 void ngram_encode_rows(const NgramTableInfo &info, const uint16_t *bf16, int64_t n, uint8_t *out) {
-    STRIX_CHECK(bf16 && out && n >= 0, "ngram_encode_rows: bf16 = ", (const void *)bf16, ", out = ", (void *)out, ", n = ", n);
+    FAF_CHECK(bf16 && out && n >= 0, "ngram_encode_rows: bf16 = ", (const void *)bf16, ", out = ", (void *)out, ", n = ", n);
     const int64_t D = info.row_dim;
     switch (info.dtype) {
     case NgramDtype::BF16: std::memcpy(out, bf16, (size_t)(n * D) * 2); return;
     case NgramDtype::FP8E4M3: {
-        STRIX_CHECK(info.fp8_scale > 0, "ngram_encode_rows: FP8 scale ", info.fp8_scale);
+        FAF_CHECK(info.fp8_scale > 0, "ngram_encode_rows: FP8 scale ", info.fp8_scale);
         const float inv = 1.0f / info.fp8_scale;
         for (int64_t i = 0; i < n * D; ++i) out[i] = f32_to_e4m3(bf16_bits_to_f32(bf16[i]) * inv);
         return;
@@ -145,7 +145,7 @@ void ngram_encode_rows(const NgramTableInfo &info, const uint16_t *bf16, int64_t
         }
         return;
     }
-    STRIX_FAIL("ngram_encode_rows: dtype ", (uint32_t)info.dtype);
+    FAF_FAIL("ngram_encode_rows: dtype ", (uint32_t)info.dtype);
 }
 
 void ngram_decode_row(const NgramTableInfo &info, const uint8_t *in, uint16_t *bf16) {
@@ -168,15 +168,15 @@ void ngram_decode_row(const NgramTableInfo &info, const uint8_t *in, uint16_t *b
         return;
     }
     }
-    STRIX_FAIL("ngram_decode_row: dtype ", (uint32_t)info.dtype);
+    FAF_FAIL("ngram_decode_row: dtype ", (uint32_t)info.dtype);
 }
 
 NgramTableWriter::NgramTableWriter(const std::string &path, const NgramTableInfo &info)
     : path_(path), partial_(path + ".partial"), info_(info) {
     check_info(info, "NgramTableWriter '" + path + "'");
-    STRIX_CHECK(!std::filesystem::exists(path), "NgramTableWriter: '", path, "' exists; refusing to overwrite");
+    FAF_CHECK(!std::filesystem::exists(path), "NgramTableWriter: '", path, "' exists; refusing to overwrite");
     fd_ = ::open(partial_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    STRIX_CHECK(fd_ >= 0, "NgramTableWriter: create '", partial_, "' failed: ", std::strerror(errno));
+    FAF_CHECK(fd_ >= 0, "NgramTableWriter: create '", partial_, "' failed: ", std::strerror(errno));
     // Compression off while the file is empty (btrfs applies FS_NOCOMP_FL to data written afterwards).
     int flags = 0;
     if (::ioctl(fd_, FS_IOC_GETFLAGS, &flags) == 0) {
@@ -195,9 +195,9 @@ NgramTableWriter::~NgramTableWriter() {
 }
 
 void NgramTableWriter::write_rows(const uint16_t *rows, int64_t n) {
-    STRIX_CHECK(!finished_, "NgramTableWriter::write_rows after finish()");
-    STRIX_CHECK(rows != nullptr && n >= 1, "NgramTableWriter::write_rows: rows = ", (const void *)rows, ", n = ", n);
-    STRIX_CHECK(written_ + n <= info_.rows, "NgramTableWriter::write_rows: ", written_, " + ", n, " rows exceed the ",
+    FAF_CHECK(!finished_, "NgramTableWriter::write_rows after finish()");
+    FAF_CHECK(rows != nullptr && n >= 1, "NgramTableWriter::write_rows: rows = ", (const void *)rows, ", n = ", n);
+    FAF_CHECK(written_ + n <= info_.rows, "NgramTableWriter::write_rows: ", written_, " + ", n, " rows exceed the ",
                 info_.rows, " planned");
     std::vector<uint8_t> enc((size_t)n * info_.row_bytes());
     ngram_encode_rows(info_, rows, n, enc.data());
@@ -207,9 +207,9 @@ void NgramTableWriter::write_rows(const uint16_t *rows, int64_t n) {
 }
 
 void NgramTableWriter::write_encoded(const uint8_t *bytes, int64_t n) {
-    STRIX_CHECK(!finished_, "NgramTableWriter::write_encoded after finish()");
-    STRIX_CHECK(bytes != nullptr && n >= 1, "NgramTableWriter::write_encoded: bytes = ", (const void *)bytes, ", n = ", n);
-    STRIX_CHECK(written_ + n <= info_.rows, "NgramTableWriter::write_encoded: ", written_, " + ", n, " rows exceed the ",
+    FAF_CHECK(!finished_, "NgramTableWriter::write_encoded after finish()");
+    FAF_CHECK(bytes != nullptr && n >= 1, "NgramTableWriter::write_encoded: bytes = ", (const void *)bytes, ", n = ", n);
+    FAF_CHECK(written_ + n <= info_.rows, "NgramTableWriter::write_encoded: ", written_, " + ", n, " rows exceed the ",
                 info_.rows, " planned");
     pwrite_all(fd_, bytes, (size_t)n * info_.row_bytes(), kNgramTableDataOffset + (uint64_t)written_ * info_.row_bytes(),
                "NgramTableWriter '" + partial_ + "'");
@@ -217,11 +217,11 @@ void NgramTableWriter::write_encoded(const uint8_t *bytes, int64_t n) {
 }
 
 void NgramTableWriter::finish() {
-    STRIX_CHECK(!finished_, "NgramTableWriter::finish called twice");
-    STRIX_CHECK(written_ == info_.rows, "NgramTableWriter::finish: ", written_, " rows written of ", info_.rows);
+    FAF_CHECK(!finished_, "NgramTableWriter::finish called twice");
+    FAF_CHECK(written_ == info_.rows, "NgramTableWriter::finish: ", written_, " rows written of ", info_.rows);
     const std::vector<uint8_t> h = encode(info_);
     pwrite_all(fd_, h.data(), h.size(), 0, "NgramTableWriter header '" + partial_ + "'");
-    STRIX_CHECK(::fsync(fd_) == 0, "NgramTableWriter: fsync '", partial_, "' failed: ", std::strerror(errno));
+    FAF_CHECK(::fsync(fd_) == 0, "NgramTableWriter: fsync '", partial_, "' failed: ", std::strerror(errno));
     ::close(fd_);
     fd_ = -1;
     std::filesystem::rename(partial_, path_);
@@ -231,22 +231,22 @@ void NgramTableWriter::finish() {
 NgramTableFile::NgramTableFile(const std::string &path) : path_(path) {
     const std::string where = "ngram table '" + path + "'";
     fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    STRIX_CHECK(fd_ >= 0, where, ": open failed: ", std::strerror(errno));
+    FAF_CHECK(fd_ >= 0, where, ": open failed: ", std::strerror(errno));
     ::posix_fadvise(fd_, 0, 0, POSIX_FADV_RANDOM);
     try {
         std::vector<uint8_t> h(kNgramTableHeaderBytes);
         const ssize_t got = ::pread(fd_, h.data(), h.size(), 0);
-        STRIX_CHECK(got == (ssize_t)h.size(), where, ": header read returned ", got, " of ", h.size(), " bytes");
+        FAF_CHECK(got == (ssize_t)h.size(), where, ": header read returned ", got, " of ", h.size(), " bytes");
         auto rd = [&](size_t off, auto v) {
             std::memcpy(&v, h.data() + off, sizeof(v));
             return v;
         };
-        STRIX_CHECK(std::memcmp(h.data(), kMagic, 8) == 0 || std::memcmp(h.data(), kLegacyMagic, 8) == 0, where, ": not an n-gram table (bad magic)");
+        FAF_CHECK(std::memcmp(h.data(), kMagic, 8) == 0 || std::memcmp(h.data(), kLegacyMagic, 8) == 0, where, ": not an n-gram table (bad magic)");
         const uint32_t version = rd(8, uint32_t{}), hsize = rd(12, uint32_t{});
-        STRIX_CHECK(version == 1 || version == kNgramTableVersion, where, ": version ", version, ", this build reads 1..",
+        FAF_CHECK(version == 1 || version == kNgramTableVersion, where, ": version ", version, ", this build reads 1..",
                     kNgramTableVersion);
-        STRIX_CHECK(hsize == kNgramTableHeaderBytes, where, ": header size ", hsize, ", expected ", kNgramTableHeaderBytes);
-        STRIX_CHECK(rd(kHashAt, uint64_t{}) == strix_hash64(h.data(), kHashAt), where, ": header hash mismatch (corrupt header)");
+        FAF_CHECK(hsize == kNgramTableHeaderBytes, where, ": header size ", hsize, ", expected ", kNgramTableHeaderBytes);
+        FAF_CHECK(rd(kHashAt, uint64_t{}) == faf_hash64(h.data(), kHashAt), where, ": header hash mismatch (corrupt header)");
         info_.rows = (int64_t)rd(16, uint64_t{}), info_.row_dim = rd(24, uint32_t{});
         info_.dtype = (NgramDtype)rd(28, uint32_t{});
         info_.params.eos = rd(48, int64_t{});
@@ -256,13 +256,13 @@ NgramTableFile::NgramTableFile(const std::string &path) : path_(path) {
         info_.params.table_rows = info_.rows;
         info_.source_fingerprint = get_str(h.data() + 336), info_.converter_git = get_str(h.data() + 368);
         info_.fp8_scale = version >= 2 ? rd(400, float{}) : 0.0f;
-        STRIX_CHECK(version >= 2 || info_.dtype == NgramDtype::BF16, where, ": a version 1 table must be BF16");
+        FAF_CHECK(version >= 2 || info_.dtype == NgramDtype::BF16, where, ": a version 1 table must be BF16");
         check_info(info_, where);
-        STRIX_CHECK(rd(32, uint64_t{}) == kNgramTableDataOffset, where, ": data offset ", rd(32, uint64_t{}), ", expected ",
+        FAF_CHECK(rd(32, uint64_t{}) == kNgramTableDataOffset, where, ": data offset ", rd(32, uint64_t{}), ", expected ",
                     kNgramTableDataOffset);
         struct stat st;
-        STRIX_CHECK(::fstat(fd_, &st) == 0, where, ": fstat failed: ", std::strerror(errno));
-        STRIX_CHECK(rd(40, uint64_t{}) == info_.file_bytes() && (uint64_t)st.st_size == info_.file_bytes(), where,
+        FAF_CHECK(::fstat(fd_, &st) == 0, where, ": fstat failed: ", std::strerror(errno));
+        FAF_CHECK(rd(40, uint64_t{}) == info_.file_bytes() && (uint64_t)st.st_size == info_.file_bytes(), where,
                     ": ", info_.rows, " rows of ", info_.row_bytes(), " bytes make ", info_.file_bytes(),
                     " bytes; the header says ", rd(40, uint64_t{}), ", the file has ", (uint64_t)st.st_size,
                     " (truncated or appended to)");
@@ -276,4 +276,4 @@ NgramTableFile::~NgramTableFile() {
     if (fd_ >= 0) ::close(fd_);
 }
 
-}  // namespace strix
+}  // namespace faf

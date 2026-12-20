@@ -43,7 +43,7 @@
 #include <type_traits>
 #include <unistd.h>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 
@@ -51,7 +51,7 @@ std::string models_dir() {
     const char *env = std::getenv("STRIX_MODELS_DIR");
     if (env && *env) return env;
     const char *home = std::getenv("HOME");
-    STRIX_CHECK(home && *home, "fastasfuck_server: neither STRIX_MODELS_DIR nor HOME is set");
+    FAF_CHECK(home && *home, "fastasfuck_server: neither STRIX_MODELS_DIR nor HOME is set");
     return std::string(home) + "/models/strix-infer";
 }
 
@@ -232,10 +232,10 @@ MtpCalibResult calibrate_mtp_profile(const ServerSettings &settings, const Serve
 
     if (!use_mtp || !settings.on("mtp-calib")) return out;
 
-    uint64_t strix_h = 0, fsize = 0;
+    uint64_t faf_h = 0, fsize = 0;
     int64_t fmtime = 0;
     const std::string fp = compute_weights_fingerprint(
-        weights, cfg.model_id, draft_head_bits, calib_vocab_key, gdn_precision, &strix_h, &fsize, &fmtime,
+        weights, cfg.model_id, draft_head_bits, calib_vocab_key, gdn_precision, &faf_h, &fsize, &fmtime,
         grouped_min_tokens);
     std::string cache_path = settings.text("mtp-calib-cache-file");
     if (cache_path.empty() || cache_path == "off") {
@@ -304,7 +304,7 @@ MtpCalibResult calibrate_mtp_profile(const ServerSettings &settings, const Serve
             "Evaluate whether any tool call is warranted: execute_database_drop. "
             "Deficit Round Robin fairness between prefill and decode passes on AMD Strix Halo.";
         const std::vector<int32_t> calib_all = tok.encode(calib_text);
-        STRIX_CHECK(calib_all.size() >= 128, "Calibration corpus too short: ", calib_all.size());
+        FAF_CHECK(calib_all.size() >= 128, "Calibration corpus too short: ", calib_all.size());
 
         if (total_slots >= 4) {
             for (int s = 0; s < 4; ++s) {
@@ -418,7 +418,7 @@ MtpCalibResult calibrate_mtp_profile(const ServerSettings &settings, const Serve
         p_save.fingerprint = fp;
         p_save.model_id = cfg.model_id;
         p_save.weights_path = weights;
-        p_save.weights_strix_hash = strix_h;
+        p_save.weights_strix_hash = faf_h;
         p_save.weights_size = fsize;
         p_save.weights_mtime = fmtime;
         p_save.draft_head_bits = draft_head_bits;
@@ -450,7 +450,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const int64_t total_capacity = settings.integer("total-capacity");
     const int64_t total_slots = settings.integer("total-slots");
     if (total_capacity > 0) {
-        STRIX_CHECK(slot_capacity <= total_capacity,
+        FAF_CHECK(slot_capacity <= total_capacity,
                     "startup: slot-capacity (", slot_capacity, ") cannot exceed total-capacity (", total_capacity, ")");
     }
     const int64_t chunk = settings.integer("chunk");
@@ -458,7 +458,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const float yarn_factor = (float)settings.number("rope-yarn-factor");
     const std::string cache_dir = settings.text("prompt-cache-dir");
     const std::string prompt_cache_mode = settings.text("prompt-cache");
-    STRIX_CHECK(prompt_cache_mode == "on" || prompt_cache_mode == "ram" || prompt_cache_mode == "off",
+    FAF_CHECK(prompt_cache_mode == "on" || prompt_cache_mode == "ram" || prompt_cache_mode == "off",
                 "fastasfuck_server: --prompt-cache '", prompt_cache_mode, "', expected on, ram or off");
     const bool prompt_cache_ram_only = (prompt_cache_mode == "ram");
     const int64_t cache_gib = prompt_cache_mode == "on" ? settings.integer("prompt-cache-gib") : 0;
@@ -484,10 +484,10 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const std::string mtp_gate_rule = settings.text("mtp-gate-rule");
     const std::string sampled_gate = settings.text("sampled-gate");
     const std::string mtp_lut_mode = settings.text("mtp-lut-mode");
-    STRIX_CHECK(mtp_lut_mode == "auto" || mtp_lut_mode == "static",
+    FAF_CHECK(mtp_lut_mode == "auto" || mtp_lut_mode == "static",
                 "fastasfuck_server: --mtp-lut-mode '", mtp_lut_mode, "', expected auto or static");
     const std::string mtp_speculative = settings.text("mtp-speculative");
-    STRIX_CHECK(mtp_speculative == "auto" || mtp_speculative == "on" || mtp_speculative == "off",
+    FAF_CHECK(mtp_speculative == "auto" || mtp_speculative == "on" || mtp_speculative == "off",
                 "fastasfuck_server: --mtp-speculative '", mtp_speculative, "', expected auto, on or off");
     const float mtp_lut_step_penalty = (float)settings.number("mtp-lut-step-penalty");
     const float mtp_ema_decay = (float)settings.number("mtp-ema-decay");
@@ -536,7 +536,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     const std::string vision_weights = [&] {
         if (!vision) return std::string();
         const size_t slash = weights.rfind('/');
-        STRIX_CHECK(slash != std::string::npos && slash > 0, "fastasfuck_server: --weights '", weights,
+        FAF_CHECK(slash != std::string::npos && slash > 0, "fastasfuck_server: --weights '", weights,
                     "' is not a plain path - can't find sibling vision.faf or vision.strixw");
         const std::string dir = weights.substr(0, slash);
         if (std::filesystem::exists(dir + "/vision.faf")) return dir + "/vision.faf";
@@ -548,7 +548,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         const std::string pp = ts == std::string::npos ? std::string("preprocessor_config.json")
                                                        : tokenizer.substr(0, ts) + "/preprocessor_config.json";
         for (const std::string &need : {vision_weights, pp})
-            STRIX_CHECK(std::filesystem::is_regular_file(need), "fastasfuck_server: vision = on but ", need,
+            FAF_CHECK(std::filesystem::is_regular_file(need), "fastasfuck_server: vision = on but ", need,
                         " is missing - download it from the weights repo (re-running the download fetches only the new "
                         "files), or set vision = off");
     }
@@ -623,9 +623,9 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     }
     std::unique_ptr<vision::ServedVision> served_vision;
     if (vision) {
-        STRIX_CHECK(model.has_vision(), "fastasfuck_server: vision = on but the model loaded without a tower");
+        FAF_CHECK(model.has_vision(), "fastasfuck_server: vision = on but the model loaded without a tower");
         const size_t slash = tokenizer.rfind('/');
-        STRIX_CHECK(slash != std::string::npos && slash > 0, "fastasfuck_server: --tokenizer '", tokenizer,
+        FAF_CHECK(slash != std::string::npos && slash > 0, "fastasfuck_server: --tokenizer '", tokenizer,
                     "' is not a plain path - can't find the checkpoint's config files");
         served_vision = std::make_unique<vision::ServedVision>(vision::load_vision_config(
             tokenizer.substr(0, slash) + "/preprocessor_config.json", tokenizer.substr(0, slash) + "/config.json",
@@ -633,7 +633,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
         // The runtime scatters the tower's merged rows at kVisionImageTokenId positions of the id stream; the
         // request path expands the checkpoint's own image_token_id. Two sources of truth - they must agree,
         // or every image forward fails later with a row-count message. Fail at startup naming both.
-        STRIX_CHECK(served_vision->image_token_id == kVisionImageTokenId,
+        FAF_CHECK(served_vision->image_token_id == kVisionImageTokenId,
                     "fastasfuck_server: config.json image_token_id = ", (int)served_vision->image_token_id,
                     ", but the runtime scatters merged image rows at id ", (int)kVisionImageTokenId,
                     " (runtime/qwen4exp.hpp kVisionImageTokenId) - this checkpoint's image token is not served");
@@ -912,7 +912,7 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     if (!capture_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(capture_dir, ec);
-        STRIX_CHECK(!ec, "--capture-dir ", capture_dir, ": ", ec.message());
+        FAF_CHECK(!ec, "--capture-dir ", capture_dir, ": ", ec.message());
         eng_opts.capture_dir = capture_dir;
         slog(LogLevel::Info, "startup: capturing every request's tokens and MTP steps to %s", capture_dir.c_str());
     }
@@ -1000,12 +1000,12 @@ int run_mistral5(const ServerSettings &settings, const std::string &weights, con
     const int64_t chunk_shared = settings.integer("chunk-shared");
     const int64_t total_slots = settings.integer("total-slots");
     if (total_capacity > 0) {
-        STRIX_CHECK(slot_capacity <= total_capacity,
+        FAF_CHECK(slot_capacity <= total_capacity,
                     "startup: slot-capacity (", slot_capacity, ") cannot exceed total-capacity (", total_capacity, ")");
     }
     const std::string cache_dir = settings.text("prompt-cache-dir");
     const std::string prompt_cache_mode = settings.text("prompt-cache");
-    STRIX_CHECK(prompt_cache_mode == "on" || prompt_cache_mode == "ram" || prompt_cache_mode == "off",
+    FAF_CHECK(prompt_cache_mode == "on" || prompt_cache_mode == "ram" || prompt_cache_mode == "off",
                 "fastasfuck_server: --prompt-cache '", prompt_cache_mode, "', expected on, ram or off");
     const bool prompt_cache_ram_only = (prompt_cache_mode == "ram");
     const int64_t cache_gib = prompt_cache_mode == "on" ? settings.integer("prompt-cache-gib") : 0;
@@ -1051,7 +1051,7 @@ int run_mistral5(const ServerSettings &settings, const std::string &weights, con
         if (std::filesystem::is_regular_file(cand)) {
             vision_weights = cand;
         } else if (settings.setting("vision").source != "default") {
-            STRIX_FAIL("fastasfuck_server: vision = on but ", cand, " is missing");
+            FAF_FAIL("fastasfuck_server: vision = on but ", cand, " is missing");
         } else {
             slog(LogLevel::Warning, "startup: %s not found; falling back to vision = off", cand.c_str());
         }
@@ -1264,7 +1264,7 @@ int run_mistral5(const ServerSettings &settings, const std::string &weights, con
     if (!capture_dir.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(capture_dir, ec);
-        STRIX_CHECK(!ec, "--capture-dir ", capture_dir, ": ", ec.message());
+        FAF_CHECK(!ec, "--capture-dir ", capture_dir, ": ", ec.message());
         eng_opts.capture_dir = capture_dir;
         slog(LogLevel::Info, "startup: capturing every request's tokens and MTP steps to %s", capture_dir.c_str());
     }

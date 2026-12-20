@@ -6,7 +6,7 @@
 
 #include <algorithm>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -190,7 +190,7 @@ OutputParser::OutputParser(const Tokenizer &tok, Config cfg)
       call_end_(is_mistral5_ ? -1 : tok.id_of("</tool_call>")),
       phase_((cfg_.thinking && !is_mistral5_) ? Phase::Reasoning : Phase::Content), rng_(cfg_.id_seed) {
     for (const std::string &s : cfg_.stop) {
-        STRIX_CHECK(!s.empty() && json::valid_utf8(s), "OutputParser: stop strings must be non-empty UTF-8");
+        FAF_CHECK(!s.empty() && json::valid_utf8(s), "OutputParser: stop strings must be non-empty UTF-8");
         max_stop_ = std::max(max_stop_, s.size());
     }
 }
@@ -422,7 +422,7 @@ bool OutputParser::flush_mistral5_call(std::vector<OutputEvent> &out, bool at_fi
 }
 
 bool OutputParser::feed(int32_t id, std::vector<OutputEvent> &out) {
-    STRIX_CHECK(!stopped_, "OutputParser::feed after a stop string ended generation");
+    FAF_CHECK(!stopped_, "OutputParser::feed after a stop string ended generation");
     const std::string &bytes = tok_.token_bytes(id);
     // A tag not after a newline is the tag's text (Config::literal_tags): the model naming a control token in prose
     // does not open a call. For Tekken (is_mistral5_), dedicated control tokens are always structural.
@@ -574,7 +574,7 @@ bool OutputParser::close_value_text(std::string &into, size_t v_end) {
 
 void OutputParser::advance_call(std::vector<OutputEvent> &out) {
     const std::string &b = call_body_;
-    STRIX_CHECK(call_at_ <= b.size() && value_scan_ <= b.size() && name_scan_ <= b.size() && value_sent_ <= b.size(),
+    FAF_CHECK(call_at_ <= b.size() && value_scan_ <= b.size() && name_scan_ <= b.size() && value_sent_ <= b.size(),
                 "OutputParser::advance_call: scan offsets call_at_", call_at_, " value_scan_", value_scan_, " name_scan_",
                 name_scan_, " value_sent_", value_sent_, " past the call body's ", b.size(), " bytes");
     const auto args = [&](std::string piece) {
@@ -769,4 +769,4 @@ void OutputParser::finish(std::vector<OutputEvent> &out) {
     release(content_, out, true);
 }
 
-}  // namespace strix
+}  // namespace faf

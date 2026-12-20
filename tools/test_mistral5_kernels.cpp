@@ -30,8 +30,8 @@
 #include <random>
 #include <vector>
 
-using namespace strix;
-using namespace strix::kernels;
+using namespace faf;
+using namespace faf::kernels;
 
 namespace {
 
@@ -148,13 +148,13 @@ void test_moe_mxfp4(hipStream_t stream) {
     DeviceBuffer<uint8_t> d_w1q(w1_q.size(), "w1q"), d_w1sc(w1_sc.size(), "w1sc"), d_w2q(w2_q.size(), "w2q"), d_w2sc(w2_sc.size(), "w2sc");
     DeviceBuffer<float> d_x(x_h.size(), "x"), d_h(h_ref.size(), "h"), d_y(y_ref.size(), "y"), d_coef(coef_h.size(), "coef");
     DeviceBuffer<int32_t> d_ids(ids_h.size(), "ids");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w1q.get(), w1_q.data(), w1_q.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w1sc.get(), w1_sc.data(), w1_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w2q.get(), w2_q.data(), w2_q.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w2sc.get(), w2_sc.data(), w2_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_h.data(), x_h.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_ids.get(), ids_h.data(), ids_h.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_coef.get(), coef_h.data(), coef_h.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w1q.get(), w1_q.data(), w1_q.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w1sc.get(), w1_sc.data(), w1_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w2q.get(), w2_q.data(), w2_q.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w2sc.get(), w2_sc.data(), w2_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_h.data(), x_h.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_ids.get(), ids_h.data(), ids_h.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_coef.get(), coef_h.data(), coef_h.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
 
     Mxfp4DeviceView v1{d_w1q.get(), d_w1sc.get(), E * I, K, 32};
     Mxfp4DeviceView v2{d_w2q.get(), d_w2sc.get(), E * K, I, 32};
@@ -162,9 +162,9 @@ void test_moe_mxfp4(hipStream_t stream) {
     linear_mxfp4_experts_combine(d_h.get(), v2, E, d_ids.get(), d_coef.get(), M, A, d_y.get(), Act::F32, stream);
 
     std::vector<float> h_gpu(h_ref.size()), y_gpu(y_ref.size());
-    STRIX_HIP_CHECK(hipMemcpyAsync(h_gpu.data(), d_h.get(), h_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(y_gpu.data(), d_y.get(), y_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipMemcpyAsync(h_gpu.data(), d_h.get(), h_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(y_gpu.data(), d_y.get(), y_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
     float max_dh = 0.0f, max_dy = 0.0f, max_y_abs = 1e-6f;
     for (size_t i = 0; i < h_ref.size(); ++i) max_dh = std::max(max_dh, std::abs(h_ref[i] - h_gpu[i]));
@@ -174,7 +174,7 @@ void test_moe_mxfp4(hipStream_t stream) {
     }
     std::printf("[PASS] moe_mxfp4: max_dh=%.3e, max_dy=%.3e (rel=%.3e)\n", max_dh, max_dy, max_dy / max_y_abs);
     std::fflush(stdout);
-    STRIX_CHECK(max_dh < 1e-3f && (max_dy / max_y_abs) < 1e-5f, "moe_mxfp4 mismatch");
+    FAF_CHECK(max_dh < 1e-3f && (max_dy / max_y_abs) < 1e-5f, "moe_mxfp4 mismatch");
 }
 
 void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
@@ -198,10 +198,10 @@ void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
 
     DeviceBuffer<uint8_t> d_w1q(w1_q.size(), "w1q"), d_w1sc(w1_sc.size(), "w1sc");
     DeviceBuffer<uint8_t> d_w2q(w2_q.size(), "w2q"), d_w2sc(w2_sc.size(), "w2sc");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w1q.get(), w1_q.data(), w1_q.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w1sc.get(), w1_sc.data(), w1_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w2q.get(), w2_q.data(), w2_q.size(), hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_w2sc.get(), w2_sc.data(), w2_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w1q.get(), w1_q.data(), w1_q.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w1sc.get(), w1_sc.data(), w1_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w2q.get(), w2_q.data(), w2_q.size(), hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_w2sc.get(), w2_sc.data(), w2_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
     Mxfp4DeviceView v1{d_w1q.get(), d_w1sc.get(), E * I, K, 32};
     Mxfp4DeviceView v2{d_w2q.get(), d_w2sc.get(), E * K, I, 32};
 
@@ -209,26 +209,26 @@ void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
     {
         std::vector<uint8_t> s0_sc(E * I * (K / 32), 0);
         DeviceBuffer<uint8_t> d_s0sc(s0_sc.size(), "s0sc");
-        STRIX_HIP_CHECK(hipMemcpyAsync(d_s0sc.get(), s0_sc.data(), s0_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
+        FAF_HIP_CHECK(hipMemcpyAsync(d_s0sc.get(), s0_sc.data(), s0_sc.size(), hipMemcpyHostToDevice, stream), "h2d");
         std::vector<float> x0(K, 1.0f), h0_gpu(A * I);
         std::vector<int32_t> id0(A);
         for (int64_t a = 0; a < A; ++a) id0[a] = (int32_t)(a % E);
         DeviceBuffer<float> d_x0(K, "x0"), d_h0(A * I, "h0");
         DeviceBuffer<int32_t> d_id0(A, "id0");
-        STRIX_HIP_CHECK(hipMemcpyAsync(d_x0.get(), x0.data(), K * 4, hipMemcpyHostToDevice, stream), "h2d");
-        STRIX_HIP_CHECK(hipMemcpyAsync(d_id0.get(), id0.data(), A * 4, hipMemcpyHostToDevice, stream), "h2d");
+        FAF_HIP_CHECK(hipMemcpyAsync(d_x0.get(), x0.data(), K * 4, hipMemcpyHostToDevice, stream), "h2d");
+        FAF_HIP_CHECK(hipMemcpyAsync(d_id0.get(), id0.data(), A * 4, hipMemcpyHostToDevice, stream), "h2d");
         Mxfp4DeviceView v1_s0{d_w1q.get(), d_s0sc.get(), E * I, K, 32};
         linear_mxfp4_experts_gather_clamped_relu2(d_x0.get(), v1_s0, E, d_id0.get(), 1, A, d_h0.get(), clamp_scale,
                                                   Act::F32, stream);
-        STRIX_HIP_CHECK(hipMemcpyAsync(h0_gpu.data(), d_h0.get(), h0_gpu.size() * 4, hipMemcpyDeviceToHost, stream),
+        FAF_HIP_CHECK(hipMemcpyAsync(h0_gpu.data(), d_h0.get(), h0_gpu.size() * 4, hipMemcpyDeviceToHost, stream),
                         "d2h");
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-        for (float v : h0_gpu) STRIX_CHECK(std::isfinite(v) && v >= 0.0f, "s==0 E8M0 finite");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+        for (float v : h0_gpu) FAF_CHECK(std::isfinite(v) && v >= 0.0f, "s==0 E8M0 finite");
     }
 
     DeviceBuffer<uint8_t> d_ws(moe_dedup_small_bytes(M_max, A), "dedup_ws");
     DeviceBuffer<uint32_t> d_err(4, "dedup_err");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "zero");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "zero");
 
     auto to_bf16 = [](float f) -> uint16_t {
         uint32_t u;
@@ -253,15 +253,15 @@ void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
         }
         DeviceBuffer<int32_t> d_ids(M * A, "ids");
         DeviceBuffer<float> d_coef(M * A, "coef"), d_partial(M * A * K, "partial");
-        STRIX_HIP_CHECK(hipMemcpyAsync(d_ids.get(), ids_h.data(), M * A * 4, hipMemcpyHostToDevice, stream), "h2d");
-        STRIX_HIP_CHECK(hipMemcpyAsync(d_coef.get(), coef_h.data(), M * A * 4, hipMemcpyHostToDevice, stream), "h2d");
+        FAF_HIP_CHECK(hipMemcpyAsync(d_ids.get(), ids_h.data(), M * A * 4, hipMemcpyHostToDevice, stream), "h2d");
+        FAF_HIP_CHECK(hipMemcpyAsync(d_coef.get(), coef_h.data(), M * A * 4, hipMemcpyHostToDevice, stream), "h2d");
         moe_dedup_small(d_ids.get(), M, A, E, d_ws.get(), d_ws.size(), d_err.get(), stream);
 
         // BF16 check
         {
             DeviceBuffer<uint16_t> d_x(M * K, "x_bf"), d_h_m1(M * A * I, "h_m1"), d_h_dd(M * A * I, "h_dd"),
                 d_y_m1(M * K, "y_m1"), d_y_dd(M * K, "y_dd");
-            STRIX_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_bf.data(), M * K * 2, hipMemcpyHostToDevice, stream), "h2d");
+            FAF_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_bf.data(), M * K * 2, hipMemcpyHostToDevice, stream), "h2d");
             for (int64_t m = 0; m < M; ++m) {
                 linear_mxfp4_experts_gather_clamped_relu2(d_x.get() + m * K, v1, E, d_ids.get() + m * A, 1, A,
                                                           d_h_m1.get() + m * A * I, clamp_scale, Act::BF16, stream);
@@ -274,17 +274,17 @@ void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
             linear_mxfp4_experts_combine_dedup(d_h_dd.get(), v2, E, d_ids.get(), d_coef.get(), d_ws.get(),
                                                d_ws.size(), d_partial.get(), M, A, d_y_dd.get(), Act::BF16, stream);
             std::vector<uint16_t> h1(M * A * I), h2(M * A * I), y1(M * K), y2(M * K);
-            STRIX_HIP_CHECK(hipMemcpyAsync(h1.data(), d_h_m1.get(), h1.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipMemcpyAsync(h2.data(), d_h_dd.get(), h2.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipMemcpyAsync(y1.data(), d_y_m1.get(), y1.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipMemcpyAsync(y2.data(), d_y_dd.get(), y2.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipMemcpyAsync(h1.data(), d_h_m1.get(), h1.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipMemcpyAsync(h2.data(), d_h_dd.get(), h2.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipMemcpyAsync(y1.data(), d_y_m1.get(), y1.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipMemcpyAsync(y2.data(), d_y_dd.get(), y2.size() * 2, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             int diff_h = 0, diff_y = 0;
             for (size_t i = 0; i < h1.size(); ++i)
                 if (h1[i] != h2[i]) ++diff_h;
             for (size_t i = 0; i < y1.size(); ++i)
                 if (y1[i] != y2[i]) ++diff_y;
-            STRIX_CHECK(diff_h == 0 && diff_y == 0, "BF16 dedup bit-identity mismatch at M=", M,
+            FAF_CHECK(diff_h == 0 && diff_y == 0, "BF16 dedup bit-identity mismatch at M=", M,
                         " diff_h=", diff_h, " diff_y=", diff_y);
         }
 
@@ -292,7 +292,7 @@ void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
         {
             DeviceBuffer<float> d_x(M * K, "x_f"), d_h_m1(M * A * I, "h_m1"), d_h_dd(M * A * I, "h_dd"),
                 d_y_m1(M * K, "y_m1"), d_y_dd(M * K, "y_dd");
-            STRIX_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_f.data(), M * K * 4, hipMemcpyHostToDevice, stream), "h2d");
+            FAF_HIP_CHECK(hipMemcpyAsync(d_x.get(), x_f.data(), M * K * 4, hipMemcpyHostToDevice, stream), "h2d");
             for (int64_t m = 0; m < M; ++m) {
                 linear_mxfp4_experts_gather_clamped_relu2(d_x.get() + m * K, v1, E, d_ids.get() + m * A, 1, A,
                                                           d_h_m1.get() + m * A * I, clamp_scale, Act::F32, stream);
@@ -305,15 +305,15 @@ void test_moe_mxfp4_dedup_bit_identity(hipStream_t stream) {
             linear_mxfp4_experts_combine_dedup(d_h_dd.get(), v2, E, d_ids.get(), d_coef.get(), d_ws.get(),
                                                d_ws.size(), d_partial.get(), M, A, d_y_dd.get(), Act::F32, stream);
             std::vector<float> h1(M * A * I), h2(M * A * I), y1(M * K), y2(M * K);
-            STRIX_HIP_CHECK(hipMemcpyAsync(h1.data(), d_h_m1.get(), h1.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipMemcpyAsync(h2.data(), d_h_dd.get(), h2.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipMemcpyAsync(y1.data(), d_y_m1.get(), y1.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipMemcpyAsync(y2.data(), d_y_dd.get(), y2.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipMemcpyAsync(h1.data(), d_h_m1.get(), h1.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipMemcpyAsync(h2.data(), d_h_dd.get(), h2.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipMemcpyAsync(y1.data(), d_y_m1.get(), y1.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipMemcpyAsync(y2.data(), d_y_dd.get(), y2.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             float max_dh = 0.0f, max_dy = 0.0f;
             for (size_t i = 0; i < h1.size(); ++i) max_dh = std::max(max_dh, std::abs(h1[i] - h2[i]));
             for (size_t i = 0; i < y1.size(); ++i) max_dy = std::max(max_dy, std::abs(y1[i] - y2[i]));
-            STRIX_CHECK(max_dh == 0.0f && max_dy == 0.0f, "F32 dedup bit-identity mismatch at M=", M,
+            FAF_CHECK(max_dh == 0.0f && max_dy == 0.0f, "F32 dedup bit-identity mismatch at M=", M,
                         " max_dh=", max_dh, " max_dy=", max_dy);
         }
     }
@@ -352,26 +352,26 @@ void test_mistral5_ops(hipStream_t stream) {
     }
 
     DeviceBuffer<float> d_st(st.size(), "st"), d_rl(S, "rl"), d_nw(D, "nw"), d_out(T * D, "out"), d_upd(T * D, "upd"), d_wl(S, "wl"), d_ret(S, "ret");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_st.get(), st.data(), st.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_rl.get(), rl.data(), S * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_nw.get(), nw.data(), D * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_upd.get(), upd.data(), upd.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_wl.get(), wl.data(), S * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_ret.get(), ret.data(), S * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_st.get(), st.data(), st.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_rl.get(), rl.data(), S * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_nw.get(), nw.data(), D * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_upd.get(), upd.data(), upd.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_wl.get(), wl.data(), S * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_ret.get(), ret.data(), S * 4, hipMemcpyHostToDevice, stream), "h2d");
 
     wide_residual_read_rmsnorm(d_st.get(), d_rl.get(), d_nw.get(), d_out.get(), T, S, D, 1e-5f, Act::F32, stream);
     wide_residual_write(d_st.get(), d_upd.get(), nullptr, d_wl.get(), d_ret.get(), 0.1f, T, S, D, Act::F32, stream);
 
     std::vector<float> out_gpu(T * D), st_gpu(st.size());
-    STRIX_HIP_CHECK(hipMemcpyAsync(out_gpu.data(), d_out.get(), out_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(st_gpu.data(), d_st.get(), st_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipMemcpyAsync(out_gpu.data(), d_out.get(), out_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(st_gpu.data(), d_st.get(), st_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
     float max_o = 0.0f, max_s = 0.0f;
     for (size_t i = 0; i < out_ref.size(); ++i) max_o = std::max(max_o, std::abs(out_ref[i] - out_gpu[i]));
     for (size_t i = 0; i < st_ref.size(); ++i) max_s = std::max(max_s, std::abs(st_ref[i] - st_gpu[i]));
     std::printf("[PASS] wide_residual: max_out=%.3e, max_stream=%.3e\n", max_o, max_s);
-    STRIX_CHECK(max_o < 1e-5f && max_s < 1e-5f, "wide_residual mismatch");
+    FAF_CHECK(max_o < 1e-5f && max_s < 1e-5f, "wide_residual mismatch");
 
     // 2. Sigmoid bias router topk (E=512, K=10)
     const int64_t E = 512, K = 10;
@@ -380,14 +380,14 @@ void test_mistral5_ops(hipStream_t stream) {
     for (auto &v : rbias) v = u(rng) * 0.2f;
     DeviceBuffer<float> d_rlog(rlog.size(), "rlog"), d_rbias(E, "rbias"), d_rw(T * K, "rw");
     DeviceBuffer<int32_t> d_rids(T * K, "rids");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_rlog.get(), rlog.data(), rlog.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_rbias.get(), rbias.data(), E * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_rlog.get(), rlog.data(), rlog.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_rbias.get(), rbias.data(), E * 4, hipMemcpyHostToDevice, stream), "h2d");
     sigmoid_bias_router_topk(d_rlog.get(), d_rbias.get(), d_rids.get(), d_rw.get(), T, E, K, 3.16f, stream);
     std::vector<int32_t> rids_gpu(T * K);
     std::vector<float> rw_gpu(T * K);
-    STRIX_HIP_CHECK(hipMemcpyAsync(rids_gpu.data(), d_rids.get(), rids_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(rw_gpu.data(), d_rw.get(), rw_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipMemcpyAsync(rids_gpu.data(), d_rids.get(), rids_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(rw_gpu.data(), d_rw.get(), rw_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
     for (int64_t t = 0; t < T; ++t) {
         std::vector<std::pair<float, int32_t>> cand(E);
         for (int64_t e = 0; e < E; ++e) cand[e] = {sigmoid_cpu(rlog[t * E + e]) + rbias[e], (int32_t)e};
@@ -397,9 +397,9 @@ void test_mistral5_ops(hipStream_t stream) {
         float ws = 0.0f;
         for (int64_t k = 0; k < K; ++k) ws += sigmoid_cpu(rlog[t * E + cand[k].second]);
         for (int64_t k = 0; k < K; ++k) {
-            STRIX_CHECK(rids_gpu[t * K + k] == cand[k].second, "router id mismatch");
+            FAF_CHECK(rids_gpu[t * K + k] == cand[k].second, "router id mismatch");
             float ew = sigmoid_cpu(rlog[t * E + cand[k].second]) * (3.16f / ws);
-            STRIX_CHECK(std::abs(rw_gpu[t * K + k] - ew) < 1e-5f, "router weight mismatch");
+            FAF_CHECK(std::abs(rw_gpu[t * K + k] - ew) < 1e-5f, "router weight mismatch");
         }
     }
     std::printf("[PASS] sigmoid_bias_router_topk: exact E=512 K=10 match\n");
@@ -423,12 +423,12 @@ void test_mistral5_ops(hipStream_t stream) {
     DeviceBuffer<uint16_t> d_sws(T_att * cap, "sws");
     DeviceBuffer<int32_t> d_topk(T_att * topk, "topk");
     DeviceBuffer<float> d_qm(q_mqa.size(), "qm"), d_kmc(k_mqa_c.size(), "kmc"), d_vmc(v_mqa_c.size(), "vmc"), d_om(q_mqa.size(), "om");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_qi.get(), q_idx.data(), q_idx.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_kic.get(), k_idx_c.data(), k_idx_c.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_wi.get(), w_idx.data(), w_idx.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_qm.get(), q_mqa.data(), q_mqa.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_kmc.get(), k_mqa_c.data(), k_mqa_c.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_vmc.get(), v_mqa_c.data(), v_mqa_c.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_qi.get(), q_idx.data(), q_idx.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_kic.get(), k_idx_c.data(), k_idx_c.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_wi.get(), w_idx.data(), w_idx.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_qm.get(), q_mqa.data(), q_mqa.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_kmc.get(), k_mqa_c.data(), k_mqa_c.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_vmc.get(), v_mqa_c.data(), v_mqa_c.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
 
     dsa_indexer_scores_topk(d_qi.get(), d_kic.get(), d_wi.get(), d_topk.get(), d_sws.get(), cap, T_att, pos0, H_idx,
                             D_idx, topk, w_scale, Act::F32, stream);
@@ -437,9 +437,9 @@ void test_mistral5_ops(hipStream_t stream) {
 
     std::vector<float> om_gpu(q_mqa.size());
     std::vector<int32_t> topk_gpu(T_att * topk);
-    STRIX_HIP_CHECK(hipMemcpyAsync(om_gpu.data(), d_om.get(), om_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(topk_gpu.data(), d_topk.get(), topk_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipMemcpyAsync(om_gpu.data(), d_om.get(), om_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(topk_gpu.data(), d_topk.get(), topk_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
     // Verify sparse attention output against CPU using topk_gpu (and verify topk_gpu matches CPU top-2048 scores)
     float max_att = 0.0f;
@@ -459,7 +459,7 @@ void test_mistral5_ops(hipStream_t stream) {
         float kth_score = sc[topk - 1].first;
         for (int64_t j = 0; j < topk; ++j) {
             int32_t idx = topk_gpu[t * topk + j];
-            STRIX_CHECK(idx >= 0 && idx < P, "dsa topk out of range");
+            FAF_CHECK(idx >= 0 && idx < P, "dsa topk out of range");
         }
         (void)kth_score;
 
@@ -485,7 +485,7 @@ void test_mistral5_ops(hipStream_t stream) {
         }
     }
     std::printf("[PASS] dsa_indexer + dsa_mqa_attention (pos0=2100, topk=2048): max_diff=%.3e\n", max_att);
-    STRIX_CHECK(max_att < 1e-5f, "dsa_mqa_attention mismatch");
+    FAF_CHECK(max_att < 1e-5f, "dsa_mqa_attention mismatch");
 }
 
 void test_gdp(hipStream_t stream) {
@@ -510,12 +510,12 @@ void test_gdp(hipStream_t stream) {
     DeviceBuffer<float> d_st_pt(Hv * Dk * Dv, "st_pt"), d_st_ch(Hv * Dk * Dv, "st_ch"), d_out_pt(T * Hv * Dv, "out_pt"), d_out_ch(T * Hv * Dv, "out_ch");
     DeviceBuffer<float> d_y(T * Hv * Dv, "y");
 
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_in.get(), in_proj.data(), in_proj.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_db.get(), db.data(), db.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_cw.get(), cw.data(), cw.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_al.get(), alog.data(), Hv * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_dt.get(), dtb.data(), Hv * 4, hipMemcpyHostToDevice, stream), "h2d");
-    STRIX_HIP_CHECK(hipMemcpyAsync(d_onw.get(), onw.data(), onw.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_in.get(), in_proj.data(), in_proj.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_db.get(), db.data(), db.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_cw.get(), cw.data(), cw.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_al.get(), alog.data(), Hv * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_dt.get(), dtb.data(), Hv * 4, hipMemcpyHostToDevice, stream), "h2d");
+    FAF_HIP_CHECK(hipMemcpyAsync(d_onw.get(), onw.data(), onw.size() * 4, hipMemcpyHostToDevice, stream), "h2d");
 
     GdpFrontShape fs{T, Hk, Dk, Hv, Dv, nh, in_ts, db_ts};
     gdp_front(d_in.get(), d_db.get(), fs, d_cw.get(), nullptr, d_cs.get(), true, d_al.get(), d_dt.get(),
@@ -528,15 +528,15 @@ void test_gdp(hipStream_t stream) {
 
     std::vector<float> out_pt(T * Hv * Dv), out_ch(T * Hv * Dv), st_pt(Hv * Dk * Dv), st_ch(Hv * Dk * Dv), y_gpu(T * Hv * Dv);
     std::vector<float> qkv_h(T * C), beta_h(T * Hv * nh), g_h(T * Hv);
-    STRIX_HIP_CHECK(hipMemcpyAsync(out_pt.data(), d_out_pt.get(), out_pt.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(out_ch.data(), d_out_ch.get(), out_ch.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(st_pt.data(), d_st_pt.get(), st_pt.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(st_ch.data(), d_st_ch.get(), st_ch.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(y_gpu.data(), d_y.get(), y_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(qkv_h.data(), d_qkv.get(), qkv_h.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(beta_h.data(), d_beta.get(), beta_h.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipMemcpyAsync(g_h.data(), d_g.get(), g_h.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipMemcpyAsync(out_pt.data(), d_out_pt.get(), out_pt.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(out_ch.data(), d_out_ch.get(), out_ch.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(st_pt.data(), d_st_pt.get(), st_pt.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(st_ch.data(), d_st_ch.get(), st_ch.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(y_gpu.data(), d_y.get(), y_gpu.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(qkv_h.data(), d_qkv.get(), qkv_h.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(beta_h.data(), d_beta.get(), beta_h.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipMemcpyAsync(g_h.data(), d_g.get(), g_h.size() * 4, hipMemcpyDeviceToHost, stream), "d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
     float max_pt_ch = 0.0f, max_st = 0.0f;
     for (size_t i = 0; i < out_pt.size(); ++i) max_pt_ch = std::max(max_pt_ch, std::abs(out_pt[i] - out_ch[i]));
@@ -593,7 +593,7 @@ void test_gdp(hipStream_t stream) {
     }
     std::printf("[PASS] gdp (T=%lld): PerToken_vs_CPU=%.3e, Chunked_vs_PerToken=%.3e, state_diff=%.3e, gated_norm=%.3e\n",
                 (long long)T, max_cpu, max_pt_ch, max_st, max_gn);
-    STRIX_CHECK(max_cpu < 1e-4f && max_pt_ch < 2e-4f && max_st < 2e-4f && max_gn < 1e-4f, "gdp mismatch");
+    FAF_CHECK(max_cpu < 1e-4f && max_pt_ch < 2e-4f && max_st < 2e-4f && max_gn < 1e-4f, "gdp mismatch");
 }
 
 void test_moe_mxfp4_grouped_and_2stage(hipStream_t stream) {
@@ -680,7 +680,7 @@ void test_moe_mxfp4_grouped_and_2stage(hipStream_t stream) {
     size_t ws_bytes = moe_route_workspace_bytes(M, A, E);
     DeviceBuffer<uint8_t> d_ws(ws_bytes, "ws");
     DeviceBuffer<uint32_t> d_err(4, "err");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "err zero");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "err zero");
 
     Mxfp4DeviceView v1{d_w1q.get(), d_w1s.get(), E * I, K, 32};
     Mxfp4DeviceView v2{d_w2q.get(), d_w2s.get(), E * K, I, 32};
@@ -691,7 +691,7 @@ void test_moe_mxfp4_grouped_and_2stage(hipStream_t stream) {
                                                       clamp_scale, Act::BF16, stream, d_xg.get());
     linear_mxfp4_experts_combine_grouped(d_h.get(), v2, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
                                          d_partial.get(), M, A, d_y.get(), Act::BF16, stream);
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
     auto y_bf16 = d_y.to_host();
     float max_y = 0.0f, norm_y = 0.0f;
@@ -709,7 +709,7 @@ void test_moe_mxfp4_grouped_and_2stage(hipStream_t stream) {
                                               Act::BF16, stream);
     linear_mxfp4_experts_combine(d_h.get(), v2, E, d_ids.get(), d_coef.get(), M, A, d_y.get(), Act::BF16,
                                  stream, d_partial.get());
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
     y_bf16 = d_y.to_host();
     float max_2s = 0.0f;
     for (int64_t i = 0; i < M * K; ++i) {
@@ -721,7 +721,7 @@ void test_moe_mxfp4_grouped_and_2stage(hipStream_t stream) {
     float rel_2s = max_2s / std::max(1e-6f, norm_y);
     std::printf("[PASS] moe_mxfp4_grouped (M=%lld BF16): rel_wmma=%.3e, rel_2stage=%.3e\n", (long long)M, rel_grp,
                 rel_2s);
-    STRIX_CHECK(rel_grp < 2e-2f && rel_2s < 2e-2f, "moe_mxfp4_grouped mismatch");
+    FAF_CHECK(rel_grp < 2e-2f && rel_2s < 2e-2f, "moe_mxfp4_grouped mismatch");
 }
 
 void test_dsa_parallel_and_splitk(hipStream_t stream) {
@@ -758,7 +758,7 @@ void test_dsa_parallel_and_splitk(hipStream_t stream) {
                       scale, Act::F32, stream, nullptr);
     dsa_mqa_attention(d_q.get(), d_kc.get(), d_vc.get(), d_tk.get(), d_out.get(), T, pos0, Hq, D, topk, scale,
                       Act::F32, stream, d_sws.get());
-    STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
     auto tk = d_tk.to_host();
     auto tk_ref = d_tk_ref.to_host();
@@ -768,23 +768,23 @@ void test_dsa_parallel_and_splitk(hipStream_t stream) {
     for (int64_t t = 0; t < T; ++t) {
         std::sort(tk.begin() + t * topk, tk.begin() + (t + 1) * topk);
         std::sort(tk_ref.begin() + t * topk, tk_ref.begin() + (t + 1) * topk);
-        STRIX_CHECK(std::equal(tk.begin() + t * topk, tk.begin() + (t + 1) * topk, tk_ref.begin() + t * topk),
+        FAF_CHECK(std::equal(tk.begin() + t * topk, tk.begin() + (t + 1) * topk, tk_ref.begin() + t * topk),
                     "parallel topk set mismatch");
     }
     float max_diff = 0.0f;
     for (size_t i = 0; i < out.size(); ++i) max_diff = std::max(max_diff, std::abs(out[i] - out_ref[i]));
     std::printf("[PASS] dsa_parallel_splitk (P=%lld, topk=%lld): exact topk set, max_diff=%.3e\n", (long long)P_max,
                 (long long)topk, max_diff);
-    STRIX_CHECK(max_diff < 1e-5f, "split-K MQA mismatch");
+    FAF_CHECK(max_diff < 1e-5f, "split-K MQA mismatch");
 }
 
 void bench_mistral5(hipStream_t stream) {
     auto time_ms = [&](auto &&fn, int trials) {
         fn();  // untimed warmup
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "warmup sync");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "warmup sync");
         auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < trials; ++i) fn();
-        STRIX_HIP_CHECK(hipStreamSynchronize(stream), "bench sync");
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "bench sync");
         auto t1 = std::chrono::steady_clock::now();
         return std::chrono::duration<double, std::milli>(t1 - t0).count() / trials;
     };
@@ -793,22 +793,22 @@ void bench_mistral5(hipStream_t stream) {
     const int64_t E = 512, A = 10, K = 768, I = 4096, M_pf = 512;
     DeviceBuffer<uint8_t> d_w1q(E * I * (K / 2), "w1q"), d_w1s(E * I * (K / 32), "w1s");
     DeviceBuffer<uint8_t> d_w2q(E * K * (I / 2), "w2q"), d_w2s(E * K * (I / 32), "w2s");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_w1q.get(), 0x35, d_w1q.size(), stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_w1s.get(), 120, d_w1s.size(), stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_w2q.get(), 0x35, d_w2q.size(), stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_w2s.get(), 120, d_w2s.size(), stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_w1q.get(), 0x35, d_w1q.size(), stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_w1s.get(), 120, d_w1s.size(), stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_w2q.get(), 0x35, d_w2q.size(), stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_w2s.get(), 120, d_w2s.size(), stream), "z");
     DeviceBuffer<uint16_t> d_x(M_pf * K, "x"), d_h(M_pf * A * I, "h"), d_y(M_pf * K, "y");
     DeviceBuffer<float> d_p(M_pf * A * K, "p");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_x.get(), 0x3C, d_x.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_x.get(), 0x3C, d_x.size() * 2, stream), "z");
     std::vector<int32_t> ids(M_pf * A);
     for (int64_t i = 0; i < M_pf * A; ++i) ids[i] = static_cast<int32_t>((i * 37) % E);
     auto d_ids = DeviceBuffer<int32_t>::from_host(ids, "ids");
     DeviceBuffer<float> d_coef(M_pf * A, "coef");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_coef.get(), 0, d_coef.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_coef.get(), 0, d_coef.size() * 4, stream), "z");
     size_t ws_bytes = moe_route_workspace_bytes(M_pf, A, E);
     DeviceBuffer<uint8_t> d_ws(ws_bytes, "ws");
     DeviceBuffer<uint32_t> d_err(4, "err");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "z");
     Mxfp4DeviceView v1{d_w1q.get(), d_w1s.get(), E * I, K, 32};
     Mxfp4DeviceView v2{d_w2q.get(), d_w2s.get(), E * K, I, 32};
 
@@ -836,12 +836,12 @@ void bench_mistral5(hipStream_t stream) {
         DeviceBuffer<uint16_t> d_x2(M_pf2 * K, "x2"), d_xg2(M_pf2 * A * K, "xg2"), d_h2(M_pf2 * A * I, "h2"),
             d_y2(M_pf2 * K, "y2");
         DeviceBuffer<float> d_p2(M_pf2 * A * K, "p2");
-        STRIX_HIP_CHECK(hipMemsetAsync(d_x2.get(), 0x3C, d_x2.size() * 2, stream), "z");
+        FAF_HIP_CHECK(hipMemsetAsync(d_x2.get(), 0x3C, d_x2.size() * 2, stream), "z");
         std::vector<int32_t> ids2(M_pf2 * A);
         for (int64_t i = 0; i < M_pf2 * A; ++i) ids2[i] = static_cast<int32_t>((i * 37) % E);
         auto d_ids2 = DeviceBuffer<int32_t>::from_host(ids2, "ids2");
         DeviceBuffer<float> d_coef2(M_pf2 * A, "coef2");
-        STRIX_HIP_CHECK(hipMemsetAsync(d_coef2.get(), 0, d_coef2.size() * 4, stream), "z");
+        FAF_HIP_CHECK(hipMemsetAsync(d_coef2.get(), 0, d_coef2.size() * 4, stream), "z");
         size_t ws2_bytes = moe_route_workspace_bytes(M_pf2, A, E);
         DeviceBuffer<uint8_t> d_ws2(ws2_bytes, "ws2");
         moe_pf4k_ms = time_ms(
@@ -861,14 +861,14 @@ void bench_mistral5(hipStream_t stream) {
     DeviceBuffer<uint16_t> d_in_g(M_pf * in_ts, "in_g"), d_db_g(M_pf * db_ts, "db_g"), d_cs_g(3 * C, "cs_g"),
         d_gout(M_pf * O, "gout");
     DeviceBuffer<float> d_cw(C * 4, "cw"), d_al(Hv, "al"), d_dt(Hv, "dt"), d_onw(O, "onw"), d_st(Hv * Dk * Dv, "st");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_in_g.get(), 0, d_in_g.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_db_g.get(), 0, d_db_g.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_cs_g.get(), 0, d_cs_g.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_cw.get(), 0, d_cw.size() * 4, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_al.get(), 0, d_al.size() * 4, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_dt.get(), 0, d_dt.size() * 4, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_onw.get(), 0, d_onw.size() * 4, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_st.get(), 0, d_st.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_in_g.get(), 0, d_in_g.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_db_g.get(), 0, d_db_g.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_cs_g.get(), 0, d_cs_g.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_cw.get(), 0, d_cw.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_al.get(), 0, d_al.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_dt.get(), 0, d_dt.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_onw.get(), 0, d_onw.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_st.get(), 0, d_st.size() * 4, stream), "z");
     GdpFrontShape fs_bench{M_pf, Hv, Dk, Hv, Dv, nh, in_ts, db_ts};
     double gdp_pf_ms = time_ms(
         [&]() {
@@ -887,12 +887,12 @@ void bench_mistral5(hipStream_t stream) {
     DeviceBuffer<uint8_t> d_tws(dsa_topk_workspace_bytes(1), "tws");
     DeviceBuffer<uint16_t> d_dq(16 * 256, "dq"), d_kc(P * 256, "kc"), d_vc(P * 256, "vc"), d_dout(16 * 256, "dout");
     DeviceBuffer<float> d_sws(dsa_mqa_split_workspace_bytes(1, 16, 256) / sizeof(float), "sws");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_qi.get(), 0, d_qi.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_ki.get(), 0, d_ki.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_wi.get(), 0, d_wi.size() * 4, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_dq.get(), 0, d_dq.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_kc.get(), 0, d_kc.size() * 2, stream), "z");
-    STRIX_HIP_CHECK(hipMemsetAsync(d_vc.get(), 0, d_vc.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_qi.get(), 0, d_qi.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_ki.get(), 0, d_ki.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_wi.get(), 0, d_wi.size() * 4, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_dq.get(), 0, d_dq.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_kc.get(), 0, d_kc.size() * 2, stream), "z");
+    FAF_HIP_CHECK(hipMemsetAsync(d_vc.get(), 0, d_vc.size() * 2, stream), "z");
     double dsa_dec_ms = time_ms(
         [&]() {
             dsa_indexer_scores_topk(d_qi.get(), d_ki.get(), d_wi.get(), d_tk.get(), d_sc.get(), P, 1, P - 1, 4,
@@ -912,7 +912,7 @@ void bench_mistral5(hipStream_t stream) {
         for (int64_t i = 0; i < Md * A; ++i) h_ids[i] = static_cast<int32_t>((i * 19 + (i / A) * 3) % E);
         auto d_id = DeviceBuffer<int32_t>::from_host(h_ids, "did");
         DeviceBuffer<float> d_cf(Md * A, "dcf");
-        STRIX_HIP_CHECK(hipMemsetAsync(d_cf.get(), 0, d_cf.size() * 4, stream), "z");
+        FAF_HIP_CHECK(hipMemsetAsync(d_cf.get(), 0, d_cf.size() * 4, stream), "z");
         size_t dws_b = moe_dedup_small_bytes(Md, A);
         DeviceBuffer<uint8_t> d_dws(dws_b, "dws");
         double ms = time_ms(
@@ -932,9 +932,9 @@ void bench_mistral5(hipStream_t stream) {
 
 int main() {
     try {
-        STRIX_HIP_CHECK(hipSetDevice(0), "set device");
+        FAF_HIP_CHECK(hipSetDevice(0), "set device");
         hipStream_t stream = nullptr;
-        STRIX_HIP_CHECK(hipStreamCreate(&stream), "stream create");
+        FAF_HIP_CHECK(hipStreamCreate(&stream), "stream create");
 
         test_moe_mxfp4(stream);
         test_moe_mxfp4_dedup_bit_identity(stream);
@@ -989,14 +989,14 @@ int main() {
             fwht128_in_f16(d_act1.get(), d_su.get(), d_rot1.get(), T, D, Act::BF16, stream);
             wide_residual_read_rmsnorm_fwht128_in_f16(d_st2.get(), d_rl.get(), d_nw.get(), d_su.get(), d_act2.get(),
                                                       d_rot2.get(), T, S, D, 1e-5f, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             auto a1 = d_act1.to_host(), a2 = d_act2.to_host(), r1 = d_rot1.to_host(), r2 = d_rot2.to_host();
             int diff_a = 0, diff_r = 0;
             for (size_t i = 0; i < a1.size(); ++i)
                 if (a1[i] != a2[i]) ++diff_a;
             for (size_t i = 0; i < r1.size(); ++i)
                 if (r1[i] != r2[i]) ++diff_r;
-            STRIX_CHECK(diff_a == 0 && diff_r == 0, "Fuse A mismatch: diff_a=", diff_a, " diff_r=", diff_r);
+            FAF_CHECK(diff_a == 0 && diff_r == 0, "Fuse A mismatch: diff_a=", diff_a, " diff_r=", diff_r);
 
             // Fuse B
             fwht128_out(d_yrot.get(), d_sv.get(), d_act1.get(), T, D, Act::BF16, stream);
@@ -1004,13 +1004,13 @@ int main() {
             fwht128_in_f16(d_act1.get(), d_su.get(), d_rot1.get(), T, D, Act::BF16, stream);
             fwht128_out_clamped_relu2_fwht128_in_f16(d_yrot.get(), d_sv.get(), d_su.get(), d_rot2.get(), T, D, 7.0f,
                                                      Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             r1 = d_rot1.to_host();
             r2 = d_rot2.to_host();
             int diff_b = 0;
             for (size_t i = 0; i < r1.size(); ++i)
                 if (r1[i] != r2[i]) ++diff_b;
-            STRIX_CHECK(diff_b == 0, "Fuse B mismatch: diff_b=", diff_b);
+            FAF_CHECK(diff_b == 0, "Fuse B mismatch: diff_b=", diff_b);
 
             // Fuse C
             fwht128_out(d_yrot.get(), d_sv.get(), d_act1.get(), T, D, Act::BF16, stream);
@@ -1018,12 +1018,12 @@ int main() {
                                 Act::BF16, stream);
             fwht128_out_wide_residual_write(d_st2.get(), d_yrot.get(), d_sv.get(), d_ext.get(), d_wl.get(), d_ret.get(),
                                             0.1f, T, S, D, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             auto s1 = d_st1.to_host(), s2 = d_st2.to_host();
             int diff_c = 0;
             for (size_t i = 0; i < s1.size(); ++i)
                 if (s1[i] != s2[i]) ++diff_c;
-            STRIX_CHECK(diff_c == 0, "Fuse C mismatch: diff_c=", diff_c);
+            FAF_CHECK(diff_c == 0, "Fuse C mismatch: diff_c=", diff_c);
 
             // Fuse D (GDP gated_rmsnorm + fwht128_in_f16)
             auto d_go = DeviceBuffer<uint16_t>::from_host(gdp_o, "go");
@@ -1035,13 +1035,13 @@ int main() {
             fwht128_in_f16(d_gn.get(), d_su.get(), d_gr1.get(), T, Hv * Dv, Act::BF16, stream);
             gdp_gated_rmsnorm_fwht128_in_f16(d_go.get(), d_gg.get(), Hv * Dv, 0, d_onw.get(), d_su.get(), d_gr2.get(),
                                              T, Hv, Dv, 1e-5f, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             r1 = d_gr1.to_host();
             r2 = d_gr2.to_host();
             int diff_d = 0;
             for (size_t i = 0; i < r1.size(); ++i)
                 if (r1[i] != r2[i]) ++diff_d;
-            STRIX_CHECK(diff_d == 0, "Fuse D mismatch: diff_d=", diff_d);
+            FAF_CHECK(diff_d == 0, "Fuse D mismatch: diff_d=", diff_d);
             std::printf("[PASS] pass3_fuses (A, B, C, D): 0-ULP exact match!\n");
         }
 
@@ -1062,11 +1062,11 @@ int main() {
             }
             for (int64_t M : {9, 12, 16}) {
                 linear_ht4_raw_decode(d_x.get(), hv, d_ym.get(), M, stream);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
                 auto y1 = d_y1.to_host(), ym = d_ym.to_host();
                 float max_d = 0.0f;
                 for (int64_t i = 0; i < M * N; ++i) max_d = std::max(max_d, std::abs(y1[i] - ym[i]));
-                STRIX_CHECK(max_d == 0.0f, "HT4 M=", M, " vs M=1 mismatch max_d=", max_d);
+                FAF_CHECK(max_d == 0.0f, "HT4 M=", M, " vs M=1 mismatch max_d=", max_d);
             }
 
             const int64_t T = 1000, pos0 = 1500, Hq = 4, D = 256, topk = 2048;
@@ -1091,12 +1091,12 @@ int main() {
                               1.0f / 16.0f, Act::BF16, stream);
             dsa_mqa_attention(d_qd.get(), d_kd.get(), d_vd.get(), d_tp.get(), d_o2.get(), T, pos0, Hq, D, topk,
                               1.0f / 16.0f, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             auto o1 = d_o1.to_host(), o2 = d_o2.to_host();
             int dsa_diff = 0;
             for (size_t i = 0; i < o1.size(); ++i)
                 if (o1[i] != o2[i]) ++dsa_diff;
-            STRIX_CHECK(dsa_diff == 0, "DSA partial-prefix mismatch: dsa_diff=", dsa_diff);
+            FAF_CHECK(dsa_diff == 0, "DSA partial-prefix mismatch: dsa_diff=", dsa_diff);
             std::printf("[PASS] ht4_m9_12_16 (0-ULP vs M=1) + dsa_partial_prefix (pos0=1500, T=1000)\n");
         }
 
@@ -1135,7 +1135,7 @@ int main() {
             size_t ws_bytes = moe_route_workspace_bytes(M, A, E);
             DeviceBuffer<uint8_t> d_ws(ws_bytes, "bm128_ws");
             DeviceBuffer<uint32_t> d_err(4, "bm128_err");
-            STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "err zero");
+            FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 16, stream), "err zero");
             Mxfp4DeviceView v1{d_w1q.get(), d_w1s.get(), E * I, K, 32};
             Mxfp4DeviceView v2{d_w2q.get(), d_w2s.get(), E * K, I, 32};
 
@@ -1149,7 +1149,7 @@ int main() {
                                                       Act::BF16, stream);
             linear_mxfp4_experts_combine(d_h.get(), v2, E, d_ids.get(), d_coef.get(), M, A, d_y_2s.get(), Act::BF16,
                                          stream, d_partial.get());
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             auto yg = d_y_grp.to_host(), y2 = d_y_2s.to_host();
             float max_d = 0.0f, norm = 0.0f;
             for (int64_t i = 0; i < M * K; ++i) {
@@ -1159,7 +1159,7 @@ int main() {
             }
             float rel = max_d / std::max(1e-6f, norm);
             std::printf("[PASS] moe_mxfp4_grouped_bm128 (M=128, E=4, A=4): rel=%.3e\n", rel);
-            STRIX_CHECK(rel < 2e-2f, "moe_mxfp4_grouped_bm128 mismatch: rel=", rel);
+            FAF_CHECK(rel < 2e-2f, "moe_mxfp4_grouped_bm128 mismatch: rel=", rel);
         }
 
         // 2. gdp_fused_scan_kernel (Act::F32 & Act::BF16, multi-chunk T=96 reset + T=48 in-place) vs PerToken
@@ -1208,7 +1208,7 @@ int main() {
                 gdp_fused_scan(d_in.get() + T1 * in_ts, d_db.get() + T1 * db_ts, fs2, d_cw.get(), d_cs_fs.get(),
                                d_cs_fs.get(), false, d_al.get(), d_dt.get(), d_st_fs.get(), d_st_fs.get(), d_onw.get(),
                                d_y_fs.get() + T1 * O, 1e-5f, Act::F32, stream);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
                 auto y_pt = d_y_pt.to_host(), y_fs = d_y_fs.to_host();
                 auto s_pt = d_st_pt.to_host(), s_fs = d_st_fs.to_host();
@@ -1222,12 +1222,12 @@ int main() {
                     max_ds = std::max(max_ds, std::abs(s_pt[i] - s_fs[i]));
                     norm_s = std::max(norm_s, std::abs(s_pt[i]));
                 }
-                STRIX_CHECK(c_pt == c_fs, "gdp_fused_scan F32 conv_state mismatch");
+                FAF_CHECK(c_pt == c_fs, "gdp_fused_scan F32 conv_state mismatch");
                 rel_o = max_do / std::max(1e-6f, norm_o);
                 rel_s = max_ds / std::max(1e-6f, norm_s);
                 std::printf("[PASS] gdp_fused_scan F32 (T=96+48 in-place, Hv=4): rel_out=%.3e, rel_state=%.3e\n", rel_o,
                             rel_s);
-                STRIX_CHECK(rel_o < 1e-5f && rel_s < 1e-5f, "gdp_fused_scan F32 mismatch");
+                FAF_CHECK(rel_o < 1e-5f && rel_s < 1e-5f, "gdp_fused_scan F32 mismatch");
             } else {
                 std::vector<uint16_t> in_proj(T * in_ts), db(T * db_ts);
                 for (size_t i = 0; i < in_f.size(); ++i) in_proj[i] = f32_to_bf16(in_f[i]);
@@ -1250,7 +1250,7 @@ int main() {
                 gdp_fused_scan(d_in.get() + T1 * in_ts, d_db.get() + T1 * db_ts, fs2, d_cw.get(), d_cs_fs.get(),
                                d_cs_fs.get(), false, d_al.get(), d_dt.get(), d_st_fs.get(), d_st_fs.get(), d_onw.get(),
                                d_y_fs.get() + T1 * O, 1e-5f, Act::BF16, stream);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
                 auto y_pt = d_y_pt.to_host(), y_fs = d_y_fs.to_host();
                 auto s_pt = d_st_pt.to_host(), s_fs = d_st_fs.to_host();
@@ -1265,12 +1265,12 @@ int main() {
                     max_ds = std::max(max_ds, std::abs(s_pt[i] - s_fs[i]));
                     norm_s = std::max(norm_s, std::abs(s_pt[i]));
                 }
-                STRIX_CHECK(c_pt == c_fs, "gdp_fused_scan BF16 conv_state mismatch");
+                FAF_CHECK(c_pt == c_fs, "gdp_fused_scan BF16 conv_state mismatch");
                 rel_o = max_do / std::max(1e-6f, norm_o);
                 rel_s = max_ds / std::max(1e-6f, norm_s);
                 std::printf("[PASS] gdp_fused_scan BF16 (T=96+48 in-place, Hv=4): rel_out=%.3e, rel_state=%.3e\n",
                             rel_o, rel_s);
-                STRIX_CHECK(rel_o < 1e-2f && rel_s < 1e-2f, "gdp_fused_scan BF16 mismatch");
+                FAF_CHECK(rel_o < 1e-2f && rel_s < 1e-2f, "gdp_fused_scan BF16 mismatch");
             }
         }
 
@@ -1318,7 +1318,7 @@ int main() {
                                   Act::BF16, stream);
                 dsa_mqa_attention(d_qf.get(), d_kf.get(), d_vf.get(), tk_ptr, d_of.get(), T, pos0, Hq, D, topk, scale,
                                   Act::F32, stream);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
                 auto ob = d_ob.to_host(), of_ref = std::vector<uint16_t>{};
                 auto of = d_of.to_host();
@@ -1328,7 +1328,7 @@ int main() {
                 }
                 std::printf("[PASS] dsa_mqa_prefill_wmma (%s pos0=%lld T=%lld): max_diff=%.3e\n",
                             mode == 0 ? "dense" : "sparse", (long long)pos0, (long long)T, max_d);
-                STRIX_CHECK(max_d < 5e-3f, "dsa_mqa_prefill_wmma mismatch: max_d=", max_d);
+                FAF_CHECK(max_d < 5e-3f, "dsa_mqa_prefill_wmma mismatch: max_d=", max_d);
             }
         }
 
@@ -1346,10 +1346,10 @@ int main() {
                 void *ws_ptr = (pass < 5) ? d_ws.get() : nullptr;
                 dsa_indexer_scores_topk(nullptr, nullptr, nullptr, d_tk.get(), d_sc.get(), P, 1, P - 1, 4, 128, topk,
                                         1.0f, Act::BF16, stream, ws_ptr);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
                 auto cur = d_tk.to_host();
                 if (pass == 0) ref = cur;
-                else STRIX_CHECK(cur == ref, "dsa_topk zero-tie non-determinism at pass=", pass);
+                else FAF_CHECK(cur == ref, "dsa_topk zero-tie non-determinism at pass=", pass);
             }
             std::printf("[PASS] dsa_topk zero-tie determinism (P=4096, topk=2048, 3000 zeros, 10/10 bit-identical)\n");
         }
@@ -1393,7 +1393,7 @@ int main() {
                                         H_idx, D_idx, topk, 0.25f, Act::BF16, stream, d_ws.get());
                 dsa_indexer_scores_topk(d_qf.get(), d_kf.get(), d_w.get(), d_tk_f.get(), d_sc_f.get(), P_max, T, pos0,
                                         H_idx, D_idx, topk, 0.25f, Act::F32, stream, d_ws.get());
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
 
                 auto sc_b = d_sc_b.to_host(), sc_f = d_sc_f.to_host();
                 float max_d = 0.0f;
@@ -1405,7 +1405,7 @@ int main() {
                 }
                 std::printf("[PASS] dsa_indexer_scores (%s T=%lld): max_diff=%.3e\n",
                             T >= 16 ? "wmma" : "coalesced", (long long)T, max_d);
-                STRIX_CHECK(max_d < 2e-2f, "dsa_indexer_scores mismatch: max_d=", max_d);
+                FAF_CHECK(max_d < 2e-2f, "dsa_indexer_scores mismatch: max_d=", max_d);
             }
         }
 
@@ -1456,15 +1456,15 @@ int main() {
                                         1.0f, Act::BF16, stream, d_ws.get());
                 dsa_indexer_scores_topk(nullptr, nullptr, nullptr, d_tk_row.get(), d_sc.get(), P_max, T, pos0, 4, 128,
                                         topk, 1.0f, Act::BF16, stream, nullptr);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
                 auto tk = d_tk.to_host(), tk_row = d_tk_row.to_host();
                 for (int64_t t = 0; t < T; ++t) {
                     const int64_t P = pos0 + t + 1;
                     auto ref = cpu_topk_ref(sc.data() + t * P_max, P, topk);
                     std::vector<int32_t> got_f(tk.begin() + t * topk, tk.begin() + (t + 1) * topk);
                     std::vector<int32_t> got_r(tk_row.begin() + t * topk, tk_row.begin() + (t + 1) * topk);
-                    STRIX_CHECK(got_r == ref, "dsa_topk Row mismatch mode=", mode, " t=", t);
-                    STRIX_CHECK(got_f == ref, "dsa_topk Filter mismatch mode=", mode, " t=", t);
+                    FAF_CHECK(got_r == ref, "dsa_topk Row mismatch mode=", mode, " t=", t);
+                    FAF_CHECK(got_f == ref, "dsa_topk Filter mismatch mode=", mode, " t=", t);
                 }
             }
             std::printf("[PASS] dsa_topk Row & Filter exact 0-ULP vs CPU (65k zeros, 131k, straddling 32768)\n");
@@ -1491,13 +1491,13 @@ int main() {
                 dsa_indexer_scores_topk(d_qb.get() + t * H_idx * D_idx, d_kb.get(), d_w.get() + t * H_idx,
                                         d_tk_1.get(), d_sc_1.get(), P_max, 1, pos0 + t, H_idx, D_idx, topk, 0.25f,
                                         Act::BF16, stream, nullptr);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
                 auto sc15 = d_sc_15.to_host(), sc1 = d_sc_1.to_host();
                 auto tk15 = d_tk_15.to_host(), tk1 = d_tk_1.to_host();
                 for (int64_t s = 0; s <= pos0 + t; ++s) {
-                    STRIX_CHECK(sc15[t * P_max + s] == sc1[s], "kQT=16 score mismatch t=", t, " s=", s);
+                    FAF_CHECK(sc15[t * P_max + s] == sc1[s], "kQT=16 score mismatch t=", t, " s=", s);
                 }
-                STRIX_CHECK(std::equal(tk1.begin(), tk1.end(), tk15.begin() + t * topk), "kQT=16 topk mismatch t=", t);
+                FAF_CHECK(std::equal(tk1.begin(), tk1.end(), tk15.begin() + t * topk), "kQT=16 topk mismatch t=", t);
             }
             std::printf("[PASS] dsa_indexer_scores kQT=16 (T=15 vs T=1): 0-ULP exact\n");
         }
@@ -1536,8 +1536,8 @@ int main() {
                                        stream);
             wide_residual_read_rmsnorm(d_st.get(), d_rl1.get(), d_nw1.get(), d_o1d.get(), T, S, D, eps, Act::BF16,
                                        stream, d_rl2.get(), d_nw2.get(), d_o2d.get());
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-            STRIX_CHECK(d_o1.to_host() == d_o1d.to_host() && d_o2.to_host() == d_o2d.to_host(),
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_CHECK(d_o1.to_host() == d_o1d.to_host() && d_o2.to_host() == d_o2d.to_host(),
                         "dual wide_residual_read_rmsnorm mismatch");
 
             wide_residual_read_rmsnorm_fwht128_in_f16(d_st.get(), d_rl1.get(), d_nw1.get(), d_su.get(), d_o1.get(),
@@ -1545,8 +1545,8 @@ int main() {
             wide_residual_read_rmsnorm_fwht128_in_f16(d_st.get(), d_rl1.get(), d_nw1.get(), d_su.get(), d_o1d.get(),
                                                       d_r2.get(), T, S, D, eps, Act::BF16, stream, d_rl2.get(),
                                                       d_nw2.get(), d_o2d.get());
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-            STRIX_CHECK(d_o1.to_host() == d_o1d.to_host() && d_r1.to_host() == d_r2.to_host(),
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_CHECK(d_o1.to_host() == d_o1d.to_host() && d_r1.to_host() == d_r2.to_host(),
                         "dual wide_residual_read_rmsnorm_fwht128 primary mismatch");
             {
                 auto h2 = d_o2.to_host(), h2d = d_o2d.to_host();
@@ -1554,7 +1554,7 @@ int main() {
                 for (size_t i = 0; i < h2.size(); ++i) {
                     max_d2 = std::max(max_d2, std::abs(bf16_to_f32(h2[i]) - bf16_to_f32(h2d[i])));
                 }
-                STRIX_CHECK(max_d2 < 2e-2f, "dual wide_residual_read_rmsnorm_fwht128 out2 max_d2=", max_d2);
+                FAF_CHECK(max_d2 < 2e-2f, "dual wide_residual_read_rmsnorm_fwht128 out2 max_d2=", max_d2);
             }
 
             // Fused MTP norm/residual kernels
@@ -1567,14 +1567,14 @@ int main() {
             concat_last_dim(d_na.get(), d_nb.get(), d_cat_ref.get(), 1, D, Act::BF16, stream);
             rmsnorm_pair_concat(d_a.get(), d_nw1.get(), d_b.get(), d_nw2.get(), d_cat_fus.get(), 1, D, eps, Act::BF16,
                                 stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-            STRIX_CHECK(d_cat_ref.to_host() == d_cat_fus.to_host(), "rmsnorm_pair_concat mismatch");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_CHECK(d_cat_ref.to_host() == d_cat_fus.to_host(), "rmsnorm_pair_concat mismatch");
 
             rmsnorm_dual(d_a.get(), d_nw1.get(), d_nw2.get(), d_o1d.get(), d_o2d.get(), 1, D, eps, Act::BF16, stream);
             rmsnorm_standard(d_a.get(), d_nw2.get(), d_nb.get(), 1, D, eps, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             auto o1d = d_o1d.to_host(), o2d = d_o2d.to_host(), na = d_na.to_host(), nb = d_nb.to_host();
-            STRIX_CHECK(std::equal(na.begin(), na.end(), o1d.begin()) && std::equal(nb.begin(), nb.end(), o2d.begin()),
+            FAF_CHECK(std::equal(na.begin(), na.end(), o1d.begin()) && std::equal(nb.begin(), nb.end(), o2d.begin()),
                         "rmsnorm_dual mismatch");
 
             auto d_x_ref = DeviceBuffer<uint16_t>::from_host(a, "xr");
@@ -1583,8 +1583,8 @@ int main() {
             rmsnorm_standard(d_x_ref.get(), d_nw1.get(), d_na.get(), 1, D, eps, Act::BF16, stream);
             residual_add_rmsnorm_inplace(d_x_fus.get(), d_b.get(), d_nw1.get(), d_nb.get(), 1, D, eps, Act::BF16,
                                          stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-            STRIX_CHECK(d_x_ref.to_host() == d_x_fus.to_host() && d_na.to_host() == d_nb.to_host(),
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_CHECK(d_x_ref.to_host() == d_x_fus.to_host() && d_na.to_host() == d_nb.to_host(),
                         "residual_add_rmsnorm_inplace mismatch");
 
             DeviceBuffer<uint16_t> d_sum_ref(D, "sr"), d_c_ref = DeviceBuffer<uint16_t>::from_host(c, "cr3");
@@ -1593,11 +1593,11 @@ int main() {
             rmsnorm_standard(d_c_ref.get(), d_nw1.get(), d_na.get(), 1, D, eps, Act::BF16, stream);
             residual_add3_rmsnorm_dup(d_a.get(), d_b.get(), d_c.get(), d_nw1.get(), d_o1d.get(), d_o2d.get(), 1, D,
                                       eps, Act::BF16, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             o1d = d_o1d.to_host();
             o2d = d_o2d.to_host();
             na = d_na.to_host();
-            STRIX_CHECK(std::equal(na.begin(), na.end(), o1d.begin()) && std::equal(na.begin(), na.end(), o2d.begin()),
+            FAF_CHECK(std::equal(na.begin(), na.end(), o1d.begin()) && std::equal(na.begin(), na.end(), o2d.begin()),
                         "residual_add3_rmsnorm_dup mismatch");
 
             // Scalar embedding
@@ -1608,12 +1608,12 @@ int main() {
             reset_embedding_error(d_err.get(), stream);
             embedding_lookup(d_id1.get(), 1, d_tbl.get(), V, D, d_na.get(), Act::BF16, d_err.get(), stream);
             embedding_lookup_scalar(17, d_tbl.get(), V, D, d_nb.get(), Act::BF16, d_err.get(), stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-            STRIX_CHECK(d_na.to_host() == d_nb.to_host(), "embedding_lookup_scalar mismatch");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_CHECK(d_na.to_host() == d_nb.to_host(), "embedding_lookup_scalar mismatch");
             embedding_lookup_scalar(-3, d_tbl.get(), V, D, d_nb.get(), Act::BF16, d_err.get(), stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
             auto eh = d_err.to_host();
-            STRIX_CHECK(eh[0].packed != ~0ull, "embedding_lookup_scalar should record bad id");
+            FAF_CHECK(eh[0].packed != ~0ull, "embedding_lookup_scalar should record bad id");
 
             std::printf("[PASS] dual wide_residual + MTP fused norms/residuals + scalar embedding: 0-ULP exact\n");
         }
@@ -1649,10 +1649,10 @@ int main() {
             DeviceBuffer<uint8_t> d_tail_a(kv8_tail_bytes(D, Act::BF16), "tail_a");
             DeviceBuffer<uint8_t> d_tail_b(kv8_tail_bytes(D, Act::BF16), "tail_b");
             DeviceBuffer<uint32_t> d_err(3, "err_kv8");
-            STRIX_HIP_CHECK(hipMemsetAsync(d_pool.get(), 0, d_pool.size(), stream), "zero pool");
-            STRIX_HIP_CHECK(hipMemsetAsync(d_tail_a.get(), 0, d_tail_a.size(), stream), "zero tail_a");
-            STRIX_HIP_CHECK(hipMemsetAsync(d_tail_b.get(), 0, d_tail_b.size(), stream), "zero tail_b");
-            STRIX_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "zero err");
+            FAF_HIP_CHECK(hipMemsetAsync(d_pool.get(), 0, d_pool.size(), stream), "zero pool");
+            FAF_HIP_CHECK(hipMemsetAsync(d_tail_a.get(), 0, d_tail_a.size(), stream), "zero tail_a");
+            FAF_HIP_CHECK(hipMemsetAsync(d_tail_b.get(), 0, d_tail_b.size(), stream), "zero tail_b");
+            FAF_HIP_CHECK(hipMemsetAsync(d_err.get(), 0, 12, stream), "zero err");
 
             // Commit [0..68) first, then [68..99) so tail_a holds [64..99) before T=1 at pos0=99
             kv8_commit(d_k_ref.get(), d_v_ref.get(), D, 68, 0, d_tail_a.get(), d_tail_b.get(), d_pool.get(), 256, D,
@@ -1701,7 +1701,7 @@ int main() {
                               2048, scale, Act::BF16, stream);
 
             // Re-commit [0..68) into d_tail_b as tail_in, then [68..100)
-            STRIX_HIP_CHECK(hipMemsetAsync(d_pool.get(), 0, d_pool.size(), stream), "zero pool2");
+            FAF_HIP_CHECK(hipMemsetAsync(d_pool.get(), 0, d_pool.size(), stream), "zero pool2");
             kv8_commit(d_k_ref.get(), d_v_ref.get(), D, 68, 0, d_tail_a.get(), d_tail_b.get(), d_pool.get(), 256, D,
                        Act::BF16, d_err.get(), stream, d_bt.get(), page_stride);
             kv8_commit(d_k_ref.get() + pos0_p * D, d_v_ref.get() + pos0_p * D, D, Tp, pos0_p, d_tail_b.get(),
@@ -1733,7 +1733,7 @@ int main() {
                                   stream);
 
             auto h_err = d_err.to_host();
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "kv8 sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "kv8 sync");
             report_kv8_error(h_err.data(), "test_mistral5_kernels kv8");
 
             auto o_bf16 = d_o_bf16.to_host(), o_sc = d_o_sc.to_host(), o_sk = d_o_sk.to_host();
@@ -1754,10 +1754,10 @@ int main() {
             const double c_sc_sk = cos_bf16(o_sc, o_sk);
             const double c_un = cos_bf16(op_bf16, op_un);
             const double c_st = cos_bf16(op_bf16, op_st);
-            STRIX_CHECK(c_sc > 0.999 && c_sk > 0.999 && c_sc_sk > 0.99999,
+            FAF_CHECK(c_sc > 0.999 && c_sk > 0.999 && c_sc_sk > 0.99999,
                         "kv8 decode NoPE outlier mismatch: sc=", c_sc, " sk=", c_sk);
-            STRIX_CHECK(c_un > 0.999 && c_st > 0.999, "kv8 prefill NoPE outlier mismatch: un=", c_un, " st=", c_st);
-            STRIX_CHECK(op_un == op_st, "kv8 prefill staged != unstaged (expected 0-ULP exact)");
+            FAF_CHECK(c_un > 0.999 && c_st > 0.999, "kv8 prefill NoPE outlier mismatch: un=", c_un, " st=", c_st);
+            FAF_CHECK(op_un == op_st, "kv8 prefill staged != unstaged (expected 0-ULP exact)");
             std::printf("[PASS] dsa_mqa_attention_kv8 NoPE outliers (50..500): sc=%.6f sk=%.6f pf=%.6f (staged==unstaged 0-ULP)\n",
                         c_sc, c_sk, c_st);
         }
@@ -1800,7 +1800,7 @@ int main() {
             // 5. pixtral_patch_merger_unfold
             DeviceBuffer<float> d_unfold(n * d, "unfold");
             pixtral_patch_merger_unfold(d_v.get(), d_unfold.get(), gh, gw, d, merge, Act::F32, stream);
-            STRIX_HIP_CHECK(hipStreamSynchronize(stream), "pixtral kernels sync");
+            FAF_HIP_CHECK(hipStreamSynchronize(stream), "pixtral kernels sync");
 
             auto pe_gpu = d_pe.to_host();
             auto q_gpu = d_q.to_host();
@@ -1892,7 +1892,7 @@ int main() {
                 max_sm = std::max(max_sm, std::abs(exp_sm - sm_gpu[i]));
             }
 
-            STRIX_CHECK(max_pe < 1e-4f && max_rope < 1e-5f && max_attn < 1e-5f && max_uf == 0.0f && max_sm < 1e-5f,
+            FAF_CHECK(max_pe < 1e-4f && max_rope < 1e-5f && max_attn < 1e-5f && max_uf == 0.0f && max_sm < 1e-5f,
                         "pixtral vision kernels mismatch: pe=", max_pe, " rope=", max_rope,
                         " attn=", max_attn, " unfold=", max_uf, " silu_mul=", max_sm);
             std::printf("[PASS] pixtral_vision_kernels: pe=%.2e rope=%.2e attn=%.2e unfold=%.1f silu=%.2e\n",
@@ -1921,44 +1921,44 @@ int main() {
                 DeviceBuffer<float> d_of(nb * db, "of");
                 pixtral_vision_attn(d_qb.get(), d_kb.get(), d_vb.get(), d_ob16.get(), nb, hb, hdb, Act::BF16, stream);
                 pixtral_vision_attn(d_qf.get(), d_kf.get(), d_vf.get(), d_of.get(), nb, hb, hdb, Act::F32, stream);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "pixtral wmma sync");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "pixtral wmma sync");
                 auto ob16 = d_ob16.to_host();
                 auto of32 = d_of.to_host();
                 float max_bf = 0.0f;
                 for (int64_t i = 0; i < nb * db; ++i) {
                     max_bf = std::max(max_bf, std::abs(bf16_bits_to_f32(ob16[i]) - of32[i]));
                 }
-                STRIX_CHECK(max_bf < 2e-2f, "pixtral_vision_attn BF16 WMMA mismatch: max_diff=", max_bf);
+                FAF_CHECK(max_bf < 2e-2f, "pixtral_vision_attn BF16 WMMA mismatch: max_diff=", max_bf);
                 // Benchmark n=4096, heads=16, hd=128 (typical high-res screenshot)
                 const int64_t nt = 4096, ht = 16, dt = ht * 128;
                 DeviceBuffer<uint16_t> d_qt(nt * dt, "qt"), d_kt(nt * dt, "kt"), d_vt(nt * dt, "vt"),
                     d_ot(nt * dt, "ot");
-                STRIX_HIP_CHECK(hipMemsetAsync(d_qt.get(), 0x3C, nt * dt * 2, stream), "z");
-                STRIX_HIP_CHECK(hipMemsetAsync(d_kt.get(), 0x3C, nt * dt * 2, stream), "z");
-                STRIX_HIP_CHECK(hipMemsetAsync(d_vt.get(), 0x3C, nt * dt * 2, stream), "z");
+                FAF_HIP_CHECK(hipMemsetAsync(d_qt.get(), 0x3C, nt * dt * 2, stream), "z");
+                FAF_HIP_CHECK(hipMemsetAsync(d_kt.get(), 0x3C, nt * dt * 2, stream), "z");
+                FAF_HIP_CHECK(hipMemsetAsync(d_vt.get(), 0x3C, nt * dt * 2, stream), "z");
                 pixtral_vision_attn(d_qt.get(), d_kt.get(), d_vt.get(), d_ot.get(), nt, ht, 128, Act::BF16, stream);
-                STRIX_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "warmup");
                 hipEvent_t ev0, ev1;
-                STRIX_HIP_CHECK(hipEventCreate(&ev0), "ev0");
-                STRIX_HIP_CHECK(hipEventCreate(&ev1), "ev1");
-                STRIX_HIP_CHECK(hipEventRecord(ev0, stream), "rec0");
+                FAF_HIP_CHECK(hipEventCreate(&ev0), "ev0");
+                FAF_HIP_CHECK(hipEventCreate(&ev1), "ev1");
+                FAF_HIP_CHECK(hipEventRecord(ev0, stream), "rec0");
                 for (int rep = 0; rep < 5; ++rep) {
                     pixtral_vision_attn(d_qt.get(), d_kt.get(), d_vt.get(), d_ot.get(), nt, ht, 128, Act::BF16,
                                         stream);
                 }
-                STRIX_HIP_CHECK(hipEventRecord(ev1, stream), "rec1");
-                STRIX_HIP_CHECK(hipEventSynchronize(ev1), "sync");
+                FAF_HIP_CHECK(hipEventRecord(ev1, stream), "rec1");
+                FAF_HIP_CHECK(hipEventSynchronize(ev1), "sync");
                 float tot_ms = 0.0f;
-                STRIX_HIP_CHECK(hipEventElapsedTime(&tot_ms, ev0, ev1), "elapsed");
-                STRIX_HIP_CHECK(hipEventDestroy(ev0), "d0");
-                STRIX_HIP_CHECK(hipEventDestroy(ev1), "d1");
+                FAF_HIP_CHECK(hipEventElapsedTime(&tot_ms, ev0, ev1), "elapsed");
+                FAF_HIP_CHECK(hipEventDestroy(ev0), "d0");
+                FAF_HIP_CHECK(hipEventDestroy(ev1), "d1");
                 double ms_4k = tot_ms / 5.0;
                 std::printf("[PASS] pixtral_vision_attn_wmma BF16 (n=75 tail): max_diff=%.3e | n=4096 h=16: %.3f ms/layer (%.1f ms/24L)\n",
                             max_bf, ms_4k, ms_4k * 24.0);
             }
         }
 
-        STRIX_HIP_CHECK(hipStreamDestroy(stream), "stream destroy");
+        FAF_HIP_CHECK(hipStreamDestroy(stream), "stream destroy");
         std::printf("ALL MISTRAL 5 KERNEL TESTS PASSED!\n");
         return 0;
     } catch (const std::exception &e) {

@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 namespace {
 
@@ -93,7 +93,7 @@ void tql2(int n, std::vector<double> &d, std::vector<double> &e, std::vector<dou
                 if (std::abs(e[(size_t)m]) + dd == dd) break;
             }
             if (m == l) break;
-            STRIX_CHECK(++iter <= 64, "tql2: eigenvalue failed to converge after 64 iterations at row ", l);
+            FAF_CHECK(++iter <= 64, "tql2: eigenvalue failed to converge after 64 iterations at row ", l);
             double g = (d[(size_t)(l + 1)] - d[(size_t)l]) / (2.0 * e[(size_t)l]);
             double r = std::hypot(g, 1.0);
             g = d[(size_t)m] - d[(size_t)l] + e[(size_t)l] / (g + std::copysign(r, g));
@@ -142,7 +142,7 @@ struct CacheHeader {
 }  // namespace
 
 std::vector<uint16_t> compute_act_pca_basis_bf16(const uint16_t *u_bf16, int64_t N, int64_t K, int64_t R) {
-    STRIX_CHECK(u_bf16 != nullptr && N >= 1 && K >= 1 && R >= 1 && R <= K,
+    FAF_CHECK(u_bf16 != nullptr && N >= 1 && K >= 1 && R >= 1 && R <= K,
                 "compute_act_pca_basis_bf16: invalid args N=", N, ", K=", K, ", R=", R);
 
     constexpr int64_t kMaxSamples = 1024;
@@ -251,7 +251,7 @@ std::vector<uint16_t> compute_act_pca_basis_bf16(const uint16_t *u_bf16, int64_t
             ++valid_rows;
         }
     }
-    STRIX_CHECK(valid_rows == R, "compute_act_pca_basis_bf16: failed to complete orthonormal basis (", valid_rows,
+    FAF_CHECK(valid_rows == R, "compute_act_pca_basis_bf16: failed to complete orthonormal basis (", valid_rows,
                 " < ", R, ")");
 
     std::vector<uint16_t> E_bf16((size_t)(R * K));
@@ -294,7 +294,7 @@ bool load_act_pca_cache(const std::string &path, const std::string &fingerprint,
 
 void save_act_pca_cache(const std::string &path, const std::string &fingerprint, int64_t R, int64_t K,
                         const std::vector<uint16_t> &e_bf16) {
-    STRIX_CHECK((int64_t)e_bf16.size() == R * K, "save_act_pca_cache: size mismatch");
+    FAF_CHECK((int64_t)e_bf16.size() == R * K, "save_act_pca_cache: size mismatch");
     const std::string tmp_path = path + ".tmp";
     FILE *fp = std::fopen(tmp_path.c_str(), "wb");
     if (!fp) return;
@@ -373,4 +373,4 @@ std::string default_act_pca_calibration_text() {
         "<|im_end|>\n";
 }
 
-}  // namespace strix
+}  // namespace faf

@@ -2,10 +2,10 @@
 
 // Precondition / error checks. Every function
 // validates its parameters with these; only hot loops are exempt. A failure
-// throws strix::Error whose message carries file:line, the function, the
+// throws faf::Error whose message carries file:line, the function, the
 // failed condition, and a caller-supplied description of expected vs found:
 //
-//   STRIX_CHECK(n % 4 == 0, "row length ", n, " must be a multiple of 4 for tensor '", name, "'");
+//   FAF_CHECK(n % 4 == 0, "row length ", n, " must be a multiple of 4 for tensor '", name, "'");
 //   -> "rmsnorm (kernels/rmsnorm.hip:42): check `n % 4 == 0` failed: row length 6 must be ..."
 //
 // Header-only and dependency-free so host code, tools and tests can all use it.
@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 class Error : public std::runtime_error {
 public:
@@ -56,13 +56,13 @@ std::string list_str(const std::vector<T> &v) {
     throw Error(cat(func, " (", file, ":", line, "): ", msg));
 }
 
-}  // namespace strix
+}  // namespace faf
 
-#define STRIX_CHECK(cond, ...)                                                                   \
+#define FAF_CHECK(cond, ...)                                                                   \
     do {                                                                                         \
-        if (!(cond)) ::strix::check_failed(__FILE__, __LINE__, __func__, #cond,                  \
-                                           ::strix::cat(__VA_ARGS__));                           \
+        if (!(cond)) ::faf::check_failed(__FILE__, __LINE__, __func__, #cond,                  \
+                                           ::faf::cat(__VA_ARGS__));                           \
     } while (0)
 
 // Unconditional failure: "func (file:line): message".
-#define STRIX_FAIL(...) ::strix::fail_at(__FILE__, __LINE__, __func__, ::strix::cat(__VA_ARGS__))
+#define FAF_FAIL(...) ::faf::fail_at(__FILE__, __LINE__, __func__, ::faf::cat(__VA_ARGS__))

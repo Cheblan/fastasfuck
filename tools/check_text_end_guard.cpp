@@ -30,7 +30,7 @@
 #include <string>
 #include <vector>
 
-using namespace strix;
+using namespace faf;
 
 namespace {
 

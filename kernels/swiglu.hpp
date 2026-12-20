@@ -15,9 +15,9 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 // gu [rows, 2I] -> h [rows, I], F32 or BF16 (raw bits). h must not overlap gu.
 void swiglu(const void *gu, void *h, int64_t rows, int64_t I, Act act, hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

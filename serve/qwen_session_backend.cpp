@@ -19,7 +19,7 @@
 #include <sstream>
 #include <unistd.h>
 
-namespace strix {
+namespace faf {
 
 template <typename Traits>
 QwenSessionBackend<Traits>::QwenSessionBackend(const typename Traits::Model &model, int64_t capacity, int64_t chunk, bool use_mtp,
@@ -34,13 +34,13 @@ QwenSessionBackend<Traits>::QwenSessionBackend(const typename Traits::Model &mod
       kv_(kv),
       n_seqs_(n_seqs),
       pool_capacity_(pool_capacity) {
-    STRIX_CHECK(mtp_vocab >= 0, Traits::kClassName, ": mtp_vocab ", mtp_vocab, ", expected >= 0 (0 = the whole vocabulary)");
+    FAF_CHECK(mtp_vocab >= 0, Traits::kClassName, ": mtp_vocab ", mtp_vocab, ", expected >= 0 (0 = the whole vocabulary)");
     build_session();
 }
 
 template <typename Traits>
 void QwenSessionBackend<Traits>::build_session() {
-    STRIX_CHECK(session_ == nullptr && snapshots_.empty(), Traits::kClassName, "::build_session: a session (",
+    FAF_CHECK(session_ == nullptr && snapshots_.empty(), Traits::kClassName, "::build_session: a session (",
                 session_ != nullptr, ") or its snapshots (", snapshots_.size(), ") are still there");
     session_ = std::make_unique<typename Traits::Session>(model_, capacity_, chunk_, PrefillMath::WmmaBf16, mtp_, kv_, n_seqs_,
                                                  pool_capacity_);
@@ -68,14 +68,14 @@ void QwenSessionBackend<Traits>::clear_ablit() {
 template <typename Traits>
 typename Traits::Snapshot &QwenSessionBackend<Traits>::snap(int seq, int slot) {
     check_seq(seq, "snapshot");
-    STRIX_CHECK(slot == kTurnSlot || slot == kSystemSlot || slot == kDraftSlot || slot == kUserSlot,
+    FAF_CHECK(slot == kTurnSlot || slot == kSystemSlot || slot == kDraftSlot || slot == kUserSlot,
                 Traits::kClassName, ": snapshot slot ", slot, " of seq ", seq);
     return snapshots_[(size_t)seq][(size_t)slot];
 }
 template <typename Traits>
 const typename Traits::Snapshot &QwenSessionBackend<Traits>::snap(int seq, int slot) const {
     check_seq(seq, "snapshot");
-    STRIX_CHECK(slot == kTurnSlot || slot == kSystemSlot || slot == kDraftSlot || slot == kUserSlot,
+    FAF_CHECK(slot == kTurnSlot || slot == kSystemSlot || slot == kDraftSlot || slot == kUserSlot,
                 Traits::kClassName, ": snapshot slot ", slot, " of seq ", seq);
     return snapshots_[(size_t)seq][(size_t)slot];
 }
@@ -123,7 +123,7 @@ BackendStats QwenSessionBackend<Traits>::backend_stats(int seq) const {
 template <typename Traits>
 void QwenSessionBackend<Traits>::export_snapshot(int seq, int slot, HostBuffer &out, int64_t from) {
     const typename Traits::Snapshot &s = snap(seq, slot);
-    STRIX_CHECK(s.pos() >= 1, Traits::kClassName, "::export_snapshot: slot ", slot, " of seq ", seq, " was never saved");
+    FAF_CHECK(s.pos() >= 1, Traits::kClassName, "::export_snapshot: slot ", slot, " of seq ", seq, " was never saved");
     out.resize(session_->state_bytes(s.pos(), from));
     session_->export_state(seq, s, out.data(), out.size(), from);
 }
@@ -131,7 +131,7 @@ void QwenSessionBackend<Traits>::export_snapshot(int seq, int slot, HostBuffer &
 template <typename Traits>
 uint64_t QwenSessionBackend<Traits>::snapshot_bytes(int seq, int slot, int64_t from) const {
     const typename Traits::Snapshot &s = snap(seq, slot);
-    STRIX_CHECK(s.pos() >= 1, Traits::kClassName, "::snapshot_bytes: slot ", slot, " of seq ", seq, " was never saved");
+    FAF_CHECK(s.pos() >= 1, Traits::kClassName, "::snapshot_bytes: slot ", slot, " of seq ", seq, " was never saved");
     return (uint64_t)session_->state_bytes(s.pos(), from);
 }
 
@@ -162,11 +162,11 @@ std::string QwenSessionBackend<Traits>::state_fingerprint() const {
     // 8-bit K/V (" kv8"): another state layout - a BF16 entry is dropped at load, never misread (nothing for the
     // activation dtype's K/V, so those entries stay valid).
     const int n = std::snprintf(buf, sizeof buf, "%s-state-v2 %s layout-%016llx %s L%lld%s%s%s%s%s",
-                                Traits::kArchName, f.meta("source_fingerprint").c_str(), (unsigned long long)strix_hash64(layout.data(), layout.size()),
+                                Traits::kArchName, f.meta("source_fingerprint").c_str(), (unsigned long long)faf_hash64(layout.data(), layout.size()),
                                 kernels::act_name(model_.act()), (long long)model_.dims().layers,
                                 session_->has_mtp() ? " mtp" : "", yarn, prec.c_str(),
                                 session_->kv_format() == KvFormat::Q8 ? " kv8" : "", cal.c_str());
-    STRIX_CHECK(n > 0 && n < (int)sizeof buf, Traits::kClassName, "::state_fingerprint: ", n, " characters, expected < ", sizeof buf);
+    FAF_CHECK(n > 0 && n < (int)sizeof buf, Traits::kClassName, "::state_fingerprint: ", n, " characters, expected < ", sizeof buf);
     return buf;
 }
 
@@ -211,7 +211,7 @@ namespace {
 // A request's logit bias as kernel entries over rows [row0, row0 + rows) of a forward's logits (none if masks has none).
 void append_bias(std::vector<kernels::LogitBiasEntry> &out, const LogitMasks *masks, int64_t row0, int64_t rows) {
     if (masks == nullptr || !masks->has_bias()) return;
-    STRIX_CHECK(row0 >= 0 && rows >= 1 && row0 + rows <= INT32_MAX, "QwenSessionBackend: logit bias rows ", row0, "+",
+    FAF_CHECK(row0 >= 0 && rows >= 1 && row0 + rows <= INT32_MAX, "QwenSessionBackend: logit bias rows ", row0, "+",
                 rows, ", expected inside 0..", INT32_MAX);
     const LogitBias &b = *masks->bias;
     out.reserve(out.size() + b.id.size());
@@ -263,11 +263,11 @@ LogitRows QwenSessionBackend<Traits>::forward_image_prefill(int seq, const std::
                                                  const std::vector<int64_t> &pos3, int64_t n_logits, bool cands,
                                                  int64_t n_valid, const LogitMasks *masks) {
     check_seq(seq, "forward_image_prefill");
-    STRIX_CHECK(model_.has_vision(), Traits::kClassName, "::forward_image_prefill: the model was loaded without "
+    FAF_CHECK(model_.has_vision(), Traits::kClassName, "::forward_image_prefill: the model was loaded without "
                 "a vision.faf - image prompts are refused (config vision)");
     if (masks != nullptr)
         masks->check(n_logits, logits_row(), (std::string(Traits::kClassName) + "::forward_image_prefill").c_str());
-    STRIX_CHECK(!image.prefill.pixel_values.empty(), Traits::kClassName, "::forward_image_prefill: the image block at row ",
+    FAF_CHECK(!image.prefill.pixel_values.empty(), Traits::kClassName, "::forward_image_prefill: the image block at row ",
                 image.row_start, " has no pixel_values - the engine decodes a known image before its forward");
     session_->set_positions(seq, pos3);  // the walk's triples for exactly this forward's rows
     ImageInput in;
@@ -297,7 +297,7 @@ LogitRows QwenSessionBackend<Traits>::candidate_rows(int64_t rows) const {
     const typename Traits::Session::Candidates &c = session_->candidates();
     constexpr int64_t K = kernels::kLogitCands;
     static_assert(K == Sampler::kCandidates, "the GPU's candidates per row are what the sampler takes");
-    STRIX_CHECK(c.rows == rows && c.cand.size() == (size_t)(rows * K) && c.nan.size() == (size_t)rows,
+    FAF_CHECK(c.rows == rows && c.cand.size() == (size_t)(rows * K) && c.nan.size() == (size_t)rows,
                 Traits::kClassName, ": the forward returned ", c.rows, " candidate rows (", c.cand.size(), " candidates, ",
                 c.nan.size(), " NaN flags), expected ", rows, " rows of ", K);
     LogitRows l;
@@ -354,7 +354,7 @@ LogitMasks QwenSessionBackend<Traits>::batch_masks(const std::vector<VerifyRun> 
 
 template <typename Traits>
 std::vector<LogitRows> QwenSessionBackend<Traits>::verify_batch(const std::vector<VerifyRun> &runs, bool cands, int64_t n_valid) {
-    STRIX_CHECK(!runs.empty() && (int64_t)runs.size() <= n_seqs(), Traits::kClassName, "::verify_batch: ", runs.size(),
+    FAF_CHECK(!runs.empty() && (int64_t)runs.size() <= n_seqs(), Traits::kClassName, "::verify_batch: ", runs.size(),
                 " runs, expected 1..", n_seqs());
     std::vector<typename Traits::Session::BatchRun> batch;
     int64_t rows = 0;
@@ -368,7 +368,7 @@ std::vector<LogitRows> QwenSessionBackend<Traits>::verify_batch(const std::vecto
     std::vector<LogitRows> out;
     if (!cands) {
         const LogitRows all = LogitRows::from_full(session_->forward_batch_verify(batch), logits_row());
-        STRIX_CHECK(all.rows == rows, Traits::kClassName, "::verify_batch: ", all.rows, " logits rows, expected ", rows);
+        FAF_CHECK(all.rows == rows, Traits::kClassName, "::verify_batch: ", all.rows, " logits rows, expected ", rows);
         int64_t at = 0;
         for (const VerifyRun &r : runs) {
             const int64_t n = (int64_t)r.ids.size();
@@ -402,7 +402,7 @@ namespace {
 
 std::string read_text_file(const std::string &path, const char *who) {
     std::ifstream f(path, std::ios::binary);
-    STRIX_CHECK(f.is_open(), who, ": cannot open '", path, "'");
+    FAF_CHECK(f.is_open(), who, ": cannot open '", path, "'");
     std::ostringstream ss;
     ss << f.rdbuf();
     return ss.str();
@@ -464,7 +464,7 @@ std::string resolve_ablit_spec_path(const std::string &weights_path, const std::
         if (i > 0) tried += ", ";
         tried += candidates[i].string();
     }
-    STRIX_FAIL("uncensor = on, but uncensor_spec.json was not found (checked: ", tried, ")");
+    FAF_FAIL("uncensor = on, but uncensor_spec.json was not found (checked: ", tried, ")");
 }
 
 AblitSpec load_ablit_spec(const std::string &spec_path) {
@@ -472,21 +472,21 @@ AblitSpec load_ablit_spec(const std::string &spec_path) {
     const json::Value root = json::Value::parse(text);
     const auto need = [&](const char *k) -> const json::Value & {
         const json::Value *v = root.find(k);
-        STRIX_CHECK(v != nullptr, "load_ablit_spec: '", spec_path, "' missing field '", k, "'");
+        FAF_CHECK(v != nullptr, "load_ablit_spec: '", spec_path, "' missing field '", k, "'");
         return *v;
     };
 
     AblitSpec spec;
     spec.hidden = need("hidden").as_int(spec_path + ".hidden");
     const int64_t n_layers = need("n_layers").as_int(spec_path + ".n_layers");
-    STRIX_CHECK(spec.hidden > 0 && n_layers > 0, "load_ablit_spec: invalid hidden/n_layers in '", spec_path, "'");
+    FAF_CHECK(spec.hidden > 0 && n_layers > 0, "load_ablit_spec: invalid hidden/n_layers in '", spec_path, "'");
     if (const json::Value *po = root.find("positive_only"); po != nullptr && !po->is_null()) {
         spec.positive_only = po->as_bool(spec_path + ".positive_only");
     }
 
     const auto &aw = need("attn_w").as_array(spec_path + ".attn_w");
     const auto &mw = need("mlp_w").as_array(spec_path + ".mlp_w");
-    STRIX_CHECK((int64_t)aw.size() >= n_layers && (int64_t)mw.size() >= n_layers,
+    FAF_CHECK((int64_t)aw.size() >= n_layers && (int64_t)mw.size() >= n_layers,
                 "load_ablit_spec: attn_w/mlp_w shorter than n_layers=", n_layers);
     spec.attn_w.reserve((size_t)n_layers);
     spec.mlp_w.reserve((size_t)n_layers);
@@ -505,7 +505,7 @@ AblitSpec load_ablit_spec(const std::string &spec_path) {
         const std::filesystem::path bundled = dir / "uncensor_direction.st";
         r_path = std::filesystem::is_regular_file(bundled) ? bundled : st_sib;
     }
-    STRIX_CHECK(std::filesystem::is_regular_file(r_path), "load_ablit_spec: direction file not found: '",
+    FAF_CHECK(std::filesystem::is_regular_file(r_path), "load_ablit_spec: direction file not found: '",
                 r_path.string(), "'");
 
     SafetensorsFile sf(r_path.string());
@@ -514,7 +514,7 @@ AblitSpec load_ablit_spec(const std::string &spec_path) {
     const bool is_2d = (t.shape.size() == 2 && t.shape[0] == n_layers && t.shape[1] == spec.hidden);
     const bool is_3d =
         (t.shape.size() == 3 && t.shape[0] == n_layers && t.shape[1] >= 1 && t.shape[2] == spec.hidden);
-    STRIX_CHECK(is_1d || is_2d || is_3d, "load_ablit_spec: direction 'r' in '", r_path.string(),
+    FAF_CHECK(is_1d || is_2d || is_3d, "load_ablit_spec: direction 'r' in '", r_path.string(),
                 "' has wrong shape (expected [", spec.hidden, "], [", n_layers, ", ", spec.hidden, "], or [",
                 n_layers, ", rank, ", spec.hidden, "])");
     spec.per_layer = is_2d || is_3d;
@@ -534,14 +534,14 @@ AblitSpec load_ablit_spec(const std::string &spec_path) {
             else if (t.dtype == Dtype::F64) v = static_cast<const double *>(raw)[idx];
             else if (t.dtype == Dtype::F16) v = (double)fp16_bits_to_f32(static_cast<const uint16_t *>(raw)[idx]);
             else if (t.dtype == Dtype::BF16) v = (double)bf16_bits_to_f32(static_cast<const uint16_t *>(raw)[idx]);
-            else STRIX_FAIL("load_ablit_spec: unsupported direction dtype ", dtype_name(t.dtype));
+            else FAF_FAIL("load_ablit_spec: unsupported direction dtype ", dtype_name(t.dtype));
             r_d[(size_t)d] = v;
             norm2 += v * v;
         }
         const int64_t layer = row / spec.rank;
         const bool active = !spec.per_layer || spec.attn_w[(size_t)layer] != 0.0f || spec.mlp_w[(size_t)layer] != 0.0f;
         if (norm2 == 0.0 && !active) continue;
-        STRIX_CHECK(std::isfinite(norm2) && norm2 > 0.0, "load_ablit_spec: zero or non-finite direction norm at row ",
+        FAF_CHECK(std::isfinite(norm2) && norm2 > 0.0, "load_ablit_spec: zero or non-finite direction norm at row ",
                     row);
         const double inv = 1.0 / std::sqrt(norm2);
         for (int64_t d = 0; d < spec.hidden; ++d) spec.r[(size_t)(base + d)] = (float)(r_d[(size_t)d] * inv);
@@ -552,4 +552,4 @@ AblitSpec load_ablit_spec(const std::string &spec_path) {
 template class QwenSessionBackend<Qwen4ExpTraits>;
 template class QwenSessionBackend<Qwen4MoeTraits>;
 
-}  // namespace strix
+}  // namespace faf

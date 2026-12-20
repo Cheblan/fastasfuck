@@ -4,7 +4,7 @@
 // engine. Output is byte-identical to transformers' apply_chat_template
 // for the same messages / tools / options, including its `trim` (Python str.strip) and `tojson`
 // (json.dumps, ensure_ascii=False) semantics. What the template would reject (no messages, a system message not
-// first, no user query, an unknown role or content type, a bad reasoning effort) throws strix::Error with the
+// first, no user query, an unknown role or content type, a bad reasoning effort) throws faf::Error with the
 // template's reason; so do the shapes it would render nonsensically from (non-string role, non-object parts).
 //
 // Messages are OpenAI-shaped: {role, content (string | null | [{type: "text", text}]), reasoning_content?,
@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 // The template's vision triplet: the three control tokens one image renders to (the pad between is expanded
 // to the merged-token count by the caller, serve/vision_request.cpp). The chat template emits it for image
@@ -63,4 +63,4 @@ struct ChatTemplateOptions {
 std::string render_chat(const json::Value &messages, const json::Value *tools, const ChatTemplateOptions &opt,
                         std::vector<std::pair<size_t, size_t>> *plain_spans = nullptr, bool vision = false);
 
-}  // namespace strix
+}  // namespace faf

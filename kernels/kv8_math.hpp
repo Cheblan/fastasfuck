@@ -10,10 +10,10 @@
 
 #include <cstdint>
 
-namespace strix::kernels::kv8_math {
+namespace faf::kernels::kv8_math {
 
-using strix::kernels::h2f;
-using strix::kernels::f2h;
+using faf::kernels::h2f;
+using faf::kernels::f2h;
 
 // The (scale, zero) word of a range [lo, hi] of finite values; ok = false if a parameter overflows fp16.
 __device__ inline uint32_t params(float lo, float hi, bool &ok) {
@@ -297,4 +297,4 @@ struct PlainReader {
     }
 };
 
-}  // namespace strix::kernels::kv8_math
+}  // namespace faf::kernels::kv8_math

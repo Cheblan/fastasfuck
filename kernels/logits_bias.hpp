@@ -14,7 +14,7 @@
 
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 struct LogitBiasEntry {
     int32_t row0;  // first logits row it applies to
@@ -29,4 +29,4 @@ static_assert(sizeof(LogitBiasEntry) == 16, "LogitBiasEntry is uploaded from a h
 void logits_bias(float *logits, int64_t n_rows, int64_t ld, const LogitBiasEntry *entries, int64_t n,
                  hipStream_t stream);
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

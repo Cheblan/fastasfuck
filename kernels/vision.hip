@@ -8,7 +8,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace strix::kernels {
+namespace faf::kernels {
 
 namespace {
 
@@ -423,18 +423,18 @@ namespace {
 constexpr int64_t kElemsCap = 1ll << 40;
 
 void check_aligned(const void *p, size_t es, const char *fn, const char *what) {
-    STRIX_CHECK(p != nullptr, fn, ": null ", what);
-    STRIX_CHECK(reinterpret_cast<uintptr_t>(p) % es == 0, fn, ": ", what, " = ", p, " not ", es, "-byte aligned");
+    FAF_CHECK(p != nullptr, fn, ": null ", what);
+    FAF_CHECK(reinterpret_cast<uintptr_t>(p) % es == 0, fn, ": ", what, " = ", p, " not ", es, "-byte aligned");
 }
 dim3 grid_for(int64_t units, unsigned block = kThreads) {
     const int64_t blocks = (units + block - 1) / block;
-    STRIX_CHECK(blocks <= 2147483647ll, "kernel grid units ", units, " exceed the grid limit");
+    FAF_CHECK(blocks <= 2147483647ll, "kernel grid units ", units, " exceed the grid limit");
     return dim3((unsigned)blocks);
 }
 
 // For the one-block-per-row kernels (layernorm, pos_add, rope): grid.x = rows.
 dim3 grid_rows(int64_t rows) {
-    STRIX_CHECK(rows <= 2147483647ll, "kernel rows ", rows, " exceed the grid limit");
+    FAF_CHECK(rows <= 2147483647ll, "kernel rows ", rows, " exceed the grid limit");
     return dim3((unsigned)rows);
 }
 
@@ -443,8 +443,8 @@ dim3 grid_rows(int64_t rows) {
 void vision_layernorm(const void *x, const float *g, const float *beta, void *out, int64_t rows, int64_t d,
                       float eps, Act act, hipStream_t stream) {
     const char *fn = "vision_layernorm";
-    STRIX_CHECK(rows >= 1 && d >= 1, fn, ": rows = ", rows, ", d = ", d);
-    STRIX_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps = ", eps);
+    FAF_CHECK(rows >= 1 && d >= 1, fn, ": rows = ", rows, ", d = ", d);
+    FAF_CHECK(std::isfinite(eps) && eps > 0.f, fn, ": eps = ", eps);
     const size_t es = act_elem_size(fn, act);
     check_aligned(x, es, fn, "x");
     check_aligned(out, es, fn, "out");
@@ -456,12 +456,12 @@ void vision_layernorm(const void *x, const float *g, const float *beta, void *ou
     else
         layernorm_kernel<uint16_t><<<grid_rows(rows), kThreads, 0, stream>>>((const uint16_t *)x, g, beta,
                                                                             (uint16_t *)out, d, eps);
-    STRIX_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
 }
 
 void vision_gelu(void *x, int64_t n, VisionGelu gelu, Act act, hipStream_t stream) {
     const char *fn = "vision_gelu";
-    STRIX_CHECK(n >= 1 && n <= kElemsCap, fn, ": n = ", n);
+    FAF_CHECK(n >= 1 && n <= kElemsCap, fn, ": n = ", n);
     const size_t es = act_elem_size(fn, act);
     check_aligned(x, es, fn, "x");
     const bool tanh_form = gelu == VisionGelu::Tanh;
@@ -469,14 +469,14 @@ void vision_gelu(void *x, int64_t n, VisionGelu gelu, Act act, hipStream_t strea
         gelu_kernel<float><<<grid_for(n), kThreads, 0, stream>>>((float *)x, n, tanh_form);
     else
         gelu_kernel<uint16_t><<<grid_for(n), kThreads, 0, stream>>>((uint16_t *)x, n, tanh_form);
-    STRIX_HIP_CHECK_LAUNCH(fn, " n=", n, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " n=", n, " ", act_name(act));
 }
 
 void vision_pos_add(const void *in, const uint16_t *table, const int32_t *idx, const float *w, void *out,
                     int64_t rows, int64_t d, int64_t taps, Act act, hipStream_t stream) {
     const char *fn = "vision_pos_add";
-    STRIX_CHECK(rows >= 1 && d >= 1, fn, ": rows = ", rows, ", d = ", d);
-    STRIX_CHECK(taps >= 1 && taps <= 4, fn, ": taps = ", taps, ", expected 1..4 (bilinear)");
+    FAF_CHECK(rows >= 1 && d >= 1, fn, ": rows = ", rows, ", d = ", d);
+    FAF_CHECK(taps >= 1 && taps <= 4, fn, ": taps = ", taps, ", expected 1..4 (bilinear)");
     const size_t es = act_elem_size(fn, act);
     check_aligned(in, es, fn, "in");
     check_aligned(out, es, fn, "out");
@@ -489,19 +489,19 @@ void vision_pos_add(const void *in, const uint16_t *table, const int32_t *idx, c
     else
         pos_add_kernel<uint16_t><<<grid_rows(rows), kThreads, 0, stream>>>((const uint16_t *)in, table, idx, w,
                                                                            (uint16_t *)out, d, (int)taps);
-    STRIX_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
 }
 
 void vision_rope_qk(void *qkv, int64_t n, int64_t heads, int64_t hd, int64_t grid_h, int64_t grid_w,
                     int64_t merge, float theta, Act act, hipStream_t stream) {
     const char *fn = "vision_rope_qk";
-    STRIX_CHECK(n >= 1 && heads >= 1, fn, ": n = ", n, ", heads = ", heads);
-    STRIX_CHECK(hd >= 2 && hd % 2 == 0 && (hd / 2) % 2 == 0, fn, ": head_dim ", hd,
+    FAF_CHECK(n >= 1 && heads >= 1, fn, ": n = ", n, ", heads = ", heads);
+    FAF_CHECK(hd >= 2 && hd % 2 == 0 && (hd / 2) % 2 == 0, fn, ": head_dim ", hd,
                 " must be even with an even half (freq pairs)");
-    STRIX_CHECK(grid_h >= 1 && grid_w >= 1 && merge >= 1 && grid_h % merge == 0 && grid_w % merge == 0,
+    FAF_CHECK(grid_h >= 1 && grid_w >= 1 && merge >= 1 && grid_h % merge == 0 && grid_w % merge == 0,
                 fn, ": grid ", grid_h, "x", grid_w, " merge ", merge);
-    STRIX_CHECK(n == grid_h * grid_w, fn, ": rows ", n, " != grid cells ", grid_h * grid_w);
-    STRIX_CHECK(std::isfinite(theta) && theta > 0.f, fn, ": theta = ", theta);
+    FAF_CHECK(n == grid_h * grid_w, fn, ": rows ", n, " != grid cells ", grid_h * grid_w);
+    FAF_CHECK(std::isfinite(theta) && theta > 0.f, fn, ": theta = ", theta);
     const size_t es = act_elem_size(fn, act);
     check_aligned(qkv, es, fn, "qkv");
     if (act == Act::F32)
@@ -510,47 +510,47 @@ void vision_rope_qk(void *qkv, int64_t n, int64_t heads, int64_t hd, int64_t gri
     else
         rope_qk_kernel<uint16_t><<<grid_rows(n), kThreads, 0, stream>>>((uint16_t *)qkv, n, heads, hd, grid_h,
                                                                        grid_w, merge, theta);
-    STRIX_HIP_CHECK_LAUNCH(fn, " n=", n, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " n=", n, " ", act_name(act));
 }
 
 void vision_attn(const void *qkv, void *out, int64_t n, int64_t heads, int64_t hd, Act act, hipStream_t stream) {
     const char *fn = "vision_attn";
-    STRIX_CHECK(n >= 1 && n <= kMaxVisionSeq, fn, ": n = ", n, ", expected 1..", kMaxVisionSeq,
+    FAF_CHECK(n >= 1 && n <= kMaxVisionSeq, fn, ": n = ", n, ", expected 1..", kMaxVisionSeq,
                 " (per-segment length; one image = one segment)");
-    STRIX_CHECK(heads >= 1 && hd >= 1 && heads * hd <= kElemsCap, fn, ": heads x head_dim = ", heads, " x ", hd);
+    FAF_CHECK(heads >= 1 && hd >= 1 && heads * hd <= kElemsCap, fn, ": heads x head_dim = ", heads, " x ", hd);
     const size_t es = act_elem_size(fn, act);
     check_aligned(qkv, es, fn, "qkv");
     check_aligned(out, es, fn, "out");
-    STRIX_CHECK(!buffers_overlap(out, (size_t)(n * heads * hd) * es, qkv, (size_t)(n * 3 * heads * hd) * es),
+    FAF_CHECK(!buffers_overlap(out, (size_t)(n * heads * hd) * es, qkv, (size_t)(n * 3 * heads * hd) * es),
                 fn, ": out [", out, ", +", n * heads * hd * (int64_t)es,
                 " B) overlaps qkv [", qkv, ", +", n * 3 * heads * hd * (int64_t)es,
                 " B) - rows are read across all outputs (two buffers)");
     const float scale = (float)(1.0 / std::sqrt((double)hd));
     dim3 grid((unsigned)n, (unsigned)heads);
     const size_t smem = sizeof(float) * ((size_t)n + hd);
-    STRIX_CHECK(smem <= 64 * 1024, fn, ": shared memory ", smem, " exceeds the 64 KiB static cap");
+    FAF_CHECK(smem <= 64 * 1024, fn, ": shared memory ", smem, " exceeds the 64 KiB static cap");
     if (act == Act::F32)
         attn_kernel<float><<<grid, kThreads, smem, stream>>>((const float *)qkv, (float *)out, n, heads, hd, scale);
     else {
         // The WMMA path's preconditions: whole 16-byte loads of a head's columns, head dim within the padded tile.
-        STRIX_CHECK(hd % 8 == 0 && hd <= kAttnD, fn, ": BF16 needs head_dim % 8 == 0 and <= ", kAttnD, ", got ", hd);
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(qkv) % 16 == 0, fn, ": BF16 needs 16-byte aligned qkv, got ", qkv);
+        FAF_CHECK(hd % 8 == 0 && hd <= kAttnD, fn, ": BF16 needs head_dim % 8 == 0 and <= ", kAttnD, ", got ", hd);
+        FAF_CHECK(reinterpret_cast<uintptr_t>(qkv) % 16 == 0, fn, ": BF16 needs 16-byte aligned qkv, got ", qkv);
         const dim3 g((unsigned)((n + kAttnRows - 1) / kAttnRows), (unsigned)heads);
         attn_wmma_kernel<<<g, kAttnThreads, 0, stream>>>((const uint16_t *)qkv, (uint16_t *)out, n, heads, hd, scale);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " n=", n, " heads=", heads, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " n=", n, " heads=", heads, " ", act_name(act));
 }
 
 void vision_linear_bias(const void *x, const uint16_t *w, const void *bias, void *y, int64_t M, int64_t N,
                         int64_t K, Act act, hipStream_t stream) {
     const char *fn = "vision_linear_bias";
-    STRIX_CHECK(M >= 1 && N >= 1 && K >= 1, fn, ": M,N,K = ", M, ", ", N, ", ", K);
+    FAF_CHECK(M >= 1 && N >= 1 && K >= 1, fn, ": M,N,K = ", M, ", ", N, ", ", K);
     const size_t es = act_elem_size(fn, act);
     check_aligned(x, es, fn, "x");
     check_aligned(w, 2, fn, "w");
     check_aligned(bias, es, fn, "bias");
     check_aligned(y, es, fn, "y");
-    STRIX_CHECK(!buffers_overlap(y, (size_t)(M * N) * es, x, (size_t)(M * K) * es),
+    FAF_CHECK(!buffers_overlap(y, (size_t)(M * N) * es, x, (size_t)(M * K) * es),
                 fn, ": y overlaps x (in-place isn't supported)");
     const int64_t total = M * N;
     if (act == Act::F32)
@@ -558,23 +558,23 @@ void vision_linear_bias(const void *x, const uint16_t *w, const void *bias, void
                                                                             (const float *)bias, (float *)y, M, N, K);
     else {
         // The WMMA path's preconditions: whole 16-wide K runs and 16-byte row loads.
-        STRIX_CHECK(K % 16 == 0, fn, ": BF16 needs K % 16 == 0, got K = ", K);
-        STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0 && reinterpret_cast<uintptr_t>(w) % 16 == 0, fn,
+        FAF_CHECK(K % 16 == 0, fn, ": BF16 needs K % 16 == 0, got K = ", K);
+        FAF_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0 && reinterpret_cast<uintptr_t>(w) % 16 == 0, fn,
                     ": BF16 needs 16-byte aligned x and w, got x = ", x, ", w = ", static_cast<const void *>(w));
-        STRIX_CHECK((N + kGemmBN - 1) / kGemmBN <= INT32_MAX && (M + kGemmBM - 1) / kGemmBM <= 65535, fn,
+        FAF_CHECK((N + kGemmBN - 1) / kGemmBN <= INT32_MAX && (M + kGemmBM - 1) / kGemmBM <= 65535, fn,
                     ": grid too large for M = ", M, ", N = ", N);
         const dim3 grid((unsigned)((N + kGemmBN - 1) / kGemmBN), (unsigned)((M + kGemmBM - 1) / kGemmBM));
         linear_bias_wmma_kernel<<<grid, kThreads, 0, stream>>>((const uint16_t *)x, w, (const uint16_t *)bias,
                                                                (uint16_t *)y, M, N, K);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " M=", M, " N=", N, " K=", K, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " M=", M, " N=", N, " K=", K, " ", act_name(act));
 }
 
 void vision_merge_regroup(const void *in, void *out, int64_t rows, int64_t d, int64_t merge, Act act,
                           hipStream_t stream) {
     const char *fn = "vision_merge_regroup";
     const int64_t m2 = merge * merge;
-    STRIX_CHECK(rows >= m2 && rows % m2 == 0 && d >= 1, fn, ": rows = ", rows, ", merge^2 = ", m2, ", d = ", d);
+    FAF_CHECK(rows >= m2 && rows % m2 == 0 && d >= 1, fn, ": rows = ", rows, ", merge^2 = ", m2, ", d = ", d);
     const size_t es = act_elem_size(fn, act);
     check_aligned(in, es, fn, "in");
     check_aligned(out, es, fn, "out");
@@ -585,16 +585,16 @@ void vision_merge_regroup(const void *in, void *out, int64_t rows, int64_t d, in
     else
         merge_regroup_kernel<uint16_t><<<grid_for(total), kThreads, 0, stream>>>((const uint16_t *)in,
                                                                                  (uint16_t *)out, d, m2, total);
-    STRIX_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
 }
 
 void vision_embedding_scatter(void *x, const int32_t *row_dev, int64_t rows, const void *merged, int64_t d,
                               int64_t total_rows, int64_t copies, int64_t out_ts, Act act, hipStream_t stream) {
     const char *fn = "vision_embedding_scatter";
-    STRIX_CHECK(rows >= 1 && d >= 1, fn, ": rows = ", rows, ", d = ", d);
-    STRIX_CHECK(copies >= 1 && out_ts >= copies * d, fn, ": copies = ", copies, ", out_ts = ", out_ts,
+    FAF_CHECK(rows >= 1 && d >= 1, fn, ": rows = ", rows, ", d = ", d);
+    FAF_CHECK(copies >= 1 && out_ts >= copies * d, fn, ": copies = ", copies, ", out_ts = ", out_ts,
                 ", expected out_ts >= copies * d = ", copies * d);
-    STRIX_CHECK(total_rows >= 1, fn, ": total_rows = ", total_rows);
+    FAF_CHECK(total_rows >= 1, fn, ": total_rows = ", total_rows);
     const size_t es = act_elem_size(fn, act);
     check_aligned(x, es, fn, "x");
     check_aligned(row_dev, 4, fn, "row_dev");
@@ -607,7 +607,7 @@ void vision_embedding_scatter(void *x, const int32_t *row_dev, int64_t rows, con
     else
         embedding_scatter_kernel<uint16_t><<<grid_rows(rows), kThreads, 0, stream>>>(
             (uint16_t *)x, row_dev, (const uint16_t *)merged, d, out_ts, copies * d);
-    STRIX_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
+    FAF_HIP_CHECK_LAUNCH(fn, " rows=", rows, " d=", d, " ", act_name(act));
 }
 
 namespace {
@@ -847,7 +847,7 @@ __global__ void __launch_bounds__(kThreads)
 
 void vision_silu_mul(const void *gate, const void *up, void *out, int64_t n, Act act, hipStream_t stream) {
     const char *fn = "vision_silu_mul";
-    STRIX_CHECK(n >= 1, fn, ": n = ", n);
+    FAF_CHECK(n >= 1, fn, ": n = ", n);
     const size_t es = act_elem_size(fn, act);
     check_aligned(gate, es, fn, "gate");
     check_aligned(up, es, fn, "up");
@@ -858,13 +858,13 @@ void vision_silu_mul(const void *gate, const void *up, void *out, int64_t n, Act
     else
         silu_mul_kernel<uint16_t><<<grid_for(n), kThreads, 0, stream>>>((const uint16_t *)gate, (const uint16_t *)up,
                                                                         (uint16_t *)out, n);
-    STRIX_HIP_CHECK_LAUNCH(fn, " n=", n);
+    FAF_HIP_CHECK_LAUNCH(fn, " n=", n);
 }
 
 void pixtral_patch_embed(const void *pixels, const uint16_t *w, void *out, int64_t n_patches, int64_t out_d,
                          int64_t patch_in, Act act, hipStream_t stream) {
     const char *fn = "pixtral_patch_embed";
-    STRIX_CHECK(n_patches >= 1 && out_d >= 1 && patch_in >= 1, fn, ": bad dims");
+    FAF_CHECK(n_patches >= 1 && out_d >= 1 && patch_in >= 1, fn, ": bad dims");
     const size_t es = act_elem_size(fn, act);
     check_aligned(pixels, es, fn, "pixels");
     check_aligned(w, 2, fn, "w");
@@ -876,13 +876,13 @@ void pixtral_patch_embed(const void *pixels, const uint16_t *w, void *out, int64
     else
         pixtral_patch_embed_kernel<uint16_t><<<grid, kThreads, 0, stream>>>((const uint16_t *)pixels, w,
                                                                             (uint16_t *)out, out_d, patch_in);
-    STRIX_HIP_CHECK_LAUNCH(fn, " n_patches=", n_patches);
+    FAF_HIP_CHECK_LAUNCH(fn, " n_patches=", n_patches);
 }
 
 void pixtral_rope_qk(void *q, void *k, int64_t n_patches, int64_t heads, int64_t hd, int64_t grid_h, int64_t grid_w,
                      float theta, Act act, hipStream_t stream) {
     const char *fn = "pixtral_rope_qk";
-    STRIX_CHECK(n_patches == grid_h * grid_w && hd % 4 == 0, fn, ": bad dims");
+    FAF_CHECK(n_patches == grid_h * grid_w && hd % 4 == 0, fn, ": bad dims");
     const size_t es = act_elem_size(fn, act);
     check_aligned(q, es, fn, "q");
     check_aligned(k, es, fn, "k");
@@ -893,13 +893,13 @@ void pixtral_rope_qk(void *q, void *k, int64_t n_patches, int64_t heads, int64_t
     else
         pixtral_rope_qk_kernel<uint16_t><<<grid_for(total), kThreads, 0, stream>>>((uint16_t *)q, (uint16_t *)k,
                                                                                    n_patches, heads, hd, grid_w, theta);
-    STRIX_HIP_CHECK_LAUNCH(fn, " n_patches=", n_patches);
+    FAF_HIP_CHECK_LAUNCH(fn, " n_patches=", n_patches);
 }
 
 void pixtral_vision_attn(const void *q, const void *k, const void *v, void *out, int64_t n, int64_t heads, int64_t hd,
                          Act act, hipStream_t stream) {
     const char *fn = "pixtral_vision_attn";
-    STRIX_CHECK(n >= 1 && heads >= 1 && hd == 128, fn, ": expected hd=128, got ", hd);
+    FAF_CHECK(n >= 1 && heads >= 1 && hd == 128, fn, ": expected hd=128, got ", hd);
     const size_t es = act_elem_size(fn, act);
     check_aligned(q, es, fn, "q");
     check_aligned(k, es, fn, "k");
@@ -920,13 +920,13 @@ void pixtral_vision_attn(const void *q, const void *k, const void *v, void *out,
         pixtral_attn_hd128_kernel<uint16_t><<<grid, dim3(32), 0, stream>>>(
             (const uint16_t *)q, (const uint16_t *)k, (const uint16_t *)v, (uint16_t *)out, n, heads, scale);
     }
-    STRIX_HIP_CHECK_LAUNCH(fn, " n=", n);
+    FAF_HIP_CHECK_LAUNCH(fn, " n=", n);
 }
 
 void pixtral_patch_merger_unfold(const void *in, void *out, int64_t grid_h, int64_t grid_w, int64_t d, int64_t merge,
                                  Act act, hipStream_t stream) {
     const char *fn = "pixtral_patch_merger_unfold";
-    STRIX_CHECK(grid_h % merge == 0 && grid_w % merge == 0 && d >= 1, fn, ": bad grid");
+    FAF_CHECK(grid_h % merge == 0 && grid_w % merge == 0 && d >= 1, fn, ": bad grid");
     const size_t es = act_elem_size(fn, act);
     check_aligned(in, es, fn, "in");
     check_aligned(out, es, fn, "out");
@@ -938,7 +938,7 @@ void pixtral_patch_merger_unfold(const void *in, void *out, int64_t grid_h, int6
     else
         pixtral_patch_merger_unfold_kernel<uint16_t><<<grid_for(total), kThreads, 0, stream>>>(
             (const uint16_t *)in, (uint16_t *)out, grid_w, mh, mw, d, merge);
-    STRIX_HIP_CHECK_LAUNCH(fn, " mh=", mh, " mw=", mw);
+    FAF_HIP_CHECK_LAUNCH(fn, " mh=", mh, " mw=", mw);
 }
 
-}  // namespace strix::kernels
+}  // namespace faf::kernels

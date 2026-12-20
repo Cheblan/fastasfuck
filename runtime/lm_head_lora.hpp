@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace strix {
+namespace faf {
 
 constexpr int64_t kLmHeadLoraMaxRank = 256;  // = kernels::kLogitsLoraMaxRank (asserted where both are seen)
 
@@ -40,16 +40,16 @@ struct LmHeadLora {
     // Throws unless this is an adapter for a model with hidden size model_d and model_vocab LM head rows - the
     // wrong model's adapter is the likely mistake, so the message names both sides.
     void check_model(int64_t model_d, int64_t model_vocab, const std::string &model_name) const {
-        STRIX_CHECK(rank >= 1 && rank <= kLmHeadLoraMaxRank && d >= 1 && vocab >= 1 &&
+        FAF_CHECK(rank >= 1 && rank <= kLmHeadLoraMaxRank && d >= 1 && vocab >= 1 &&
                         (int64_t)a_bf16.size() == rank * d && (int64_t)b_bf16.size() == vocab * rank &&
                         std::isfinite(scale),
                     "LM-head LoRA '", source, "': not a loaded adapter (rank ", rank, ", A ", a_bf16.size(),
                     " values, B ", b_bf16.size(), " values, scale ", scale, ")");
         const std::string made_for =
             base_model.empty() ? std::string() : " (its adapter_config.json names base model '" + base_model + "')";
-        STRIX_CHECK(d == model_d, "LM-head LoRA '", source, "'", made_for, ": lora_A is [", rank, ", ", d,
+        FAF_CHECK(d == model_d, "LM-head LoRA '", source, "'", made_for, ": lora_A is [", rank, ", ", d,
                     "], but ", model_name, " has hidden size ", model_d, " - this adapter is for another model");
-        STRIX_CHECK(vocab == model_vocab, "LM-head LoRA '", source, "'", made_for, ": lora_B is [", vocab, ", ", rank,
+        FAF_CHECK(vocab == model_vocab, "LM-head LoRA '", source, "'", made_for, ": lora_B is [", vocab, ", ", rank,
                     "], but ", model_name, "'s LM head has ", model_vocab, " rows - this adapter is for another model");
     }
 };
@@ -72,7 +72,7 @@ inline void lm_head_lora_z_reference(const LmHeadLora &l, const float *h, int64_
 // (FP32 fma chain over j ascending, then fma(scale, acc, logit)), so given the same z the device adds these bits.
 inline void lm_head_lora_add_reference(const LmHeadLora &l, const float *z, int64_t rows, float *logits, int64_t ld,
                                        int64_t n) {
-    STRIX_CHECK(n >= 0 && n <= ld && n <= l.vocab, "lm_head_lora_add_reference: n = ", n, " ids of a row of ", ld,
+    FAF_CHECK(n >= 0 && n <= ld && n <= l.vocab, "lm_head_lora_add_reference: n = ", n, " ids of a row of ", ld,
                 " and an adapter of ", l.vocab);
     for (int64_t t = 0; t < rows; ++t) {
         const float *zt = z + t * l.rank;
@@ -85,4 +85,4 @@ inline void lm_head_lora_add_reference(const LmHeadLora &l, const float *z, int6
     }
 }
 
-}  // namespace strix
+}  // namespace faf

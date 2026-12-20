@@ -29,7 +29,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace strix::grammar {
+namespace faf::grammar {
 
 // A parse deeper than this many frames is dropped (bounds the output's nesting; see the header comment).
 constexpr int kMaxStackDepth = 256;
@@ -69,7 +69,7 @@ public:
     static Alternative literal(std::string_view bytes);
     void set_root(int rule_index);
 
-    // Throws strix::Error naming the rule when: there is no root, a rule has no alternatives, a reference points
+    // Throws faf::Error naming the rule when: there is no root, a rule has no alternatives, a reference points
     // outside the rule list, a byte set is empty or has low > high, or a rule is left-recursive (can reach itself
     // without consuming a byte). Matchers only accept validated grammars.
     void validate() const;
@@ -193,4 +193,4 @@ private:
     const void *mask_owner_ = nullptr;
 };
 
-}  // namespace strix::grammar
+}  // namespace faf::grammar
