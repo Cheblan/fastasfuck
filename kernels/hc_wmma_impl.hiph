@@ -407,6 +407,13 @@ __global__ void __launch_bounds__(kWmmaThreads)
     }
 
     const int s = wn;
+    // Compute sigmoid across all 8 waves concurrently before the 2-half LDS exchange (0-ULP, 0 extra LDS).
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int j = 0; j < 2; ++j)
+#pragma unroll
+            for (int v = 0; v < 8; ++v) acc[i][j][v] = 1.0f / (1.0f + expf(-acc[i][j][v]));
 #pragma unroll
     for (int half = 0; half < 2; ++half) {
         lds_barrier();
@@ -419,7 +426,7 @@ __global__ void __launch_bounds__(kWmmaThreads)
                     for (int v = 0; v < 8; ++v) {
                         const int r32 = i * 16 + wmma_c_row(v);
                         const int jj = j * 16 + (int)threadIdx.x % 16;
-                        contrib[(s * 32 + r32) * kUpJ + jj] = 1.0f / (1.0f + expf(-acc[i][j][v]));
+                        contrib[(s * 32 + r32) * kUpJ + jj] = acc[i][j][v];
                     }
         }
         lds_barrier();
@@ -514,7 +521,7 @@ void mix_down(const void *x, const QArrays &w, int64_t T, int64_t H, int64_t d, 
                 hc_wmma_workspace_bytes(T, H, R));
     dim3 grid((unsigned)((R + BN - 1) / BN), (unsigned)((T + BM - 1) / BM), (unsigned)H), block(kWmmaThreads);
     const int64_t total_2d_blocks = (int64_t)((R + BN - 1) / BN) * (int64_t)((T + BM - 1) / BM);
-    const bool can_fuse = (total_2d_blocks >= 4 * (int64_t)device_mps());
+    const bool can_fuse = (total_2d_blocks >= (int64_t)device_mps() / 2);
     auto run = [&](auto tx, auto p16) {
         using TX = decltype(tx);
         constexpr bool P16 = decltype(p16)::value;
@@ -594,7 +601,7 @@ void mix_up(const float *h, const QArrays &w, const void *x, const float *norm_w
             };
             if (T <= 16) go_small(std::integral_constant<int, 16>{});
             else go_small(std::integral_constant<int, 32>{});
-        } else if (T >= 1024) {
+        } else if (T >= 256) {
             switch (w.G) {
                 case 32: hc_up_wmma_kc64_occ_kernel<TX, BITS, 32><<<grid, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;
                 case 64: hc_up_wmma_kc64_occ_kernel<TX, BITS, 64><<<grid, block, 0, stream>>>(h, w.q, w.scale, w.minv, xp, norm_w, inv, T, d, w.K, up); break;

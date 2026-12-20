@@ -141,7 +141,7 @@ public:
         double write_gib_per_hour = 32;
         uint64_t disk_free_margin = 32ull << 30;  // a write never leaves less free space on the cache's filesystem
         double shutdown_seconds = 40;       // the destructor's flush stops after this long
-        int checkpoints_per_chain = 2;      // Checkpoints kept per conversation (>= 1)
+        int checkpoints_per_chain = 16;     // Checkpoints kept per conversation (>= 1)
         // Delta entries: a Turn is a delta on its base while it adds at most this many tokens (and at most a quarter of
         // the base's); 0 = every entry whole. 65536 (was 32768): below a 262k base the quarter rule
         // decides - a delta of <= ~1.4 GB (27 KiB a token + ~0.12 GB) instead of a whole rebase every 32k tokens.

@@ -2,6 +2,7 @@
 
 // NoPE Sparse/Dense MQA Attention HIP kernels for mistral5 (Hq=16, Hkv=1, D=256).
 
+#include "kernels/attention_gqa.hpp"
 #include "kernels/kv8.hpp"
 #include "kernels/types.hpp"
 
@@ -24,9 +25,11 @@ void dsa_mqa_attention(const void *q, const void *k_cache, const void *v_cache, 
                        int64_t page_stride_bytes = 0);
 
 // NoPE Sparse/Dense MQA Attention over 8-bit quantized KV cache (Kv8View, strictly BF16/F32 — never FP16 K).
+// AttnPrecision::Fast dispatches the high-occupancy Bc=128 register-K WMMA kernel on prefill (BF16, T >= 32).
 void dsa_mqa_attention_kv8(const void *q, const Kv8View &kv, const int32_t *topk_idx, void *out, int64_t T,
                            int64_t pos0, int64_t Hq, int64_t D, int64_t topk, float scale, Act act,
-                           hipStream_t stream, float *split_ws = nullptr);
+                           hipStream_t stream, float *split_ws = nullptr,
+                           AttnPrecision precision = AttnPrecision::Fast);
 
 // Split merged attn_qkv [T, q_dim + 2*kv_dim] -> q_out [T, q_dim], k_cache[pos0..], v_cache[pos0..].
 void split_dsa_qkv_and_cache(const void *qkv, void *q_out, void *k_cache, void *v_cache, int64_t T, int64_t pos0,

@@ -28,17 +28,18 @@ fastasfuck natively supports three production hybrid MoE models on AMD Strix Hal
 
 ## Performance Summary
 
-*Bare-metal Arch Linux / AMD Strix Halo (`gfx1151`, 128 GB LPDDR5X-8533) with `prompt-cache = off`, `suffix-draft = on`, `draft-head-2stage = on`, `lm-head-2stage = on`, and `mtp-vocab-filter = en`. Full `1.8.0` benchmark tables (`P1–P6`, `E1–E11`, context scaling, mixed concurrency, AR parity) and raw JSON artifacts live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); full Mistral 5 Nano multi-slot suites will be published with release `2.0.0` (weight KLD, `--kv-cache q8`, and `n = 100` uncensor verification are in [docs/WEIGHTS_MISTRAL5_NANO.md](docs/WEIGHTS_MISTRAL5_NANO.md)).*
+*Bare-metal Arch Linux / AMD Strix Halo (`gfx1151`, 128 GB LPDDR5X-8533) with `prompt-cache = off`, `kv-cache = q8`, `chunk = 8192`, `chunk-shared = 1024`, `prefill-yield = 2`, `suffix-draft = on`, `draft-head-2stage = on`, `lm-head-2stage = on`, and `mtp-vocab-filter = en`. Raw `2.0.0` JSON artifacts live in [`docs/benchmarks/2.0.0/`](docs/benchmarks/2.0.0/); historical tables and methodology are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and [docs/WEIGHTS_MISTRAL5_NANO.md](docs/WEIGHTS_MISTRAL5_NANO.md).*
 
-| Metric | Qwen4-35B-A3B (`1.8.0`) | Qwen 3.8 Flash Next (`1.8.0`) |
-|---|---|---|
-| **Multi-Agent Decode (4 slots)** | **167.6 tok/s** agg (**46.8/slot**) | **121.7 tok/s** agg (**37.3/slot**) |
-| **AR Multi-Slot (4 slots, `--mtp off`)** | **138.9 tok/s** agg (**+108.6%** vs 1.7.1) | **87.3 tok/s** agg (**+102.0%** vs 1.7.1) |
-| **Solo Decode (T = 0.0, EN Mean)** | **113.05 tok/s** (up to **133.6** on P2) | **85.01 tok/s** (up to **105.7** on P2) |
-| **Agentic Tool-Call (`E1–E11`)** | **182.8 tok/s** Mean (up to **237.6** on E5) | **133.9 tok/s** Mean (up to **188.7** on E4) |
-| **Prefill Bandwidth (16k / 128k)** | **3,279.6 / 3,089.5 tok/s** | **1,791.1 / 1,716.9 tok/s** |
-| **Mixed Concurrency (3D + 1P)** | **15.5 tok/s**/slot · **2,243.7 tok/s** prefill | **10.4 tok/s**/slot · **1,257.4 tok/s** prefill |
-| **Bit-Identity (`T = 0.0`)** | **100.000% SHA-256** (`AR == MTP4` 8/8) | **100.000% SHA-256** (`AR == MTP4` 8/8) |
+| Metric | Qwen4-35B-A3B (`2.0.0`) | Thinking-Cap Qwen 3.8 FN (`2.0.0`) | Mistral 5 Nano `speedy-ht4` (`2.0.0`) |
+|---|---|---|---|
+| **Multi-Agent Decode (4 slots, `T = 0.6`)** | **183.16 tok/s** agg (**51.8/slot**) | **116.30 tok/s** agg (**33.6/slot**) | **125.80 tok/s** agg (**38.8/slot**) |
+| **Multi-Agent Decode (2 slots, `T = 0.6`)** | **156.18 tok/s** agg (**88.0/slot**) | **101.54 tok/s** agg (**58.9/slot**) | **104.47 tok/s** agg (**59.4/slot**) |
+| **Solo Decode (`T = 0.0`, EN Mean)** | **123.72 tok/s** (up to **151.9** on P2) | **88.01 tok/s** (up to **108.2** on P2) | **84.18 tok/s** (up to **97.0** on P1) |
+| **Prefill Warm RAM (`16k / 32k / 128k`)** | **3,595.9 / 3,553.4 / 3,365.7 tok/s** | **1,945.3 / 1,925.1 / 1,859.9 tok/s** | **1,927.6 / 1,859.3 / 1,712.3 tok/s** |
+| **Mixed Concurrency (`3D + 1P`, `1024/2`)** | **15.48 tok/s**/slot · **2,217.1 tok/s** prefill | **9.29 tok/s**/slot · **1,180.9 tok/s** prefill | **5.62 tok/s**/slot · **1,242.9 tok/s** prefill |
+| **Bit-Identity (`T = 0.0`)** | **100.000% SHA-256** (`6/6`) | **100.000% SHA-256** (`6/6`) | **100.000% SHA-256** (`6/6`) |
+
+*Note: On Mistral 5 Nano, `weights_near_native.faf` is also benchmarked in [`docs/benchmarks/2.0.0/mistral5-nano-near-native/`](docs/benchmarks/2.0.0/mistral5-nano-near-native/) (`69.82 tok/s` solo / `112.24 tok/s` 4-slot — slower than `speedy-ht4`, intended only for near-native weight fidelity). Newer configs default to `chunk-shared = 512, prefill-yield = 4`, raising Mistral 5 `3D + 1P` decode from `5.61 → 14.31 tok/s/slot` (`p95` `785.5 → 485.4 ms`).*
 
 ---
 
@@ -65,7 +66,7 @@ On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 un
 - **Anthropic Messages API (`/v1/messages`, `/v1/messages/count_tokens`)** — JSON and SSE for **Claude Code** and **opencode**: thinking blocks, tool use, base64 images, `stop_sequences`, `tool_choice`, `output_config` effort and JSON schema format, prompt-cache hits reported as `cache_read_input_tokens`. See [Anthropic Messages API](#anthropic-messages-api-claude-code-opencode).
 - **Vision Input** — `image_url` content parts (base64 `data:` URLs) through the in-engine vision tower (Qwen3-VL / Pixtral ViT), on by default (`vision = on`).
 - **Drop-in `.strixw` Compatibility** — natively loads legacy `.strixw` weight packages and tables out of the box with zero reconversion needed.
-- **Deficit Round Robin (DRR) GpuArbiter** — quantum prefill slicing (`chunk-shared = 1024`, `prefill-yield = 2`) guarantees non-blocking decode streaming during heavy repository prefill.
+- **Deficit Round Robin (DRR) GpuArbiter** — quantum prefill slicing (`chunk-shared = 512`, `prefill-yield = 4`) guarantees non-blocking decode streaming during heavy repository prefill.
 - **Multi-Token Prediction (MTP), Two-Stage Act-PCA & Suffix Drafting** — native decoupled draft heads with escalating margin gates, n-gram table assist, default-enabled two-stage Act-PCA vocabulary heads (`--draft-head-2stage`, `--lm-head-2stage`), and lossless model-free **Suffix Drafting** (`--suffix-draft`, including line-number-stripping `lookup_view`) for +27–104% speedup on code/tool-call turns.
 - **Compact Structured Logging (`--log-level`, `--log-format`)** — single-line `text` or `json` logs with `req=<id> slot=<n>` on every line, concurrent peer overlap (`with=`/`peers`), `shared_chunks`, and [`tools/reqlog.sh`](tools/reqlog.sh) isolation.
 - **Long Context (1M Native / 512k YaRN)** — **1M (`1,048,576`) native** on `Qwen4-35B-A3B` and `Mistral 5 Nano`, **262,144 native** (**512k** with `rope-yarn-factor = 2`) on `Qwen 3.8 Flash Next`; chunked Q8 KV cache keeps memory flat and attention fast at depth.
@@ -74,7 +75,7 @@ On AMD Strix Halo, the Zen 5 CPU and RDNA 3.5 GPU share physical LPDDR5X-8533 un
 | :--- | :---: | :--- |
 | `--suffix-draft` | `on` | Lossless model-free suffix drafting (`suffix-draft-max = 10`, `suffix-min-match = 4`): reuses longest matching continuation from context when it agrees with MTP step 0. |
 | `--draft-head-2stage` | `on` | Two-Stage Act-PCA draft head (`R=512, M=512`, exact Q8 gather). **100% lossless** (`KLD = 0.0000`) — verified by the exact main head. Cuts draft step time ~30–44% and saves ~126 MB VRAM vs legacy Q4 draft (`en+ru`). |
-| `--lm-head-2stage` | `on` | Two-Stage Act-PCA verify LM head (`R=512, M=1536`, exact Q8 gather over the full 248k vocab). Saves 2.2–2.7 ms per verify round (+6–12% end-to-end tok/s). Auto-falls back to full Q8 for `top_k=0`, `top_k > 20`, grammars/structured output, `logit_bias`, and FP32. |
+| `--lm-head-2stage` | `on` | Two-Stage Act-PCA verify LM head (`R=512, M=1536`, exact Q8 gather over the full vocab). Saves 2.2–2.7 ms per verify round (+6–12% end-to-end tok/s). On Mistral 5, also covers `top_k = 0` with `min_p > 0` via exact shortlist rows (falling back to full Q8 when uncovered, or for `top_p`-only, grammars, `logit_bias`, and FP32). |
 | `--lm-head-lora` | `off` | **Currently accepts `lm_head`-only PEFT adapters (`target_modules = ["lm_head"]`)** — shipped as a fast targeted fix for the multilingual-leak issue (full multi-layer LoRA support is planned; attention/MLP/MoE adapters are rejected). Delta applies at runtime over the untouched quantized head and `--lm-head-2stage`; `--lm-head-lora-scale` (default `1`) sets strength. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) Section 7. |
 
 ### Two-Stage Act-PCA Vocabulary Heads (`--draft-head-2stage`, `--lm-head-2stage`)
@@ -86,7 +87,7 @@ On Strix Halo (32 MiB MALL, 273 GB/s LPDDR5X), dense 248k-vocab projections (`67
   * `--draft-head-2stage` is **mathematically lossless** (`KLD = 0.0000`; the verifier rejects and resamples any draft miss cleanly) and raises draft Top-1 agreement vs. Q8 from 96.5% to 100%.
   * `--lm-head-2stage` is **bit-identical at `T = 0.0`** (6/6 SHA-256 parity vs. full Q8) and virtually exact on live decode (`0/936` misses at `T = 0.6`, `KLD ~ 3e-13`; `0/128` on `<think>` at `T = 1.0`, `KLD ~ 1.4e-13`).
   * **Why `KLD ~ 3e-13` is physical zero (not a math/WMMA error):** Stage 3 computes the exact same asymmetric Q8 `dot2` arithmetic against `lm_head.weight` as full Q8 — **not** WMMA (which would cause `~1e-3` TVD / `~1e-6` KLD). Because FP32 FMA reduction order differs slightly between the gather kernel and full-matrix kernel, logits shift by at most ~1 ULP in FP32 (`~1.19e-7`, giving `TVD ~ 1e-7`), and quadratic KL expansion near `q = p` yields `KLD ~ (1e-7)^2 ~ 1e-14..3e-13` (scaling by `(1/T)^2` between `T = 1.0` and `T = 0.6`).
-  * **Automatic fallback:** any request using `top_k = 0`, `top_k > 20`, JSON schema/grammar masks, `logit_bias`, or FP32 automatically bypasses `lm_head_2s` and runs the full Q8 `lm_head`.
+  * **Automatic fallback:** any request using `top_p`-only (no `min_p` or `top_k`), `top_k > 64`, JSON schema/grammar masks, `logit_bias`, penalties, or FP32 automatically bypasses `lm_head_2s` and runs the full Q8 `lm_head`. (On Mistral 5, `top_k = 0` with `min_p > 0` uses exact shortlist rows and falls back to full Q8 if uncovered.)
 
 **When to turn them off:**
 * **`--lm-head-2stage off`**: disable if you run high-temperature (`T >= 1.0`) creative writing in CJK or rare scripts with `top_k <= 20` and want zero tail pruning, if you run strict reference perplexity/KLD evals against full Q8, or if all your traffic hits the auto-fallback path (`top_k = 0` / grammars) and you want to reclaim 74 MB of VRAM.
@@ -200,7 +201,7 @@ ttm.pages_limit=31457280 amdgpu.gttsize=122880 amd_iommu=off transparent_hugepag
 fastasfuck builds natively on Arch Linux using official ROCm packages for `gfx1151` (tested with ROCm 10.1 / HIP 7.16):
 
 > [!IMPORTANT]
-> **Do not build from `main` for production use — always check out the latest release tag** (e.g. `1.8.0`).
+> **Do not build from `main` for production use — always check out the latest release tag** (e.g. `2.0.0`).
 > `main` is our rolling integration branch where new features land and subtle regressions can still surface before a release is cut. Release tags are fully verified production snapshots with no expected surprises — and if you ever hit a bug on a release tag, please open a GitHub Issue so we can fix it right away.
 
 ```sh

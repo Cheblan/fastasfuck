@@ -425,6 +425,11 @@ func TestDuplicateAndDelete(t *testing.T) {
 	copyOf("gamma", "beta", 409)
 	copyOf("delta", "nope", 404)
 	e.call("POST", "/api/profiles", `{"name":"delta"}`, 400)
+	if created := e.call("POST", "/api/profiles", map[string]any{"name": "fresh", "blank": true}, 201); created["name"] != "fresh" {
+		t.Fatalf("expected blank profile fresh, got %v", created)
+	}
+	e.call("POST", "/api/profiles", map[string]any{"name": "fresh", "blank": true}, 409)
+	e.call("DELETE", "/api/profiles/fresh", nil, 200)
 	e.call("DELETE", "/api/profiles/gamma", nil, 200)
 	e.get("/api/profiles/alpha")
 	e.call("GET", "/api/profiles/gamma", nil, 404)
@@ -889,6 +894,16 @@ func TestWebuiConfigAndMultiRootPaths(t *testing.T) {
 	// Invalid scan_dirs must return HTTP 400.
 	e.call("PUT", "/api/webui/config", map[string]any{"scan_dirs": []string{}}, http.StatusBadRequest)
 	e.call("PUT", "/api/webui/config", map[string]any{"scan_dirs": []string{"relative/path"}}, http.StatusBadRequest)
+	e.call("PUT", "/api/webui/config", map[string]any{"listen_host": "bad host"}, http.StatusBadRequest)
+	e.call("PUT", "/api/webui/config", map[string]any{"listen_port": 70000}, http.StatusBadRequest)
+
+	updatedListen := e.call("PUT", "/api/webui/config", map[string]any{
+		"listen_host": "127.0.0.1",
+		"listen_port": 5399,
+	}, http.StatusOK)
+	if updatedListen["listen_host"] != "127.0.0.1" || updatedListen["listen_port"].(float64) != 5399 {
+		t.Fatalf("unexpected listen config: %v", updatedListen)
+	}
 
 	// Save both roots + setup_done=true.
 	updated := e.call("PUT", "/api/webui/config", map[string]any{

@@ -227,6 +227,31 @@ inline void linear_qw_wmma(const void *x, const QWeightView &w, void *y, int64_t
         default: STRIX_FAIL("linear_qw_wmma: weight has ", w.bits, " bits (not loaded?), expected 4, 5, 6 or 8");
     }
 }
+inline void linear_qw_wmma_packed(const void *x, uint16_t *x_packed, const QWeightView &w, void *y, int64_t M, Act act,
+                                  Act out_act, hipStream_t stream) {
+    const int64_t N = w.N();
+    const int64_t K = w.K();
+    const int64_t G = (w.bits == 4) ? w.q4.G : (w.bits == 5 ? w.q5.G : (w.bits == 6 ? w.q6.G : w.q8.G));
+    // pack_x costs O(M*K) while packed_rm GEMM gain scales as O(M*N*K).
+    // Only dispatch packed_rm for single-call weights where N amortizes pack_x:
+    //  - Q5/Q6 G=32: N >= 4096 (old falls back to BMT=64; out_proj N=2048 regresses under pack_x)
+    //  - Q4: N >= 12288 (wide projections / lm_head; N=8192 is within ±1% noise of old)
+    const bool prefer_packed = x_packed != nullptr && M >= 128 &&
+                               (((w.bits == 5 || w.bits == 6) && G == 32 && N >= 4096) ||
+                                (w.bits == 4 && N >= 12288));
+    if (!prefer_packed) {
+        linear_qw_wmma(x, w, y, M, act, out_act, stream);
+        return;
+    }
+    kernels::linear_pack_x_f16(x, x_packed, M, K, act, stream);
+    switch (w.bits) {
+        case 4: linear_q4_wmma_packed(x_packed, w.q4, y, M, out_act, stream); return;
+        case 5: linear_q5_wmma_packed(x_packed, w.q5, y, M, out_act, stream); return;
+        case 6: linear_q6_wmma_packed(x_packed, w.q6, y, M, out_act, stream); return;
+        case 8: linear_q8_wmma_packed(x_packed, w.q8, y, M, out_act, stream); return;
+        default: STRIX_FAIL("linear_qw_wmma_packed: weight has ", w.bits, " bits, expected 4, 5, 6 or 8");
+    }
+}
 
 // MoE experts stacked [E*N, K] in Q4, Q5 or Q8 (the expert kernels' formats; kernels/linear_q4.hpp, linear_q8.hpp,
 // moe_grouped.hpp).

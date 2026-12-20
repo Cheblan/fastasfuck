@@ -33,6 +33,21 @@ void gdp_front_from_ht4(const float *y_rot, const float *sv, void *z_out, const 
 
 enum class GdpPath { Auto, PerToken, Chunked };
 
+// Prefill precision for Mistral 5 GDP layers (config gdp-precision):
+//   Exact - sequential FP32 Householder-3 scan (gdp_fused_scan).
+//   HalfU - chunked WY/UT WMMA (BT=10 -> 32 steps, 8 waves, 0 spills) with F16 hi+lo on U / PU / K~^T U.
+//   Half  - same WY/UT WMMA with single F16 products (faster, ~1.83x vs sequential scan).
+enum class GdpPrecision { Exact, HalfU, Half };
+
+// Strip length (multiple of BT=10) so gdp_front -> gdp_wy_wmma_prefill stays resident in 32 MiB MALL (~16.4 MiB).
+constexpr int64_t kGdpWyStripTokens = 510;
+
+// Householder-3 Gated DeltaProduct chunked WY/UT WMMA prefill (BF16 qkv [T, C], beta [T, Hv, 3] F32, g [T, Hv] F32).
+// Outputs pre-norm y_out [T, Hv, Dv] BF16 and updates state_in/state_out [Hv, Dv, Dk] F32 (in-place supported).
+void gdp_wy_wmma_prefill(const void *qkv, int64_t qkv_ts, const float *beta, const float *g,
+                         const float *state_in, float *state_out, void *out_raw, int64_t T, int64_t Hk, int64_t Hv,
+                         bool reset_state, bool half_u, hipStream_t stream);
+
 // Householder-3 Gated DeltaProduct recurrence:
 //   qkv [T, C] (q[Hk,Dk] | k[Hk,nh,Dk] | v[Hv,nh,Dv]), beta [T, Hv, nh] F32, g [T, Hv] F32
 //   state_in / state_out [Hv, Dv, Dk] F32 -> out [T, Hv, Dv]

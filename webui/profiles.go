@@ -37,8 +37,10 @@ var (
 )
 
 type app struct {
-	dir, checker, docs, static, modelsDir, engineHost string
-	rt                                                engineRuntime
+	dir, checker, docs, static, seed, modelsDir, engineHost string
+	listenHost                                              string
+	listenPort                                              int
+	rt                                                      engineRuntime
 	history                               history // sampled metrics (history.go)
 
 	profileMu sync.Mutex // serializes profile writes
@@ -76,9 +78,10 @@ type profileSummary struct {
 	WeightsBytes *int64            `json:"weights_bytes"`
 	Missing      []string          `json:"missing"`
 	PathIssues   []pathCheckResult `json:"path_issues,omitempty"`
-	Slots        *string           `json:"slots"`
-	Capacity     *string           `json:"capacity"`
-	Port         int               `json:"port"`
+	Slots         *string           `json:"slots"`
+	Capacity      *string           `json:"capacity"`
+	TotalCapacity *string           `json:"total_capacity,omitempty"`
+	Port          int               `json:"port"`
 }
 
 type update struct {
@@ -96,7 +99,7 @@ func newApp(dir, checker, docs, static, seed string, rt engineRuntime) (*app, er
 	if checker, err = filepath.Abs(checker); err != nil {
 		return nil, err
 	}
-	a := &app{dir: dir, checker: checker, docs: docs, static: static, rt: rt}
+	a := &app{dir: dir, checker: checker, docs: docs, static: static, seed: seed, rt: rt}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -524,7 +527,8 @@ func (a *app) summaryWithEnv(name string, env runtimeEnvInfo) (profileSummary, e
 	}
 	_, port := a.address(data)
 	s := profileSummary{Name: name, ModelID: lookup(effective, "model-id"), Weights: lookup(effective, "weights"),
-		Missing: []string{}, Slots: lookup(own, "total-slots"), Capacity: lookup(own, "slot-capacity"), Port: port}
+		Missing: []string{}, Slots: lookup(own, "total-slots"), Capacity: lookup(own, "slot-capacity"),
+		TotalCapacity: lookup(own, "total-capacity"), Port: port}
 	if s.Weights != nil {
 		s.Arch = readFafArch(*s.Weights)
 		if info, err := os.Stat(*s.Weights); err == nil && info.Mode().IsRegular() {
@@ -654,6 +658,75 @@ func (a *app) save(name string, u update) (*profile, error) {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return nil, err
+	}
+	return a.profile(name)
+}
+
+func (a *app) templates() []string {
+	if a.seed == "" {
+		return []string{}
+	}
+	var out []string
+	for source, target := range seeds {
+		if _, err := os.Stat(filepath.Join(a.seed, source)); err == nil {
+			out = append(out, strings.TrimSuffix(target, ".conf"))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (a *app) createFromTemplate(name, tmpl string) (*profile, error) {
+	tmpl = strings.TrimSuffix(tmpl, ".conf")
+	for source, target := range seeds {
+		if strings.TrimSuffix(target, ".conf") != tmpl {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(a.seed, source))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, fail(http.StatusNotFound, "template %s not found", tmpl)
+			}
+			return nil, err
+		}
+		return a.create(name, string(data))
+	}
+	return nil, fail(http.StatusNotFound, "unknown template %s", tmpl)
+}
+
+func (a *app) create(name, text string) (*profile, error) {
+	target, err := a.path(name)
+	if err != nil {
+		return nil, err
+	}
+	a.profileMu.Lock()
+	defer a.profileMu.Unlock()
+	if _, err := os.Lstat(target); err == nil {
+		return nil, fail(http.StatusConflict, "a profile named %s already exists", name)
+	}
+	if text == "" {
+		text = "host = 0.0.0.0\nport = 5300\n"
+	}
+	data := []byte(text)
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	if a.checkerOK() {
+		tmp, err := writeTemp(a.dir, data, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmp)
+		if err := a.check(tmp, name+".conf"); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tmp, target); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := atomicWrite(target, data, 0o600); err != nil {
+			return nil, err
+		}
 	}
 	return a.profile(name)
 }

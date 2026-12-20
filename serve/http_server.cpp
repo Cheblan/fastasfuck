@@ -2194,6 +2194,10 @@ void HttpServer::routes() {
                (double)bs.ngram_rows_cached);
         metric("strix_agg_ple_rows_read_total", "counter", "Distinct rows read from the table file (SSD / page cache).",
                (double)bs.ngram_rows_read);
+        metric("strix_ple_in_ram", "gauge", "1 when the full PLE n-gram table is resident in anonymous THP host RAM.",
+               (double)bs.ngram_in_ram);
+        metric("strix_ple_resident_bytes", "gauge", "Anonymous THP host RAM bytes holding the resident PLE table.",
+               (double)bs.ngram_resident_bytes);
         metric("strix_agg_ple_wait_seconds_total", "counter", "Time forwards waited for PLE rows (the GPU idle).",
                bs.ple_wait_seconds);
         metric("strix_agg_think_nudges_total", "counter", "Thinking nudges fed into a think block going in circles.",

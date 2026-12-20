@@ -68,7 +68,7 @@ function Pill({ icon: Icon, iconColor, children, sx }) {
   );
 }
 
-export default function EngineSummary({ engine, profiles, offline, pending, lastLine, compact, page, onAction, onLogs }) {
+export default function EngineSummary({ engine, profiles, selectedProfile, offline, pending, lastLine, compact, page, onAction, onLogs }) {
   if (!engine) return <Skeleton variant="rounded" height={compact ? 72 : 188} />;
 
   const status = offline ? 'offline' : engine.status;
@@ -81,7 +81,10 @@ export default function EngineSummary({ engine, profiles, offline, pending, last
         ? [`${rtLabel} unavailable`, LinkOffRounded, 'errorContainer', 'onErrorContainer', 'error']
         : (STATES[status] ?? STATES.stopped);
   const [label, Icon, background, color, accent] = stateEntry;
-  const profile = profiles.find((p) => p.name === engine.profile);
+  // When stopped on Settings, preview and start the profile being viewed rather than the last active one.
+  const targetName = status === 'stopped' && page === 'settings' && selectedProfile ? selectedProfile : undefined;
+  const shownName = targetName ?? engine.profile;
+  const profile = profiles.find((p) => p.name === shownName);
   const loading = status === 'starting' || status === 'stopping';
   // A fatal GPU error leaves the container up (no exit code): it needs a restart, not a start.
   const containerUp = status === 'running' || status === 'starting' || (status === 'failed' && engine.exit_code == null);
@@ -91,14 +94,14 @@ export default function EngineSummary({ engine, profiles, offline, pending, last
   const elapsed = engine.since && containerUp && status !== 'failed' ? duration(Date.now() / 1000 - engine.since) : null;
   const timing = elapsed && (status === 'running' ? `Up ${elapsed}` : `Loading for ${elapsed}`);
 
-  const headline = profile?.model_id || engine.profile || 'No model selected';
+  const headline = profile?.model_id || shownName || 'No model selected';
   const facts = [
-    engine.profile && engine.profile !== headline && `Profile ${engine.profile}`,
+    shownName && shownName !== headline && `Profile ${shownName}`,
     !compact && profile && `port ${profile.port}`,
     compact && timing,
   ].filter(Boolean);
   // What Start or Restart would load cannot start without these.
-  const lacking = (engine.profile ? profile : profiles[0])?.missing ?? [];
+  const lacking = (shownName ? profile : profiles[0])?.missing ?? [];
 
   const button = (action, text, ButtonIcon, variant) => (
     <Button
@@ -115,7 +118,7 @@ export default function EngineSummary({ engine, profiles, offline, pending, last
         !profiles.length ||
         (action !== 'stop' && lacking.length > 0)
       }
-      onClick={() => onAction(action)}
+      onClick={() => onAction(action, action === 'start' ? targetName : undefined)}
     >
       {text}
     </Button>

@@ -305,6 +305,7 @@ export default function App() {
               <EngineSummary
                 engine={data?.engine}
                 profiles={data?.profiles ?? []}
+                selectedProfile={data?.profiles?.some((p) => p.name === selected) ? selected : undefined}
                 offline={Boolean(offline)}
                 pending={pending}
                 lastLine={lastLine}

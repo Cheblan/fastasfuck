@@ -203,16 +203,13 @@ Design an end-to-end scheduling and memory management solution:
 4. Provide concrete pseudo-code for the central GpuArbiter event loop that guarantees Deficit Round Robin fairness between prefill and decode passes.
 ```
 
-## 6. Host Split & Server Testing Rules (`mitsukiyuki` vs `aislop`)
-- **Local (`mitsukiyuki`, RX 7900 XTX `gfx1100`):** All builds (including `gfx1151` cross-builds), CPU unit tests, and offline quantization run locally. Keep GPU allocations `<= 18 GiB` VRAM (leave `>= 6 GiB` free for desktop).
-- **Remote (`aislop`, Strix Halo `gfx1151`):**
-  - NEVER stop/start `fastasfuck_server`, touch `tmux`, run `kill`/`pkill`, or overwrite `~/fastasfuck_server.prod` directly — your own LLM backend runs on port 5300 (`systemctl --user`, unit `faf-prod.service`).
-  - To test any rebuilt server binary, ALWAYS use the atomic wrapper:
-    `ssh aislop '~/bin/faf-run-exp <binary> <conf> "<test_command>" [timeout_s]'`
-    Keep `timeout_s` at least 130s below your tool timeout so `faf-prod` has time to reload (~50s) before the command returns.
-  - **Heavy standalone GPU tools** (loading full weights, e.g. `eval_ppl_kld`, `eval_href_faf`) MUST also run through the wrapper with the GPU-free stub so they don't OOM alongside `faf-prod`:
-    `ssh aislop '~/bin/faf-run-exp ~/bin/faf-stub-server /dev/null "<tool_command>" [timeout_s]'`
-  - **Lightweight microbenches** (`bench_*`, `verify_*`, `< 4 GiB` VRAM) may run directly on `aislop` without stopping prod, provided `/health` reports `"busy": false`.
+## 6. Test Environment & Hardware Access
+Do **not** assume hardcoded hostnames, SSH targets, ports, service units, model paths, or GPU memory limits.
+Before running builds on a remote host, stopping/restarting any running server, or launching GPU tests/benchmarks, **ask the user where and how to build and test**:
+- Which host(s) to use for building vs. GPU testing (local or remote).
+- Where model weights and test configs live.
+- Whether a production server is currently running and how to safely test a candidate binary without disrupting it (e.g., separate port, wrapper script, or manual stop/start).
+- Any VRAM/RAM headroom constraints to respect.
 
 ---
 
@@ -237,8 +234,8 @@ Alongside the 6 standardized prose/coding prompts (`P1..P6`), all speculative de
 | **`E11`** | Abstention (Negative control) | `serve/suffix_draft.hpp` with `edit`/`read_file` attached; Q&A only | Ensures tools are NOT called when prose is requested |
 
 ### Sterile Execution & Reporting Rules
-- **Quick sanity check (non-disruptive):** `python3 tools/bench_agentic_tools.py --url http://192.168.1.8:5300 --sanity --out /tmp/agentic_sanity.json`
-- **Full A/B evaluation (`aislop`, `--prompt-cache off`, `T=0.0, top_p=1.0, top_k=1`, warmup ping):**
-  - Solo gate + agentic suite (`n=5` trials): `python3 tools/bench_agentic_tools.py --url http://127.0.0.1:5301 --suite AB --trials 5 --out <res_ab.json>`
-  - 4-slot concurrency (`E1 + E2 + E6 + P1`, `n=3` trials): `python3 tools/bench_agentic_tools.py --url http://127.0.0.1:5301 --suite C --out <res_c.json>`
+- **Quick sanity check (non-disruptive):** `python3 tools/bench_agentic_tools.py --url <server_url> --sanity --out /tmp/agentic_sanity.json`
+- **Full A/B evaluation (`--prompt-cache off`, `T=0.0, top_p=1.0, top_k=1`, warmup ping):**
+  - Solo gate + agentic suite (`n=5` trials): `python3 tools/bench_agentic_tools.py --url <test_server_url> --suite AB --trials 5 --out <res_ab.json>`
+  - 4-slot concurrency (`E1 + E2 + E6 + P1`, `n=3` trials): `python3 tools/bench_agentic_tools.py --url <test_server_url> --suite C --out <res_c.json>`
 - Report per-case `mean ± std tok/s`, `tool_chunks/s`, cross-pass SHA-256 determinism (`deterministic == true` on all `n` trials), `suffix_accepted / completion_tokens`, and 4-slot `ITL p50 / p95 / p99`.

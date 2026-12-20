@@ -105,7 +105,7 @@ func main() {
 	static := flag.String("static", "/app/static", "the built frontend")
 	docs := flag.String("docs", "/app/CONFIGURATION.md", "option groups come from its section 2")
 	seed := flag.String("seed", "/app/deploy", "configs copied into an empty profiles directory")
-	host := flag.String("host", "127.0.0.1", "address to listen on")
+	host := flag.String("host", "0.0.0.0", "address to listen on")
 	port := flag.Int("port", 5380, "port to listen on")
 	flag.Parse()
 	log.SetPrefix("[webui] ")
@@ -123,7 +123,21 @@ func main() {
 	}
 	a.modelsDir = *modelsDir
 	a.engineHost = strings.TrimSpace(*engineHost)
-	address := net.JoinHostPort(*host, strconv.Itoa(*port))
+	bindHost := *host
+	bindPort := *port
+	saved := a.loadWebuiConfig()
+	if saved.ListenHost != "" {
+		bindHost = saved.ListenHost
+	}
+	if saved.ListenPort > 0 {
+		bindPort = saved.ListenPort
+	}
+	if bindHost != *host || bindPort != *port {
+		log.Printf("using saved listen address %s:%d from .webui.json (flag was %s:%d)", bindHost, bindPort, *host, *port)
+	}
+	a.listenHost = bindHost
+	a.listenPort = bindPort
+	address := net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		log.Fatal(err)

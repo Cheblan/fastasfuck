@@ -245,6 +245,7 @@ public:
     }
     Top2 forward_mtp_top2(int32_t token_id, int64_t step, float inv_T = 1.0f) override;
     bool supports_draft_cands() const override { return arb_.backend().supports_draft_cands(); }
+    bool supports_shortlist() const override { return arb_.backend().supports_shortlist(); }
     MtpDraftCands forward_mtp_cands(int32_t token_id, int64_t step, float inv_T = 1.0f,
                                       int64_t n_valid = 0) override;
     std::vector<float> forward_verify(const std::vector<int32_t> &ids, int64_t n_logits) override;

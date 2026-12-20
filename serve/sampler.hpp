@@ -58,6 +58,9 @@ struct LogitRows {
     std::vector<float> cand_v;        // [rows, cands]
     std::vector<int32_t> cand_id;     // [rows, cands]
     std::vector<uint8_t> nan;         // [rows]
+    // Candidate rows that are a 2-stage head's exact shortlist (unsorted, padded with (-inf, INT32_MAX)) a backend
+    // checked against the request's params (shortlist_covers): they hold every token those params can draw.
+    bool shortlist = false;
     bool empty() const { return rows == 0; }
     static LogitRows from_full(std::vector<float> logits, int64_t row);  // logits.size() a multiple of row
     LogitRows row_of(int64_t r) const;                                  // one row, either kind
@@ -87,6 +90,10 @@ struct LogitMasks {
     int64_t rows = 0, words = 0;  // words per row: >= ceil(logits row / 32)
     std::vector<uint32_t> bits;   // [rows, words]
     std::shared_ptr<const LogitBias> bias;  // null or empty: none
+    // Not a mask: the request's sampling params when it asks for shortlist rows (Engine, for a backend whose
+    // supports_shortlist()): the backend returns the 2-stage head's exact shortlist where it covers them
+    // (shortlist_covers), full rows otherwise. Null: plain candidates / full rows as `cands` says.
+    std::shared_ptr<const SamplingParams> shortlist;
     bool has_bits() const { return rows > 0; }
     bool has_bias() const { return bias != nullptr && !bias->empty(); }
     bool empty() const { return !has_bits() && !has_bias(); }
@@ -104,6 +111,15 @@ void apply_masks(LogitRows &rows, const LogitMasks &masks);
 // cut anyway). Returns whether one of ids was the row's top token (it would most likely have been sampled).
 bool ban_tokens(LogitRows &rows, int64_t r, const std::vector<int32_t> &ids);
 
+// Shortlist rows (LogitRows::shortlist): the 2-stage LM head gathers exact logits for ~1.5-2K ids its preview ranks
+// highest. They hold everything `p` can draw when the truncation is narrow: min_p > 0 (every token within
+// -T ln(min_p) nats of the top) or a top_k, with at most kShortlistSupport such tokens - the same recall the 20-token
+// candidate path relies on, at 64. Counted from the 4th-best token, so the engine's guards banning up to three of the
+// best ids (ban_tokens: the two end ids and a call opener) cannot lower the cut below what was checked. Requires T > 0 and no penalties.
+constexpr int64_t kShortlistSupport = 64;
+bool shortlist_covers(const SamplingParams &p, const float *v, const int32_t *id, int64_t m, int64_t n_valid,
+                      float preview_cutoff = -1e30f, float preview_margin = 2.0f);
+
 class Sampler {
 public:
     static constexpr int64_t kCandidates = 20;  // what sample_candidates needs a row (kernels::kLogitCands)
@@ -115,8 +131,12 @@ public:
     int32_t sample(const float *logits, size_t size, float *out_margin = nullptr);
     // Row r of either kind.
     int32_t sample(const LogitRows &logits, int64_t r, float *out_margin = nullptr);
-    // Whether a row's top kCandidates are enough for these params: greedy, or top_k in 1..kCandidates.
+    // Whether a row's top kCandidates hold everything these params can draw: greedy, or top_k in 1..kCandidates (no
+    // penalties). Anything else - top_k off or above kCandidates, penalties - takes full rows.
     bool takes_candidates() const;
+    // Whether shortlist rows can serve these params (they may still fall back to full rows, per row): T > 0, no
+    // penalties, and min_p > 0 or top_k in 1..kShortlistSupport.
+    bool shortlist_may_cover() const;
     // sample() from a row's top candidates (v / id, m of them, sorted as in LogitRows; m >= kCandidates or every
     // valid id) and whether the row had a NaN: the same result, margin, errors and random draws as sample() on the
     // whole row. Requires takes_candidates(). A masked row (structured output) may end in padding entries
@@ -132,18 +152,21 @@ public:
         std::vector<double> p;
     };
     // Sample d ~ q from a candidate row at `temp` - the draft temperature, which may differ from the request's -
-    // putting q into *q. The same candidate checks as sample_candidates; requires takes_candidates() and temp > 0.
+    // putting q into *q. q only has to be a distribution (any top_k / top_p / min_p: the MTP head's candidates are
+    // always enough for a proposal); requires temp > 0.
     int32_t sample_draft_cands(const float *v, const int32_t *id, int64_t m, bool nan, double temp, TruncDist *q);
     // Leviathan's verify step for one draft token d proposed with distribution q (from sample_draft_cands): accept d
     // with probability min(1, p(d)/q(d)), p = row r's distribution at the request's temperature - the row as the
     // sampler takes it, after any guard/mask, exactly what sample() would draw from; on rejection draw from
-    // norm(max(0, p - q)). If out_p is non-null, writes p for counterfactual draft diagnostics.
+    // norm(max(0, p - q)). Either row kind: candidate rows (requires takes_candidates(), which is when they hold all
+    // of p) or full rows (any top_k / top_p / min_p / penalties). If out_p is non-null, writes p for counterfactual
+    // draft diagnostics.
     int32_t verify_leviathan(const LogitRows &l, int64_t r, int32_t d, const TruncDist &q,
                              TruncDist *out_p = nullptr);
 
     // Effective-support confidence exp(-H(q)) = 1 / N_eff in [0, 1] evaluated at the request's temperature
     // (decoupled from any dynamic draft temperature scaling). Aligns with p_top1 on clean forks (0.50 on 50/50)
-    // while pushing smeared tails to low bins. Returns 1.0 when top_k <= 1 and 0.0 if the row contains NaN.
+    // while pushing smeared tails to low bins. Returns 1.0 when top_k == 1 and 0.0 if the row contains NaN.
     float draft_entropy_confidence(const float *v, const int32_t *id, int64_t m, bool nan) const;
 
     // Counterfactual TVD overlap sum_x min(p(x), q_temp(x)) between target distribution p and the truncated draft
@@ -162,7 +185,6 @@ private:
     int64_t n_valid_;
     std::mt19937_64 rng_;
     std::vector<std::pair<float, int32_t>> cand_;
-    std::vector<double> probs_;
     std::vector<float> pen_buf_;
     std::unordered_map<int32_t, int32_t> gen_counts_;
     TokenLogprob compute_logprob_impl(const LogitRows &l, int64_t r, int32_t chosen_id, int top_k,
@@ -171,13 +193,21 @@ private:
     float apply_penalty(float logit, int32_t count) const;
     float penalize(int32_t id, float logit) const;
     static constexpr int64_t kSmallK = 64;  // top-k up to this: the one-pass sorted list
+    // Full rows: tokens more than this many nats below the top (at the temperature) are left out of the softmax -
+    // all of them together hold < n * e^-50 (~5e-17) of the mass, below the normalizer's double rounding.
+    static constexpr double kTailNats = 50.0;
     int32_t sample_all(const float *logits, float *out_margin);  // top_k off
     int32_t sample_large_k(const float *logits, int64_t k, float *out_margin);
     int32_t draw_from_candidates(int64_t k);
-    // The top-k/top-p truncated distribution over a candidate row at `temp` (no draw): softmax over the row's
-    // candidates, then the top-p prefix, renormalized. Padding candidates (-inf, INT32_MAX) carry no probability.
+    int32_t draw_from(const TruncDist &d);  // one uniform draw
+    // The top-k/top-p/min-p truncated distribution over a candidate row at `temp` (no draw): softmax over the row's
+    // candidates (the best top_k of them; all for top_k 0), then min-p, then the top-p prefix, renormalized. Padding
+    // candidates (-inf, INT32_MAX) carry no probability.
     TruncDist trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp,
                                     bool apply_pen = true) const;
+    // The same distribution over a full row (x: the n_valid logits, penalties already applied) at the request's
+    // temperature - exactly what sample() draws from for that row, any top_k / top_p / min_p.
+    TruncDist trunc_dist_row(const float *x) const;
 };
 
 }  // namespace strix

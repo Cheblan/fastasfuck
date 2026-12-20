@@ -43,6 +43,9 @@ struct MemoryPlanInput {
     int64_t row_cache_rows = 0;    // ngram-cache-rows as allocated (0: no row cache, e.g. an HF checkpoint source)
     uint64_t row_cache_row_bytes = 0;  // RAM per cached row (data + index)
     int64_t row_cache_min_rows = 0;    // the shrink stops here (NgramTableRows::kDefaultCacheRows)
+    bool ngram_in_ram = false;         // ngram-in-ram = on: full table resident in anonymous RAM, row-LRU forced to 0
+    uint64_t ngram_table_bytes = 0;    // full table size (aligned up to 2 MiB inside plan_memory)
+    bool ngram_table_preallocated = false;  // true when MemAvailable was already measured after mapping the table
     int64_t slots = 1;                 // total-slots: conversation states allocated (each at the full capacity)
     uint64_t slot_bytes = 0;           // RAM one slot's state costs (slots > 1: the refusal names the count that fits)
 };

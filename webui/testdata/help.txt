@@ -16,9 +16,11 @@ usage: fastasfuck_server [--config PATH]... [--print-config] [--help] [--name VA
   --temperature X [0, 2]  (default 0.6)
       default sampling temperature when a request omits temperature (0 = greedy)
   --top-p X [0.0001, 1]  (default 0.95)
-      default nucleus sampling top_p when a request omits top_p
+      default nucleus sampling top_p when a request omits top_p (unset: the model's own - 0.95 Qwen, 1.0 Mistral 5)
   --top-k N [0, 1000000]  (default 20)
-      default top_k when a request omits top_k (0 = off; 1..20 enables GPU candidate reduction and Leviathan MTP)
+      default top_k when a request omits top_k (0 = off; unset: the model's own - 20 Qwen, 0 Mistral 5; 1..20 lets the GPU hand back only each row's top candidates)
+  --min-p X [0, 1]  (default 0)
+      default min_p when a request omits min_p (0 = off; tokens below min_p x the top token's probability are cut; unset: the model's own - 0 Qwen, 0.005 Mistral 5)
   --host TEXT  (default 0.0.0.0)
       address to listen on
   --port N [1, 65535]  (default 5300)
@@ -53,7 +55,7 @@ usage: fastasfuck_server [--config PATH]... [--print-config] [--help] [--name VA
       the disk prompt cache's directory
   --prompt-cache-gib N [0, 65536]  (default 128)
       the disk prompt cache's cap in GiB; 0 = no prompt cache
-  --prompt-cache-ram-margin-gib N [0, 4096]  (default 4)
+  --prompt-cache-ram-margin-gib N [0, 4096]  (default 8)
       RAM tier: keep MemAvailable above this many GiB
   --low-memory TEXT  (default adapt)
       startup memory check: adapt (start with RAM caches turned down, each step logged) or fail (refuse to start when MemAvailable after loading is short of the prompt cache margin plus one full-capacity state, naming settings that fit)
@@ -63,12 +65,14 @@ usage: fastasfuck_server [--config PATH]... [--print-config] [--help] [--name VA
       RAM tier: disk write budget in GiB per hour; 0 = no limit
   --prompt-cache-disk-free-gib N [0, 65536]  (default 32)
       a cache write never leaves less than this many GiB free on the cache's filesystem
-  --prompt-cache-checkpoints N [1, 1000]  (default 2)
+  --prompt-cache-checkpoints N [1, 1000]  (default 16)
       prompt cache checkpoints kept per conversation
   --prompt-cache-delta-max-tokens N [0, 16777216]  (default 65536)
       a turn is saved as a delta on the whole entry it extends while it adds at most this many tokens (and a quarter of the base); 0 = every entry whole
   --gdn-precision TEXT  (default half-u)
       prefill delta rule products: half-u (F16, the state-carrying products as F16 hi + lo pairs, Q / K staged exactly; ~3% faster prefill at 120k than exact, state error ~9e-6), exact (BF16 hi + lo, near FP32), half (one F16 product, operands power-of-two scaled; state error ~4e-4) or fast (one BF16 product, state error ~3e-3)
+  --gdp-precision TEXT  (default half-u)
+      Mistral 5 prefill GDP (Householder-3) products: half-u (chunked WY/UT WMMA with F16 hi + lo on U/PU/K~^T U; ~1.62x faster than exact), half (single F16 WMMA; ~1.83x faster) or exact (sequential FP32 scan)
   --attention-precision TEXT  (default fast)
       prefill attention's P * V: exact (P as BF16 hi + lo) or fast (P as one BF16 term, as flash attention does)
   --kv-cache TEXT  (default q8)
@@ -96,19 +100,13 @@ usage: fastasfuck_server [--config PATH]... [--print-config] [--help] [--name VA
   --mtp-lut-mode TEXT  (default auto)
       MTP cost-gating acceptance model: auto (online LUT) or static (alpha/beta/bias)
   --mtp-speculative TEXT  (default auto)
-      Leviathan speculative sampling at T > 0: auto (on when it applies), on, off
+      Leviathan lossless speculative sampling at T > 0 (exact target distribution; never runs at T = 0, bit-identity untouched): auto (on when T > 0 and backend exposes draft candidates; works with any top_k/top_p/min_p), on (same as auto), off (argmax drafts only; slower at T > 0, keep auto/on)
   --mtp-calib on|off  (default on)
       MTP auto-calibration at server startup
   --mtp-calib-cache on|off  (default on)
       enable disk caching of calibrated MTP profiles
   --mtp-calib-cache-file PATH|off  (default off)
       path to MTP calibration cache JSON file (off = automatic)
-  --mtp-draft-ms X [0, 100]  (default 1.64)
-      MTP: empirical draft step latency in ms
-  --mtp-verify-base-ms X [0, 1000]  (default 26.84)
-      MTP: base verify latency for T=1 in ms
-  --mtp-verify-step-ms X [0, 100]  (default 4.30)
-      MTP: marginal latency per additional draft token in ms
   --mtp-verify-latencies TEXT  (default auto)
       comma-separated list of verify latencies for T=1..8 in ms
   --mtp-alpha X [0.01, 10]  (default 0.85)
@@ -124,15 +122,17 @@ usage: fastasfuck_server [--config PATH]... [--print-config] [--help] [--name VA
   --mtp-vocab-filter TEXT  (default en)
       MTP draft vocabulary filter: 'en' (default, mandatory core + English/code, lossless), '+'-separated blocks with 'en' (eu, ru/cyrillic, zh/cn, ja/jp, ko/kr, ar/fa, other; e.g. en+ru, en+eu, en+ja), or 'all' (full vocab, slower drafting)
   --draft-head-2stage on|off  (default on)
-      Two-stage Act-PCA MTP draft head (R=512, M=512, exact Q8 gather; lossless, saves ~126 MB VRAM vs Q4; off falls back to dense Q4/Q8)
+      Two-stage Act-PCA MTP draft head (R=512, M=512): Q4 preview only shortlists candidates, Stage 2 scores them with original Q8 weights (drafting never alters final verified output; saves ~126 MB VRAM vs Q4). Keep on — off falls back to dense Q4/Q8 and slows drafting ~2x (~10-15% lower decode tok/s)
   --lm-head-2stage on|off  (default on)
-      Two-stage Act-PCA verify LM head (R=512, M=1536, exact Q8 gather; auto-fallback on top_k=0/>20, grammars, logit_bias, FP32; off forces full Q8)
+      Two-stage Act-PCA verify LM head (R=512, M=1536): Q4 preview only shortlists candidates, Stage 2 scores them with original Q8 weights; supports top_k 1..20 and min_p>0 shortlist, auto-falls back to full Q8 whenever full-row normalization or coverage is needed (top_k=0 with min_p=0, top_k>20 without min_p, penalties, grammars, logit_bias, FP32). Keep on — off forces full Q8 on every row (~8-10% lower decode tok/s)
   --lm-head-lora PATH|off  (default off)
       LM-head LoRA: a PEFT adapter directory (adapter_config.json + adapter_model.safetensors, target_modules ["lm_head"]) whose low-rank delta is added to every logits row at run time - the quantized head is not touched, verify / decode / prefill rows and the two-stage verify head all get it, the MTP drafts don't (the verify decides every token). off = none: outputs and cost exactly as without the option
   --lm-head-lora-scale X [0.01, 8]  (default 1)
       LM-head LoRA strength: multiplies the adapter's lora_alpha / r; ignored while lm-head-lora = off
   --ngram-cache-rows N [0, 67108864]  (default 16777216)
-      the n-gram table's LRU row cache in rows (320 B each, plus index); 0 = none
+      the n-gram table's LRU row cache in rows (Q8 raw row + ~29 B index: ~191 B on 125B / ~159 B on 35B; BF16 tables are larger); 0 = none
+  --ngram-in-ram on|off  (default off)
+      load the full PLE n-gram table into anonymous THP host RAM (MAP_ANONYMOUS + MADV_HUGEPAGE + best-effort mlock); forces ngram-cache-rows = 0 and fails startup if the table does not fit in available RAM
   --log-level TEXT  (default info)
       the least severe log lines printed: error, warn, info (the startup summary, a start and a done line per request) or debug (+ every setting, the memory breakdown, each request's routing / resume / sampling / MTP / PLE / cache detail and the prompt cache writer's lines)
   --log-format TEXT  (default text)

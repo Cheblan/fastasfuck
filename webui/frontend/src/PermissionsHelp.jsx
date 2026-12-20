@@ -37,13 +37,48 @@ const modeLabel = (mode) => {
   return 'bare host';
 };
 
+async function copyToClipboard(text, sourceEl) {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback below.
+    }
+  }
+  const container = sourceEl?.closest?.('[role="dialog"]') || document.body;
+  const prevFocused = document.activeElement;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  ta.style.opacity = '0';
+  container.appendChild(ta);
+  ta.focus({ preventScroll: true });
+  ta.select();
+  ta.setSelectionRange(0, ta.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  container.removeChild(ta);
+  if (prevFocused && typeof prevFocused.focus === 'function') {
+    prevFocused.focus({ preventScroll: true });
+  }
+  return ok;
+}
+
 function CopyBlock({ code, label }) {
   const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }, () => {});
+  const copy = async (e) => {
+    const ok = await copyToClipboard(code, e.currentTarget);
+    if (!ok) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
   return (
     <Box sx={{ mt: 0.75, mb: 1.25 }}>
@@ -252,7 +287,7 @@ export function PermissionsDialog({ open, onClose, env, weightsPath, cacheDir, p
         Permissions & mounts
         <Chip size="small" label={modeLabel(mode)} sx={{ ml: 'auto' }} />
       </DialogTitle>
-      <DialogContent dividers>
+      <DialogContent dividers sx={{ py: 1.5 }}>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
           Detected runtime: <b>{modeLabel(mode)}</b>
           {env?.engine_user ? ` (engine user: ${env.engine_user}` : ''}

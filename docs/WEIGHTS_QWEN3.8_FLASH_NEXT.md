@@ -47,7 +47,7 @@ layout = exp_gu=q4g128,exp_down=q4g128,sh_gu=q6g64,sh_down=q6g64,gdn_in=q4g128,g
 In addition to the 14 layout fields:
 - **MoE Router (`router`):** Native **BF16** (unquantized) to eliminate top-10 gating drift.
 - **RMSNorms, Residual Scales, Conv1D Biases, `A_log`, `dt_bias`:** Native **FP32**.
-- **N-gram PLE Table (`ngram.table`):** Int8 quantized 8,388,608-row disk/NVMe streaming table (`~48.3 GiB`).
+- **N-gram PLE Table (`ngram.table`):** Int8 quantized 320,001,536-row (162 B/row) disk/NVMe streaming table (`~48.28 GiB`).
 
 ### Quantization Rationale: Why This Split?
 1. **`q4g128` Dominates Error & Bandwidth (`63.54 / 65.51 GiB`):** `q4g128` (16 levels) carries `~13.2%–15.9%` relative RMS error, whereas `q6g64` (64 levels) is `~2.5%–2.9%` RMS (`~30×` lower variance) and `q8g64` is `<0.9%` RMS. Calibrating all three `q4g128` classes cuts their Hessian output MSE by **`-49.5%`** (`gdn_in`), **`-48.7%`** (`exp_gu`), and **`-41.5%`** (`exp_down`).
@@ -190,4 +190,5 @@ tokenizer = /models/Thinking-Cap-Qwen-3.8-FN-faf/tokenizer.json
 temperature = 0.6
 top-p = 0.95
 top-k = 20
+min-p = 0
 ```

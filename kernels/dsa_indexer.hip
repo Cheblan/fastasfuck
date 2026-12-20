@@ -109,9 +109,10 @@ void dsa_indexer_scores_wmma_kernel(const uint16_t *__restrict__ q_idx, const ui
                                     const float *__restrict__ w_idx, uint16_t *__restrict__ scores, int64_t scores_ld,
                                     int64_t T_len, int64_t pos0, int64_t H_idx, int64_t topk, float weights_scale,
                                     const int32_t *__restrict__ block_table, int64_t page_stride_elems) {
+    constexpr int kTM = 64;
     const int64_t k0 = static_cast<int64_t>(blockIdx.x) * 64;
-    const int64_t t0 = static_cast<int64_t>(blockIdx.y) * 16;
-    const int n_tok = static_cast<int>((T_len - t0 < 16) ? (T_len - t0) : 16);
+    const int64_t t0 = static_cast<int64_t>(blockIdx.y) * kTM;
+    const int n_tok = static_cast<int>((T_len - t0 < kTM) ? (T_len - t0) : kTM);
     if (n_tok <= 0) return;
     const int64_t p_max = pos0 + t0 + n_tok - 1;
     if (p_max + 1 <= topk || k0 > p_max) return;
@@ -120,34 +121,38 @@ void dsa_indexer_scores_wmma_kernel(const uint16_t *__restrict__ q_idx, const ui
     const int wid = tid >> 5;
     const int lane = tid & 31;
 
-    alignas(16) __shared__ uint16_t s_K[64][136];
-    alignas(16) __shared__ uint16_t s_Q[16][136];
-    __shared__ float s_w[16][8];
+    alignas(16) __shared__ uint16_t s_Q[kTM][136];
+    __shared__ float s_w[kTM][8];
 
     // k0 is a multiple of 64, which divides 256: all 64 keys in this block reside on one physical page.
     const uint16_t *k_base = block_table
         ? (k_cache + static_cast<int64_t>(block_table[k0 >> 8]) * page_stride_elems + (k0 & 255) * 128)
         : (k_cache + k0 * 128);
 
-    // Load K[64, 128] into s_K[64][136] (each wave loads 16 keys: 1 key per step, 16 lanes x 8 BF16s)
-    for (int k_off = 0; k_off < 16; ++k_off) {
-        const int kj = wid * 16 + k_off;
-        const int64_t s = k0 + kj;
-        uint4 val = {0, 0, 0, 0};
-        if (s <= p_max && lane < 16) {
-            val = *reinterpret_cast<const uint4 *>(k_base + kj * 128 + lane * 8);
-        }
-        if (lane < 16) *reinterpret_cast<uint4 *>(&s_K[kj][lane * 8]) = val;
+    // Load all 8 K fragments (D_idx = 128) for this wave's 16 keys into registers ONCE across all H_idx heads.
+    const int k_row_idx = wid * 16 + (lane & 15);
+    const int64_t s = k0 + k_row_idx;
+    const bool k_valid = (s <= p_max);
+    const uint4 *k_ptr = k_valid ? reinterpret_cast<const uint4 *>(k_base + k_row_idx * 128) : nullptr;
+    wmma_bf16x16 k_frag[8];
+#pragma unroll
+    for (int kt = 0; kt < 8; ++kt) {
+        const uint4 lo = k_valid ? k_ptr[kt * 2 + 0] : make_uint4(0, 0, 0, 0);
+        const uint4 hi = k_valid ? k_ptr[kt * 2 + 1] : make_uint4(0, 0, 0, 0);
+        const wmma_u32x8 v = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
+        k_frag[kt] = __builtin_bit_cast(wmma_bf16x16, v);
     }
+
     for (int idx = tid; idx < n_tok * H_idx; idx += 128) {
         const int qt = idx / H_idx;
         const int h = idx - qt * H_idx;
         s_w[qt][h] = w_idx[(t0 + qt) * H_idx + h] * weights_scale;
     }
 
-    wmma_f32x8 acc_total = {};
+    wmma_f32x8 acc_total[4] = {};
+    const int live_tm = (n_tok + 15) >> 4;
     for (int64_t h = 0; h < H_idx; ++h) {
-        for (int idx = tid; idx < 16 * 16; idx += 128) {
+        for (int idx = tid; idx < live_tm * 16 * 16; idx += 128) {
             const int qt = idx >> 4;
             const int d8 = (idx & 15) * 8;
             uint4 val = {0, 0, 0, 0};
@@ -158,27 +163,33 @@ void dsa_indexer_scores_wmma_kernel(const uint16_t *__restrict__ q_idx, const ui
         }
         lds_barrier();
 
-        wmma_f32x8 dot = {};
 #pragma unroll
-        for (int k = 0; k < 128; k += 16) {
-            dot = wmma_bf16(wmma_load_rows_a16(&s_Q[0][k], 136),
-                            wmma_load_rows_a16(&s_K[wid * 16][k], 136), dot);
-        }
+        for (int tm = 0; tm < 4; ++tm) {
+            if (tm >= live_tm) break;
+            wmma_f32x8 dot = {};
 #pragma unroll
-        for (int v = 0; v < 8; ++v) {
-            const int qt = wmma_c_row(v);
-            if (qt < n_tok) acc_total[v] += s_w[qt][h] * fmaxf(0.0f, dot[v]);
+            for (int kt = 0; kt < 8; ++kt) {
+                dot = wmma_bf16(wmma_load_rows_a16(&s_Q[tm * 16][kt * 16], 136), k_frag[kt], dot);
+            }
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int qt = tm * 16 + wmma_c_row(v);
+                if (qt < n_tok) acc_total[tm][v] += s_w[qt][h] * fmaxf(0.0f, dot[v]);
+            }
         }
-        lds_barrier();
+        if (h + 1 < H_idx) lds_barrier();
     }
 
-    const int64_t s = k0 + wid * 16 + (lane & 15);
 #pragma unroll
-    for (int v = 0; v < 8; ++v) {
-        const int qt = wmma_c_row(v);
-        if (qt < n_tok) {
-            const int64_t p = pos0 + t0 + qt;
-            if (p + 1 > topk && s <= p) scores[(t0 + qt) * scores_ld + s] = float_to_ordered_u16(acc_total[v]);
+    for (int tm = 0; tm < 4; ++tm) {
+        if (tm >= live_tm) break;
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const int qt = tm * 16 + wmma_c_row(v);
+            if (qt < n_tok) {
+                const int64_t p = pos0 + t0 + qt;
+                if (p + 1 > topk && s <= p) scores[(t0 + qt) * scores_ld + s] = float_to_ordered_u16(acc_total[tm][v]);
+            }
         }
     }
 }
@@ -231,20 +242,39 @@ __device__ __forceinline__ void dsa_topk_row_select(const uint16_t *__restrict__
     const int tid = threadIdx.x;
     const int lane = tid & 31;
     const int wid = tid >> 5;
+    const bool aligned16 = (reinterpret_cast<uintptr_t>(sc_row) & 15u) == 0u;
+    const int64_t P8 = aligned16 ? (P & ~7LL) : 0LL;
 
     for (int w = 0; w < 8; ++w) sm.whist[w][tid] = 0u;
     __syncthreads();
 
     uint32_t zero_cnt = 0u;
-    for (int64_t base = 0; base < P; base += 256) {
-        const int64_t s = base + tid;
-        const bool valid = s < P;
-        const uint16_t key = valid ? sc_row[s] : 0u;
-        const bool is_zero = valid && (key == 0x8000u);
-        const unsigned long long zmask = __ballot(is_zero);
-        if (lane == 0) zero_cnt += static_cast<uint32_t>(__popcll(zmask));
-        if (valid && !is_zero) atomicAdd(&sm.whist[wid][key >> 8], 1u);
+    if (aligned16) {
+        const uint4 *sc_v = reinterpret_cast<const uint4 *>(sc_row);
+        const int64_t n8 = P8 >> 3;
+        for (int64_t i = tid; i < n8; i += 256) {
+            const uint4 v = sc_v[i];
+            const uint16_t keys[8] = {
+                static_cast<uint16_t>(v.x & 0xFFFFu), static_cast<uint16_t>(v.x >> 16),
+                static_cast<uint16_t>(v.y & 0xFFFFu), static_cast<uint16_t>(v.y >> 16),
+                static_cast<uint16_t>(v.z & 0xFFFFu), static_cast<uint16_t>(v.z >> 16),
+                static_cast<uint16_t>(v.w & 0xFFFFu), static_cast<uint16_t>(v.w >> 16),
+            };
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const uint16_t key = keys[j];
+                if (key == 0x8000u) ++zero_cnt;
+                else atomicAdd(&sm.whist[wid][key >> 8], 1u);
+            }
+        }
     }
+    for (int64_t s = P8 + tid; s < P; s += 256) {
+        const uint16_t key = sc_row[s];
+        if (key == 0x8000u) ++zero_cnt;
+        else atomicAdd(&sm.whist[wid][key >> 8], 1u);
+    }
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) zero_cnt += __shfl_down(zero_cnt, off, 32);
     if (lane == 0) sm.wzero[wid] = zero_cnt;
     __syncthreads();
 
@@ -288,11 +318,29 @@ __device__ __forceinline__ void dsa_topk_row_select(const uint16_t *__restrict__
         for (int w = 0; w < 8; ++w) sm.whist[w][tid] = 0u;
         __syncthreads();
 
-        for (int64_t base = 0; base < P; base += 256) {
-            const int64_t s = base + tid;
-            const bool valid = s < P;
-            const uint16_t key = valid ? sc_row[s] : 0u;
-            if (valid && (key >> 8) == hb && !(hb == 128u && key == 0x8000u)) {
+        if (aligned16) {
+            const uint4 *sc_v = reinterpret_cast<const uint4 *>(sc_row);
+            const int64_t n8 = P8 >> 3;
+            for (int64_t i = tid; i < n8; i += 256) {
+                const uint4 v = sc_v[i];
+                const uint16_t keys[8] = {
+                    static_cast<uint16_t>(v.x & 0xFFFFu), static_cast<uint16_t>(v.x >> 16),
+                    static_cast<uint16_t>(v.y & 0xFFFFu), static_cast<uint16_t>(v.y >> 16),
+                    static_cast<uint16_t>(v.z & 0xFFFFu), static_cast<uint16_t>(v.z >> 16),
+                    static_cast<uint16_t>(v.w & 0xFFFFu), static_cast<uint16_t>(v.w >> 16),
+                };
+#pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    const uint16_t key = keys[j];
+                    if ((key >> 8) == hb && !(hb == 128u && key == 0x8000u)) {
+                        atomicAdd(&sm.whist[wid][key & 0xFFu], 1u);
+                    }
+                }
+            }
+        }
+        for (int64_t s = P8 + tid; s < P; s += 256) {
+            const uint16_t key = sc_row[s];
+            if ((key >> 8) == hb && !(hb == 128u && key == 0x8000u)) {
                 atomicAdd(&sm.whist[wid][key & 0xFFu], 1u);
             }
         }
@@ -321,40 +369,79 @@ __device__ __forceinline__ void dsa_topk_row_select(const uint16_t *__restrict__
         __syncthreads();
     }
 
+    // Coalesced wave-contiguous Pass 3 (counts) + Pass 4 (ascending scatter via ballot/popcll).
     const uint32_t cutoff = sm.cutoff;
     const int32_t ties_needed = sm.ties_needed;
-    const int64_t rb = (P * tid) / 256;
-    const int64_t re = (P * (tid + 1)) / 256;
+    const int64_t wb = (P * wid) / 8;
+    const int64_t we = (P * (wid + 1)) / 8;
+    const unsigned long long lane_lt = (lane == 0) ? 0ULL : ((1ULL << lane) - 1ULL);
 
-    int32_t c_hi = 0, c_tie = 0;
-    for (int64_t s = rb; s < re; ++s) {
-        const uint16_t key = sc_row[s];
-        if (key > cutoff) ++c_hi;
-        else if (key == cutoff) ++c_tie;
+    int32_t w_hi = 0, w_tie = 0;
+    for (int64_t base = wb; base < we; base += 32) {
+        const int64_t s = base + lane;
+        const bool ok = s < we;
+        const uint16_t key = ok ? sc_row[s] : 0u;
+        const unsigned long long m_hi = __ballot(ok && (key > cutoff));
+        const unsigned long long m_tie = __ballot(ok && (key == cutoff));
+        if (lane == 0) {
+            w_hi += static_cast<int32_t>(__popcll(m_hi));
+            w_tie += static_cast<int32_t>(__popcll(m_tie));
+        }
     }
-
-    const int32_t off_hi = topk_block_excl_scan(c_hi, lane, wid, sm.wsum_hi, sm.woff_hi);
-    const int32_t off_tie = topk_block_excl_scan(c_tie, lane, wid, sm.wsum_tie, sm.woff_tie);
-    if (tid == 255) {
-        const int32_t tot_hi = off_hi + c_hi;
-        const int32_t tot_tie = off_tie + c_tie;
-        const int32_t used_tie = (tot_tie < ties_needed) ? tot_tie : ties_needed;
-        sm.total_selected = tot_hi + used_tie;
+    if (lane == 0) {
+        sm.wsum_hi[wid] = w_hi;
+        sm.wsum_tie[wid] = w_tie;
     }
     __syncthreads();
 
-    int32_t pos_sel = off_hi + ((off_tie < ties_needed) ? off_tie : ties_needed);
-    int32_t tie_idx = off_tie;
-    for (int64_t s = rb; s < re; ++s) {
-        const uint16_t key = sc_row[s];
-        if (key > cutoff) {
-            if (pos_sel < static_cast<int32_t>(topk)) out_row[pos_sel++] = static_cast<int32_t>(s);
-        } else if (key == cutoff) {
-            if (tie_idx < ties_needed && pos_sel < static_cast<int32_t>(topk)) {
-                out_row[pos_sel++] = static_cast<int32_t>(s);
-            }
-            ++tie_idx;
+    if (wid == 0) {
+        const int32_t vh = (lane < 8) ? sm.wsum_hi[lane] : 0;
+        const int32_t vt = (lane < 8) ? sm.wsum_tie[lane] : 0;
+        int32_t ih = vh, it = vt;
+#pragma unroll
+        for (int off = 1; off < 8; off <<= 1) {
+            const int32_t ah = __shfl_up(ih, off, 32);
+            const int32_t at = __shfl_up(it, off, 32);
+            if (lane >= off) { ih += ah; it += at; }
         }
+        if (lane < 8) {
+            sm.woff_hi[lane] = ih - vh;
+            sm.woff_tie[lane] = it - vt;
+        }
+        if (lane == 7) {
+            const int32_t used_tie = (it < ties_needed) ? it : ties_needed;
+            sm.total_selected = ih + used_tie;
+        }
+    }
+    __syncthreads();
+
+    int32_t cur_hi = sm.woff_hi[wid];
+    int32_t cur_tie = sm.woff_tie[wid];
+    const int32_t topk_i = static_cast<int32_t>(topk);
+    for (int64_t base = wb; base < we; base += 32) {
+        const int64_t s = base + lane;
+        const bool ok = s < we;
+        const uint16_t key = ok ? sc_row[s] : 0u;
+        const bool is_hi = ok && (key > cutoff);
+        const bool is_tie = ok && (key == cutoff);
+        const unsigned long long m_hi = __ballot(is_hi);
+        const unsigned long long m_tie = __ballot(is_tie);
+        const int32_t n_hi = static_cast<int32_t>(__popcll(m_hi));
+        const int32_t n_tie = static_cast<int32_t>(__popcll(m_tie));
+        const int32_t hi_before = static_cast<int32_t>(__popcll(m_hi & lane_lt));
+        const int32_t tie_before = static_cast<int32_t>(__popcll(m_tie & lane_lt));
+        const int32_t p_hi = cur_hi + hi_before;
+        const int32_t p_tie = cur_tie + tie_before;
+        if (is_hi) {
+            const int32_t eff_tie = (p_tie < ties_needed) ? p_tie : ties_needed;
+            const int32_t dst = p_hi + eff_tie;
+            if (dst < topk_i) out_row[dst] = static_cast<int32_t>(s);
+        } else if (is_tie && p_tie < ties_needed) {
+            const int32_t dst = p_hi + p_tie;
+            if (dst < topk_i) out_row[dst] = static_cast<int32_t>(s);
+        }
+        cur_hi += n_hi;
+        cur_tie += n_tie;
     }
     const int32_t total_selected = sm.total_selected;
     for (int64_t j = total_selected + tid; j < topk; j += 256) {
@@ -931,7 +1018,7 @@ void dsa_indexer_scores_topk(const void *q_idx, const void *k_cache, const float
         STRIX_CHECK(scores_ws != nullptr && scores_ld >= pos0 + T,
                     "dsa_indexer_scores_topk: scores_ws required when pos0 + T > topk");
         if (act == Act::BF16 && T >= 16) {
-            const dim3 grid_sc(static_cast<unsigned>((pos0 + T + 63) / 64), static_cast<unsigned>((T + 15) / 16));
+            const dim3 grid_sc(static_cast<unsigned>((pos0 + T + 63) / 64), static_cast<unsigned>((T + 63) / 64));
             hipLaunchKernelGGL(dsa_indexer_scores_wmma_kernel, grid_sc, dim3(128), 0, stream,
                                static_cast<const uint16_t *>(q_idx), static_cast<const uint16_t *>(k_cache), w_idx,
                                scores_ws, scores_ld, T, pos0, H_idx, topk, weights_scale, block_table,

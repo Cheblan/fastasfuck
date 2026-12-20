@@ -375,7 +375,7 @@ export default createTheme({
     MuiDialogContent: {
       styleOverrides: { root: ({ theme }) => ({ padding: '0 24px', color: md(theme).onSurfaceVariant }) },
     },
-    MuiDialogActions: { styleOverrides: { root: { padding: 24, gap: 8, '& > :not(style) ~ :not(style)': { margin: 0 } } } },
+    MuiDialogActions: { styleOverrides: { root: { padding: '12px 24px 16px', gap: 8, '& > :not(style) ~ :not(style)': { margin: 0 } } } },
 
     MuiTooltip: {
       defaultProps: { enterDelay: 400 },

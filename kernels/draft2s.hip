@@ -602,6 +602,20 @@ size_t draft2s_workspace_bytes(int64_t max_T, int64_t max_V, int64_t max_R, int3
     return compute_ws_layout(max_T, max_V, max_R, max_cap).total;
 }
 
+Draft2SShortlist draft2s_shortlist(const void *ws, int64_t T, int64_t V, int64_t R, int32_t cap) {
+    STRIX_CHECK(ws != nullptr && T >= 1 && V >= 1 && R >= 1 && cap >= 1 && cap <= kDraft2SMaxCap,
+                "draft2s_shortlist: invalid dims T=", T, ", V=", V, ", R=", R, ", cap=", cap);
+    const WsLayout l = compute_ws_layout(T, V, R, cap);
+    const auto *base = static_cast<const uint8_t *>(ws);
+    Draft2SShortlist s;
+    s.vals = reinterpret_cast<const float *>(base + l.off_exact_vals);
+    s.ids = reinterpret_cast<const int32_t *>(base + l.off_exact_ids);
+    s.cnt = reinterpret_cast<const int32_t *>(base + l.off_cand_cnt);
+    s.thr24 = reinterpret_cast<const int32_t *>(base + l.off_thr24);
+    s.nan = reinterpret_cast<const uint32_t *>(base + l.off_row_nan);
+    return s;
+}
+
 void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int64_t n_valid, const float *inv_T_dev,
                      const uint32_t *router_err, const uint32_t *expert_err, const uint32_t *attn_err,
                      const EmbeddingError *emb_err, LogitCand *out_cands, uint32_t *out_cands_nan, MtpPick *out_picks,

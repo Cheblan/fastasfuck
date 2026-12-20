@@ -826,6 +826,518 @@ void gdp_gated_rmsnorm_fwht128_in_f16_kernel(const T *__restrict__ out_in, const
     *reinterpret_cast<uint64_t *>(out_rot_f16 + t * (Hv * 64) + d_full) = packed;
 }
 
+__device__ __forceinline__ float gdp_xor16(float x) {
+    const int i = __float_as_int(x);
+    return __int_as_float(__builtin_amdgcn_permlanex16(i, i, 0x76543210u, 0xfedcba98u, true, false));
+}
+
+__device__ __forceinline__ float gdp_wave_max(float m) {
+#pragma unroll
+    for (int off = 16; off >= 1; off >>= 1) m = fmaxf(m, __shfl_xor(m, off, 32));
+    return m;
+}
+
+__device__ __forceinline__ int gdp_exp_f16(float m) { return m > 0.0f ? (ilogbf(m) - 14) : 0; }
+
+template <bool One>
+__device__ __forceinline__ void gdp_split_f16(float f, uint16_t &hi, uint16_t &lo) {
+    const _Float16 h = static_cast<_Float16>(f);
+    hi = __builtin_bit_cast(uint16_t, h);
+    if constexpr (!One) lo = __builtin_bit_cast(uint16_t, static_cast<_Float16>(f - static_cast<float>(h)));
+    else (void)lo;
+}
+
+template <bool One>
+__device__ __forceinline__ void gdp_split_f16_lds(float f, uint16_t *hi, uint16_t *lo, int idx) {
+    const _Float16 h = static_cast<_Float16>(f);
+    hi[idx] = __builtin_bit_cast(uint16_t, h);
+    if constexpr (!One) lo[idx] = __builtin_bit_cast(uint16_t, static_cast<_Float16>(f - static_cast<float>(h)));
+    else (void)lo;
+}
+
+template <bool One>
+__device__ __forceinline__ void gdp_c_to_b_f16(const wmma_f32x8 &c, wmma_bf16x16 &hi, wmma_bf16x16 &lo, float sc) {
+    const bool upper = (threadIdx.x & 31) >= 16;
+    wmma_u32x8 h, l;
+#pragma unroll
+    for (int v = 0; v < 8; ++v) {
+        const float own = c[v] * sc, other = gdp_xor16(own);
+        uint16_t eh, el, oh, ol;
+        gdp_split_f16<One>(upper ? other : own, eh, el);
+        gdp_split_f16<One>(upper ? own : other, oh, ol);
+        h[v] = static_cast<uint32_t>(eh) | (static_cast<uint32_t>(oh) << 16);
+        l[v] = static_cast<uint32_t>(el) | (static_cast<uint32_t>(ol) << 16);
+    }
+    hi = __builtin_bit_cast(wmma_bf16x16, h);
+    if constexpr (!One) lo = __builtin_bit_cast(wmma_bf16x16, l);
+    else (void)l;
+}
+
+template <bool One>
+__device__ __forceinline__ wmma_f32x8 gdp_wmma_f16_pair(const wmma_bf16x16 &ah, const wmma_bf16x16 &al,
+                                                        const wmma_bf16x16 &bh, const wmma_bf16x16 &bl,
+                                                        wmma_f32x8 acc) {
+    acc = wmma_f16(__builtin_bit_cast(wmma_f16x16, ah), __builtin_bit_cast(wmma_f16x16, bh), acc);
+    if constexpr (One) {
+        (void)al;
+        (void)bl;
+        return acc;
+    }
+    acc = wmma_f16(__builtin_bit_cast(wmma_f16x16, ah), __builtin_bit_cast(wmma_f16x16, bl), acc);
+    return wmma_f16(__builtin_bit_cast(wmma_f16x16, al), __builtin_bit_cast(wmma_f16x16, bh), acc);
+}
+
+template <bool One>
+__device__ __forceinline__ wmma_bf16x16 gdp_load_lo_f16(const uint16_t *p, int ld) {
+    if constexpr (One) return wmma_bf16x16{};
+    else return wmma_load_rows(p, ld);
+}
+
+// 8-wave chunked WY/UT WMMA prefill for GDP (Householder nh=3, Dk=128, Dv=64, 0 spills, <= 29 KiB LDS -> 2 WG/CU):
+//   BT = 10 tokens -> kM = 30 virtual steps padded to kWgC = 32 (padding 30..31: k=0, v=0, beta=0, g_v=0, eL=1).
+//   4 waves on Dv (4x16=64) x 2 waves on Dk (2x64=128) -> S[4] = 32 VGPRs/thread.
+//   Q and O kept [16, D] (1 WMMA tile, read strictly after 3rd reflection tau = 3*t + 2).
+template <bool OneU>
+__launch_bounds__(256) __global__
+void gdp_wy_wmma_kernel(const uint16_t *__restrict__ qkv, int64_t qkv_ts, const float *__restrict__ beta,
+                        const float *__restrict__ g, const float *__restrict__ state_in, float *__restrict__ state_out,
+                        uint16_t *__restrict__ out_raw, int64_t T_len, int64_t Hk, int64_t Hv, bool reset_state) {
+    constexpr int BT = 10;
+    constexpr int kNh = 3;
+    constexpr int kM = BT * kNh;   // 30
+    constexpr int kWgC = 32;
+    constexpr int kDk = 128;
+    constexpr int kDv = 64;
+    constexpr int kLdK = kDk + 8;  // 136
+    constexpr int kLdT = kWgC + 2; // 34
+    constexpr int kWaves = 8;
+
+    const int64_t h = static_cast<int64_t>(blockIdx.x);
+    if (h >= Hv) return;
+    const int tid = threadIdx.x, w = tid >> 5, lane = tid & 31, col = lane & 15, half = lane >> 4;
+    const int w_v = w & 3, w_k = w >> 2;
+    const int dv_w = w_v * 16, dk_w = w_k * 64;
+
+    const int64_t k_off = Hk * kDk, v_off = k_off + Hk * kNh * kDk;
+    const int64_t s_base = h * kDv * kDk;
+    const float q_scale = rsqrtf(static_cast<float>(kDk));
+
+    alignas(16) __shared__ uint16_t Kh[kWgC * kLdK];
+    alignas(16) __shared__ uint16_t Qh[16 * kLdK];
+    alignas(16) __shared__ uint16_t Vs[kWgC * kDv];
+    __shared__ struct {
+        union {
+            struct {
+                alignas(16) uint16_t Th[kWgC * kLdT];
+                alignas(16) uint16_t Tl[OneU ? 8 : (kWgC * kLdT)];
+            };
+            float Am[kWgC][kWgC + 1];
+        } at;
+        alignas(16) uint16_t Ph[16 * kLdT];
+        alignas(16) uint16_t Pl[OneU ? 8 : (16 * kLdT)];
+    } stp;
+    alignas(16) __shared__ uint16_t s_kt1[64 * kLdT];
+    __shared__ float G[kWgC], eG[kWgC], B[kWgC], eL[kWgC];
+    __shared__ float Qsc[16], Ksc[kWgC];
+    __shared__ float t_max[kWaves];
+
+    wmma_f32x8 S[4];
+#pragma unroll
+    for (int rt = 0; rt < 4; ++rt) {
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            S[rt][v] = (reset_state || state_in == nullptr)
+                           ? 0.0f
+                           : state_in[s_base + (dv_w + col) * kDk + dk_w + rt * 16 + 2 * v + half];
+        }
+    }
+
+    for (int64_t t0 = 0; t0 < T_len; t0 += BT) {
+        const int nt = static_cast<int>((T_len - t0 < BT) ? (T_len - t0) : BT);
+
+        if (tid < BT * 16) {
+            const int t = tid >> 4, d8 = tid & 15;
+            *reinterpret_cast<uint4 *>(Qh + t * kLdK + d8 * 8) =
+                (t < nt) ? *reinterpret_cast<const uint4 *>(qkv + (t0 + t) * qkv_ts + h * kDk + d8 * 8)
+                         : make_uint4(0u, 0u, 0u, 0u);
+        }
+        if (tid < 6 * 16) {
+            *reinterpret_cast<uint4 *>(Qh + (BT + (tid >> 4)) * kLdK + (tid & 15) * 8) = make_uint4(0u, 0u, 0u, 0u);
+        }
+        if (tid < kM * 16) {
+            const int r = tid >> 4, d8 = tid & 15, t = r / 3, hh = r - t * 3;
+            *reinterpret_cast<uint4 *>(Kh + r * kLdK + d8 * 8) =
+                (t < nt) ? *reinterpret_cast<const uint4 *>(qkv + (t0 + t) * qkv_ts + k_off + (h * 3 + hh) * kDk + d8 * 8)
+                         : make_uint4(0u, 0u, 0u, 0u);
+        }
+        if (tid + 256 < kM * 16) {
+            const int idx = tid + 256, r = idx >> 4, d8 = idx & 15, t = r / 3, hh = r - t * 3;
+            *reinterpret_cast<uint4 *>(Kh + r * kLdK + d8 * 8) =
+                (t < nt) ? *reinterpret_cast<const uint4 *>(qkv + (t0 + t) * qkv_ts + k_off + (h * 3 + hh) * kDk + d8 * 8)
+                         : make_uint4(0u, 0u, 0u, 0u);
+        }
+        if (tid < 2 * 16) {
+            *reinterpret_cast<uint4 *>(Kh + (kM + (tid >> 4)) * kLdK + (tid & 15) * 8) = make_uint4(0u, 0u, 0u, 0u);
+        }
+        if (tid < kM * 8) {
+            const int r = tid >> 3, d8 = tid & 7, t = r / 3, hh = r - t * 3;
+            *reinterpret_cast<uint4 *>(Vs + r * kDv + d8 * 8) =
+                (t < nt) ? *reinterpret_cast<const uint4 *>(qkv + (t0 + t) * qkv_ts + v_off + (h * 3 + hh) * kDv + d8 * 8)
+                         : make_uint4(0u, 0u, 0u, 0u);
+        } else if (tid < kWgC * 8) {
+            *reinterpret_cast<uint4 *>(Vs + (tid >> 3) * kDv + (tid & 7) * 8) = make_uint4(0u, 0u, 0u, 0u);
+        }
+
+        if (w == 0) {
+            float gv = 0.0f, bv = 0.0f;
+            if (lane < kM) {
+                const int tok = lane / 3, hh = lane - tok * 3;
+                if (tok < nt) {
+                    if (hh == 0) gv = g[(t0 + tok) * Hv + h];
+                    bv = beta[((t0 + tok) * Hv + h) * 3 + hh];
+                }
+            }
+            float cum = gv;
+#pragma unroll
+            for (int off = 1; off < 32; off <<= 1) {
+                const float u = __shfl_up(cum, off, 32);
+                if (lane >= off) cum += u;
+            }
+            const float last = __shfl(cum, 31, 32);
+            G[lane] = cum;
+            eG[lane] = expf(cum);
+            B[lane] = bv;
+            eL[lane] = expf(last - cum);
+        }
+        lds_barrier();
+
+        auto norm_row = [&](uint16_t *base, float *sc_out, int r, float extra, bool active) {
+            if (!active) {
+                if (lane == 0) sc_out[r] = 0.0f;
+                return;
+            }
+            const uint2 raw = *reinterpret_cast<const uint2 *>(base + r * kLdK + lane * 4);
+            const float a0 = __uint_as_float(raw.x << 16);
+            const float a1 = __uint_as_float(raw.x & 0xFFFF0000u);
+            const float a2 = __uint_as_float(raw.y << 16);
+            const float a3 = __uint_as_float(raw.y & 0xFFFF0000u);
+            const float sq = a0 * a0 + a1 * a1 + a2 * a2 + a3 * a3;
+            const float mx = fmaxf(fmaxf(fabsf(a0), fabsf(a1)), fmaxf(fabsf(a2), fabsf(a3)));
+            const float inv = rsqrtf(wave32_sum_all(sq) + 1e-6f) * extra;
+            const int e = gdp_exp_f16(gdp_wave_max(mx));
+            const float s_in = ldexpf(1.0f, -e);
+            if (lane == 0) sc_out[r] = ldexpf(inv, e);
+            const uint16_t h0 = __builtin_bit_cast(uint16_t, static_cast<_Float16>(a0 * s_in));
+            const uint16_t h1 = __builtin_bit_cast(uint16_t, static_cast<_Float16>(a1 * s_in));
+            const uint16_t h2 = __builtin_bit_cast(uint16_t, static_cast<_Float16>(a2 * s_in));
+            const uint16_t h3 = __builtin_bit_cast(uint16_t, static_cast<_Float16>(a3 * s_in));
+            *reinterpret_cast<uint2 *>(base + r * kLdK + lane * 4) =
+                make_uint2(static_cast<uint32_t>(h0) | (static_cast<uint32_t>(h1) << 16),
+                           static_cast<uint32_t>(h2) | (static_cast<uint32_t>(h3) << 16));
+        };
+        for (int r = w; r < 16; r += 8) norm_row(Qh, Qsc, r, q_scale, r < nt);
+        for (int r = w; r < kWgC; r += 8) norm_row(Kh, Ksc, r, 1.0f, r < nt * 3);
+        lds_barrier();
+
+        {
+            const bool isA = (w < 4);
+            const int ti = (w & 3) >> 1, tj = w & 1;
+            const uint16_t *X = isA ? Kh : Qh;
+            if (isA || ti == 0) {
+                wmma_f32x8 acc = {};
+#pragma unroll
+                for (int d0 = 0; d0 < kDk; d0 += 16) {
+                    acc = wmma_f16(wmma_load_rows_a16_f16(X + ti * 16 * kLdK + d0, kLdK),
+                                   wmma_load_rows_a16_f16(Kh + tj * 16 * kLdK + d0, kLdK), acc);
+                    __builtin_amdgcn_sched_barrier(0);
+                }
+#pragma unroll
+                for (int v = 0; v < 8; ++v) {
+                    const int r = ti * 16 + 2 * v + half, c = tj * 16 + col;
+                    if (isA) {
+                        stp.at.Am[r][c] =
+                            (c < r && r < kM && c < kM) ? (B[r] * expf(G[r] - G[c]) * acc[v] * Ksc[r] * Ksc[c]) : 0.0f;
+                    } else {
+                        const float pv_val = (r < nt && c <= r * 3 + 2 && c < kM)
+                                                 ? (expf(G[r * 3 + 2] - G[c]) * acc[v] * Qsc[r] * Ksc[c])
+                                                 : 0.0f;
+                        gdp_split_f16_lds<OneU>(pv_val, stp.Ph, stp.Pl, r * kLdT + c);
+                    }
+                }
+            }
+        }
+        lds_barrier();
+
+        int e_T = 0;
+        {
+            constexpr int kCpw = 4;
+            const int j0 = w * kCpw;
+            float x[kCpw];
+#pragma unroll
+            for (int c = 0; c < kCpw; ++c) x[c] = (lane == j0 + c) ? 1.0f : 0.0f;
+#pragma unroll
+            for (int q = 0; q < 31; ++q) {
+                if (q < j0) continue;
+                const float a = stp.at.Am[lane][q];
+#pragma unroll
+                for (int c = 0; c < kCpw; ++c)
+                    x[c] = fmaf(-a, __int_as_float(__builtin_amdgcn_readlane(__float_as_int(x[c]), q)), x[c]);
+            }
+            float mx = 0.0f;
+#pragma unroll
+            for (int c = 0; c < kCpw; ++c) mx = fmaxf(mx, fabsf(x[c]));
+            if (lane == 0) t_max[w] = gdp_wave_max(mx);
+            lds_barrier();
+            float mt = 0.0f;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) mt = fmaxf(mt, t_max[i]);
+            e_T = gdp_exp_f16(mt);
+            const float sT = ldexpf(1.0f, -e_T);
+#pragma unroll
+            for (int c = 0; c < kCpw; ++c)
+                gdp_split_f16_lds<OneU>(x[c] * sT, stp.at.Th, stp.at.Tl, lane * kLdT + j0 + c);
+        }
+
+        float mS = 0.0f;
+#pragma unroll
+        for (int rt = 0; rt < 4; ++rt)
+#pragma unroll
+            for (int v = 0; v < 8; ++v) mS = fmaxf(mS, fabsf(S[rt][v]));
+        const int e_S = gdp_exp_f16(gdp_wave_max(mS));
+        const float sS = ldexpf(1.0f, -e_S);
+        wmma_f32x8 W[2] = {}, QS = {};
+#pragma unroll
+        for (int rt = 0; rt < 4; ++rt) {
+            wmma_bf16x16 bh, bl;
+            gdp_c_to_b_f16<true>(S[rt], bh, bl, sS);
+            const int d0 = dk_w + rt * 16;
+            W[0] = gdp_wmma_f16_pair<true>(wmma_load_rows(Kh + d0, kLdK), wmma_bf16x16{}, bh, bl, W[0]);
+            W[1] = gdp_wmma_f16_pair<true>(wmma_load_rows(Kh + 16 * kLdK + d0, kLdK), wmma_bf16x16{}, bh, bl, W[1]);
+            QS = gdp_wmma_f16_pair<true>(wmma_load_rows(Qh + d0, kLdK), wmma_bf16x16{}, bh, bl, QS);
+            __builtin_amdgcn_sched_barrier(0);
+        }
+
+        float *s_red = reinterpret_cast<float *>(s_kt1);
+        if (w_k == 1) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v)
+                s_red[(2 * v + half) * 64 + dv_w + col] = ldexpf(W[0][v], e_S) * Ksc[2 * v + half];
+        }
+        lds_barrier();
+        if (w_k == 0) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int r = 2 * v + half;
+                const float vf = __uint_as_float(static_cast<uint32_t>(Vs[r * kDv + dv_w + col]) << 16);
+                W[0][v] = B[r] * (vf - eG[r] * (ldexpf(W[0][v], e_S) * Ksc[r] + s_red[r * 64 + dv_w + col]));
+            }
+        }
+        lds_barrier();
+        if (w_k == 1) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v)
+                s_red[(2 * v + half) * 64 + dv_w + col] = ldexpf(W[1][v], e_S) * Ksc[16 + 2 * v + half];
+        }
+        lds_barrier();
+        if (w_k == 0) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int r0 = 2 * v + half, r = 16 + r0;
+                const float vf = __uint_as_float(static_cast<uint32_t>(Vs[r * kDv + dv_w + col]) << 16);
+                W[1][v] = B[r] * (vf - eG[r] * (ldexpf(W[1][v], e_S) * Ksc[r] + s_red[r0 * 64 + dv_w + col]));
+            }
+        }
+        lds_barrier();
+        if (w_k == 1) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v)
+                s_red[(2 * v + half) * 64 + dv_w + col] = ldexpf(QS[v], e_S) * Qsc[2 * v + half];
+        }
+        lds_barrier();
+        if (w_k == 0) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int r = 2 * v + half;
+                QS[v] = ldexpf(QS[v], e_S) * Qsc[r] + s_red[r * 64 + dv_w + col];
+            }
+        }
+        lds_barrier();
+
+        int e_U = 0;
+        if (w_k == 0) {
+            float mR = 0.0f;
+#pragma unroll
+            for (int ti = 0; ti < 2; ++ti)
+#pragma unroll
+                for (int v = 0; v < 8; ++v) mR = fmaxf(mR, fabsf(W[ti][v]));
+            const int e_R = gdp_exp_f16(gdp_wave_max(mR));
+            const float sR = ldexpf(1.0f, -e_R);
+            wmma_f32x8 U[2] = {};
+#pragma unroll
+            for (int ks = 0; ks < 2; ++ks) {
+                wmma_bf16x16 rbh, rbl;
+                gdp_c_to_b_f16<OneU>(W[ks], rbh, rbl, sR);
+#pragma unroll
+                for (int ti = 0; ti < 2; ++ti) {
+                    const int off = ti * 16 * kLdT + ks * 16;
+                    U[ti] = gdp_wmma_f16_pair<OneU>(wmma_load_rows(stp.at.Th + off, kLdT),
+                                                    gdp_load_lo_f16<OneU>(stp.at.Tl + off, kLdT), rbh, rbl, U[ti]);
+                }
+            }
+            const int eTR = e_T + e_R;
+            float mU = 0.0f;
+#pragma unroll
+            for (int ti = 0; ti < 2; ++ti) {
+#pragma unroll
+                for (int v = 0; v < 8; ++v) {
+                    U[ti][v] = ldexpf(U[ti][v], eTR);
+                    mU = fmaxf(mU, fabsf(U[ti][v]));
+                }
+            }
+            e_U = gdp_exp_f16(gdp_wave_max(mU));
+            if (lane == 0) t_max[w_v] = __int_as_float(e_U);
+            const float sU = ldexpf(1.0f, -e_U);
+            wmma_f32x8 PU = {};
+#pragma unroll
+            for (int ks = 0; ks < 2; ++ks) {
+                wmma_bf16x16 ubh_k, ubl_k;
+                gdp_c_to_b_f16<OneU>(U[ks], ubh_k, ubl_k, sU);
+                PU = gdp_wmma_f16_pair<OneU>(wmma_load_rows(stp.Ph + ks * 16, kLdT),
+                                             gdp_load_lo_f16<OneU>(stp.Pl + ks * 16, kLdT), ubh_k, ubl_k, PU);
+            }
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int t = 2 * v + half;
+                if (t < nt) {
+                    out_raw[((t0 + t) * Hv + h) * kDv + dv_w + col] =
+                        f32_to_bf16_bits(eG[t * 3 + 2] * QS[v] + ldexpf(PU[v], e_U));
+                }
+            }
+#pragma unroll
+            for (int ti = 0; ti < 2; ++ti) {
+#pragma unroll
+                for (int v = 0; v < 8; ++v) {
+                    const int r = ti * 16 + 2 * v + half;
+                    uint16_t uh, ul;
+                    gdp_split_f16<OneU>(U[ti][v] * sU, uh, ul);
+                    Vs[r * kDv + dv_w + col] = uh;
+                }
+            }
+            if constexpr (!OneU) {
+                W[0] = U[0];
+                W[1] = U[1];
+            }
+        }
+        lds_barrier();
+        if constexpr (!OneU) {
+            if (w_k == 0) {
+                const float sU0 = ldexpf(1.0f, -__float_as_int(t_max[w_v]));
+                uint16_t *ul_buf = stp.at.Th;
+#pragma unroll
+                for (int ti = 0; ti < 2; ++ti) {
+#pragma unroll
+                    for (int v = 0; v < 8; ++v) {
+                        const int r = ti * 16 + 2 * v + half;
+                        uint16_t uh, ul;
+                        gdp_split_f16<false>(W[ti][v] * sU0, uh, ul);
+                        ul_buf[r * kDv + dv_w + col] = ul;
+                    }
+                }
+            }
+            lds_barrier();
+        }
+        e_U = __float_as_int(t_max[w_v]);
+        const float e_last = eG[kWgC - 1];
+        const float pre = ldexpf(e_last, -e_U);
+
+        wmma_bf16x16 ubh[2], ubl[2];
+        const uint16_t *ul_buf = stp.at.Th;
+#pragma unroll
+        for (int ks = 0; ks < 2; ++ks) {
+            uint32_t rh[8], rl[8];
+#pragma unroll
+            for (int p = 0; p < 8; ++p) {
+                const int r0 = ks * 16 + p * 2;
+                rh[p] = static_cast<uint32_t>(Vs[r0 * kDv + dv_w + col]) |
+                        (static_cast<uint32_t>(Vs[(r0 + 1) * kDv + dv_w + col]) << 16);
+                if constexpr (!OneU) {
+                    rl[p] = static_cast<uint32_t>(ul_buf[r0 * kDv + dv_w + col]) |
+                            (static_cast<uint32_t>(ul_buf[(r0 + 1) * kDv + dv_w + col]) << 16);
+                }
+            }
+            ubh[ks] = __builtin_bit_cast(wmma_bf16x16, rh);
+            if constexpr (!OneU) ubl[ks] = __builtin_bit_cast(wmma_bf16x16, rl);
+        }
+
+        if constexpr (OneU) {
+            for (int i = tid; i < 64 * kWgC; i += 256) {
+                const int rk = i >> 5, j = i & 31;
+                uint16_t h0, l0, h1, l1;
+                gdp_split_f16<true>(eL[j] * static_cast<float>(__builtin_bit_cast(_Float16, Kh[j * kLdK + rk])) * Ksc[j], h0, l0);
+                gdp_split_f16<true>(eL[j] * static_cast<float>(__builtin_bit_cast(_Float16, Kh[j * kLdK + 64 + rk])) * Ksc[j], h1, l1);
+                Qh[rk * kLdT + j] = h0;
+                s_kt1[rk * kLdT + j] = h1;
+            }
+            lds_barrier();
+            const uint16_t *kt_buf = (w_k == 0) ? Qh : s_kt1;
+#pragma unroll
+            for (int rt = 0; rt < 4; ++rt) {
+#pragma unroll
+                for (int v = 0; v < 8; ++v) S[rt][v] *= pre;
+                S[rt] = gdp_wmma_f16_pair<true>(wmma_load_rows(kt_buf + rt * 16 * kLdT + 0, kLdT), wmma_bf16x16{}, ubh[0], wmma_bf16x16{}, S[rt]);
+                S[rt] = gdp_wmma_f16_pair<true>(wmma_load_rows(kt_buf + rt * 16 * kLdT + 16, kLdT), wmma_bf16x16{}, ubh[1], wmma_bf16x16{}, S[rt]);
+#pragma unroll
+                for (int v = 0; v < 8; ++v) S[rt][v] = ldexpf(S[rt][v], e_U);
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            lds_barrier();
+        } else {
+            uint16_t *kth_0 = Qh, *ktl_0 = Qh + 32 * kLdT;
+            uint16_t *kth_1 = s_kt1, *ktl_1 = s_kt1 + 32 * kLdT;
+#pragma unroll
+            for (int p2 = 0; p2 < 2; ++p2) {
+                const int k_sub = p2 * 32;
+                for (int i = tid; i < 32 * kWgC; i += 256) {
+                    const int rk = i >> 5, j = i & 31;
+                    uint16_t h0, l0, h1, l1;
+                    gdp_split_f16<false>(eL[j] * static_cast<float>(__builtin_bit_cast(_Float16, Kh[j * kLdK + k_sub + rk])) * Ksc[j], h0, l0);
+                    gdp_split_f16<false>(eL[j] * static_cast<float>(__builtin_bit_cast(_Float16, Kh[j * kLdK + 64 + k_sub + rk])) * Ksc[j], h1, l1);
+                    kth_0[rk * kLdT + j] = h0;
+                    ktl_0[rk * kLdT + j] = l0;
+                    kth_1[rk * kLdT + j] = h1;
+                    ktl_1[rk * kLdT + j] = l1;
+                }
+                lds_barrier();
+                const uint16_t *kth = (w_k == 0) ? kth_0 : kth_1;
+                const uint16_t *ktl = (w_k == 0) ? ktl_0 : ktl_1;
+#pragma unroll
+                for (int rti = 0; rti < 2; ++rti) {
+                    const int rt = p2 * 2 + rti;
+#pragma unroll
+                    for (int v = 0; v < 8; ++v) S[rt][v] *= pre;
+                    S[rt] = gdp_wmma_f16_pair<false>(wmma_load_rows(kth + rti * 16 * kLdT + 0, kLdT),
+                                                     wmma_load_rows(ktl + rti * 16 * kLdT + 0, kLdT), ubh[0], ubl[0], S[rt]);
+                    S[rt] = gdp_wmma_f16_pair<false>(wmma_load_rows(kth + rti * 16 * kLdT + 16, kLdT),
+                                                     wmma_load_rows(ktl + rti * 16 * kLdT + 16, kLdT), ubh[1], ubl[1], S[rt]);
+#pragma unroll
+                    for (int v = 0; v < 8; ++v) S[rt][v] = ldexpf(S[rt][v], e_U);
+                }
+                lds_barrier();
+            }
+        }
+    }
+
+    if (state_out != nullptr) {
+#pragma unroll
+        for (int rt = 0; rt < 4; ++rt) {
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                state_out[s_base + (dv_w + col) * kDk + dk_w + rt * 16 + 2 * v + half] = S[rt][v];
+            }
+        }
+    }
+}
+
 }  // namespace
 
 void gdp_front(const void *in_proj, const void *decay_beta, const GdpFrontShape &s, const float *conv_w,
@@ -912,6 +1424,24 @@ void gdp_delta_rule(const void *qkv, const float *beta, const float *g, int64_t 
         }
     }
     STRIX_HIP_CHECK(hipGetLastError(), "gdp launch");
+}
+
+void gdp_wy_wmma_prefill(const void *qkv, int64_t qkv_ts, const float *beta, const float *g,
+                         const float *state_in, float *state_out, void *out_raw, int64_t T, int64_t Hk, int64_t Hv,
+                         bool reset_state, bool half_u, hipStream_t stream) {
+    if (T <= 0) return;
+    STRIX_CHECK(Hk == Hv, "gdp_wy_wmma_prefill: expected Hk=Hv");
+    const dim3 grid(static_cast<unsigned>(Hv));
+    if (half_u) {
+        hipLaunchKernelGGL(gdp_wy_wmma_kernel<false>, grid, dim3(256), 0, stream,
+                           static_cast<const uint16_t *>(qkv), qkv_ts, beta, g, state_in, state_out,
+                           static_cast<uint16_t *>(out_raw), T, Hk, Hv, reset_state);
+    } else {
+        hipLaunchKernelGGL(gdp_wy_wmma_kernel<true>, grid, dim3(256), 0, stream,
+                           static_cast<const uint16_t *>(qkv), qkv_ts, beta, g, state_in, state_out,
+                           static_cast<uint16_t *>(out_raw), T, Hk, Hv, reset_state);
+    }
+    STRIX_HIP_CHECK(hipGetLastError(), "gdp_wy_wmma_prefill launch");
 }
 
 void gdp_fused_scan(const void *in_proj, const void *decay_beta, const GdpFrontShape &s, const float *conv_w,

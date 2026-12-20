@@ -2,8 +2,15 @@
 
 #include "common/check.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+#include <limits>
 
 namespace strix {
 
@@ -44,7 +51,7 @@ void Mistral5Backend::reset(int seq) {
     std::fill(sv.begin(), sv.end(), false);
 }
 
-void Mistral5Backend::prepare_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits) {
+void Mistral5Backend::prepare_candidates(int64_t n_valid, const LogitMasks *masks, int64_t n_logits, bool shortlist) {
     const bool bits = masks != nullptr && masks->has_bits();
     std::vector<kernels::LogitBiasEntry> bias;
     if (masks != nullptr && masks->has_bias()) {
@@ -56,7 +63,117 @@ void Mistral5Backend::prepare_candidates(int64_t n_valid, const LogitMasks *mask
     }
     session_->want_candidates(n_valid, bits ? masks->bits.data() : nullptr, bits ? masks->rows : 0,
                               bits ? masks->words : 0, bias.empty() ? nullptr : bias.data(),
-                              static_cast<int64_t>(bias.size()));
+                              static_cast<int64_t>(bias.size()), shortlist);
+}
+
+bool Mistral5Backend::shortlist_rows(const SamplingParams &p, int64_t at, int64_t rows, int64_t n_valid,
+                                     LogitRows &out) const {
+    const auto &c = session_->candidates();
+    if (c.sl_cap == 0) return false;  // the forward took the full-row head (masks, bias, FP32)
+    const int64_t cap = c.sl_cap;
+    STRIX_CHECK(at >= 0 && at + rows <= c.rows && c.sl_cnt.size() == static_cast<size_t>(c.rows) &&
+                    c.sl_v.size() == static_cast<size_t>(c.rows * cap),
+                "Mistral5Backend: shortlist rows [", at, ", ", at + rows, ") of ", c.rows);
+    out = LogitRows{};
+    out.rows = rows, out.row = logits_row(), out.cands = cap, out.shortlist = true;
+    out.cand_v.assign(static_cast<size_t>(rows * cap), -std::numeric_limits<float>::infinity());
+    out.cand_id.assign(static_cast<size_t>(rows * cap), INT32_MAX);
+    out.nan.assign(static_cast<size_t>(rows), 0);
+    for (int64_t r = 0; r < rows; ++r) {
+        const int64_t src = at + r;
+        if (c.nan[static_cast<size_t>(src)] != 0) return false;  // a NaN row: the full row reports it
+        const int64_t n = std::min<int64_t>(c.sl_cnt[static_cast<size_t>(src)], cap);
+        std::copy_n(c.sl_v.begin() + src * cap, n, out.cand_v.begin() + r * cap);
+        std::copy_n(c.sl_id.begin() + src * cap, n, out.cand_id.begin() + r * cap);
+        float preview_cutoff = -1e30f;
+        if (static_cast<size_t>(src) < c.sl_thr24.size()) {
+            const uint32_t k = (static_cast<uint32_t>(c.sl_thr24[static_cast<size_t>(src)]) << 8) | 0xFFu;
+            const uint32_t u = (k & 0x80000000u) ? (k & 0x7FFFFFFFu) : ~k;
+            std::memcpy(&preview_cutoff, &u, sizeof(preview_cutoff));
+        }
+        if (!shortlist_covers(p, out.cand_v.data() + r * cap, out.cand_id.data() + r * cap, cap, n_valid,
+                              preview_cutoff))
+            return false;
+    }
+    return true;
+}
+
+namespace {
+
+// FAF_SHORTLIST_AUDIT=1: every shortlist answer is checked against the full row - a token the request could draw
+// (at or above the top + T ln(min_p), or in the top_k) missing from the shortlist is a recall miss. Diagnostic only.
+bool shortlist_audit_on() {
+    static const bool on = [] {
+        const char *e = std::getenv("FAF_SHORTLIST_AUDIT");
+        return e != nullptr && e[0] == '1';
+    }();
+    return on;
+}
+
+void shortlist_audit(const LogitRows &sl, const std::vector<float> &full, int64_t at, int64_t vocab,
+                     const SamplingParams &p, int64_t n_valid) {
+    static std::atomic<int64_t> rows_seen{0}, rows_missed{0}, tokens_missed{0};
+    bool any_miss = false;
+    for (int64_t r = 0; r < sl.rows; ++r) {
+        const float *x = full.data() + (at + r) * vocab;
+        float top = -std::numeric_limits<float>::infinity();
+        for (int64_t i = 0; i < n_valid; ++i) top = std::max(top, x[i]);
+        std::vector<int32_t> have(sl.cand_id.begin() + r * sl.cands, sl.cand_id.begin() + (r + 1) * sl.cands);
+        std::sort(have.begin(), have.end());
+        std::vector<int32_t> need;  // what the request can draw from the full row
+        if (p.min_p > 0) {
+            const double cut = (double)top + p.temperature * std::log(p.min_p);
+            for (int64_t i = 0; i < n_valid; ++i)
+                if ((double)x[i] >= cut) need.push_back((int32_t)i);
+        }
+        if (p.top_k > 0) {
+            std::vector<int32_t> ord(static_cast<size_t>(n_valid));
+            for (int64_t i = 0; i < n_valid; ++i) ord[static_cast<size_t>(i)] = (int32_t)i;
+            const int64_t k = std::min<int64_t>(p.top_k, n_valid);
+            std::partial_sort(ord.begin(), ord.begin() + k, ord.end(),
+                              [&](int32_t a, int32_t b) { return x[a] != x[b] ? x[a] > x[b] : a < b; });
+            ord.resize(static_cast<size_t>(k));
+            if (p.min_p > 0) {  // both: the intersection
+                std::sort(ord.begin(), ord.end());
+                std::vector<int32_t> both;
+                std::set_intersection(need.begin(), need.end(), ord.begin(), ord.end(), std::back_inserter(both));
+                need.swap(both);
+            } else {
+                need.swap(ord);
+            }
+        }
+        int64_t miss = 0;
+        for (int32_t i : need)
+            if (!std::binary_search(have.begin(), have.end(), i)) ++miss;
+        ++rows_seen;
+        if (miss) ++rows_missed, tokens_missed += miss;
+        any_miss |= miss > 0;
+    }
+    const int64_t seen = rows_seen.load();
+    if (any_miss || seen % 512 < (int64_t)sl.rows)
+        std::fprintf(stderr, "[shortlist-audit] rows %lld, rows with a miss %lld, tokens missed %lld\n",
+                     (long long)seen, (long long)rows_missed.load(), (long long)tokens_missed.load());
+}
+
+}  // namespace
+
+LogitRows Mistral5Backend::shortlist_or_full(const LogitMasks &masks, int64_t at, int64_t rows, int64_t n_valid,
+                                             std::vector<float> &full) {
+    const SamplingParams &p = *masks.shortlist;
+    LogitRows l;
+    if (shortlist_rows(p, at, rows, n_valid, l)) {
+        if (shortlist_audit_on()) {
+            if (full.empty()) full = session_->last_full_logits();
+            shortlist_audit(l, full, at, logits_row(), p, n_valid);
+        }
+        return l;
+    }
+    if (full.empty()) full = session_->last_full_logits();
+    LogitRows f;
+    f.rows = rows, f.row = logits_row();
+    f.full.assign(full.begin() + at * f.row, full.begin() + (at + rows) * f.row);
+    apply_masks(f, masks);
+    return f;
 }
 
 LogitRows Mistral5Backend::candidate_rows(int64_t rows) const {
@@ -88,8 +205,13 @@ LogitRows Mistral5Backend::forward_rows(int seq, const std::vector<int32_t> &ids
         if (masks != nullptr) apply_masks(l, *masks);
         return l;
     }
-    prepare_candidates(n_valid, masks, n_logits);
+    const bool sl = masks != nullptr && masks->shortlist != nullptr;
+    prepare_candidates(n_valid, masks, n_logits, sl);
     session_->forward(ids, n_logits, seq);
+    if (sl) {
+        std::vector<float> full;
+        return shortlist_or_full(*masks, 0, n_logits, n_valid, full);
+    }
     return candidate_rows(n_logits);
 }
 
@@ -107,7 +229,7 @@ LogitRows Mistral5Backend::forward_image_prefill(int seq, const std::vector<int3
     in.grid_t = image.prefill.grid_t;
     in.grid_h = image.prefill.grid_h;
     in.grid_w = image.prefill.grid_w;
-    if (!cands || n_logits == 0) {
+    if (!cands || n_logits == 0 || (masks != nullptr && masks->shortlist != nullptr)) {  // one row: full is fine
         LogitRows l = LogitRows::from_full(session_->forward_image(ids, in, n_logits, seq), logits_row());
         if (masks != nullptr) apply_masks(l, *masks);
         return l;
@@ -191,6 +313,7 @@ std::vector<LogitRows> Mistral5Backend::verify_batch(const std::vector<VerifyRun
     std::vector<kernels::LogitBiasEntry> bias;
     LogitMasks masks;
     int64_t rows = 0;
+    bool any_shortlist = false;
     for (const auto &r : runs) {
         check_seq(r.seq, "verify_batch");
         const int64_t n = static_cast<int64_t>(r.ids.size());
@@ -206,6 +329,7 @@ std::vector<LogitRows> Mistral5Backend::verify_batch(const std::vector<VerifyRun
         }
         batch.push_back({r.seq, r.ids});
         rows += n;
+        any_shortlist |= r.masks != nullptr && r.masks->shortlist != nullptr;
     }
     if (cands) {
         if (masks.words) {
@@ -220,13 +344,18 @@ std::vector<LogitRows> Mistral5Backend::verify_batch(const std::vector<VerifyRun
                 at += static_cast<int64_t>(r.ids.size());
             }
         }
-        session_->want_candidates(n_valid, masks.bits.data(), masks.rows, masks.words, bias.data(), bias.size());
+        session_->want_candidates(n_valid, masks.bits.data(), masks.rows, masks.words, bias.data(), bias.size(),
+                                  any_shortlist);
     }
 
     auto logits = session_->forward_batch_verify(batch);
+    std::vector<float> full;  // the exact rows, fetched once if a shortlist run does not cover
     if (runs.size() == 1) {
-        LogitRows l = cands ? candidate_rows(rows) : LogitRows::from_full(std::move(logits), logits_row());
-        if (!cands && runs.front().masks) apply_masks(l, *runs.front().masks);
+        const auto &r0 = runs.front();
+        LogitRows l = !cands ? LogitRows::from_full(std::move(logits), logits_row())
+                      : (r0.masks && r0.masks->shortlist) ? shortlist_or_full(*r0.masks, 0, rows, n_valid, full)
+                                                          : candidate_rows(rows);
+        if (!cands && r0.masks) apply_masks(l, *r0.masks);
         std::vector<LogitRows> out;
         out.push_back(std::move(l));
         return out;
@@ -239,7 +368,9 @@ std::vector<LogitRows> Mistral5Backend::verify_batch(const std::vector<VerifyRun
         auto &l = out.emplace_back();
         l.rows = static_cast<int64_t>(r.ids.size());
         l.row = logits_row();
-        if (cands) {
+        if (cands && r.masks && r.masks->shortlist) {
+            l = shortlist_or_full(*r.masks, at, l.rows, n_valid, full);
+        } else if (cands) {
             l.cands = kernels::kLogitCands;
             l.nan.assign(all.nan.begin() + at, all.nan.begin() + at + l.rows);
             for (int64_t i = at * l.cands; i < (at + l.rows) * l.cands; ++i) {

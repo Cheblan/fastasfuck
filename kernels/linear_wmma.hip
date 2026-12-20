@@ -57,7 +57,85 @@ __global__ void __launch_bounds__(kWmmaThreads)
 }
 
 
+template <typename TX>
+__device__ inline uint32_t pack_pair_to_f16x2(uint32_t bf16_pair) {
+    return __builtin_bit_cast(uint32_t, __builtin_amdgcn_cvt_pkrtz(__uint_as_float(bf16_pair << 16),
+                                                                   __uint_as_float(bf16_pair & 0xffff0000u)));
+}
+
+template <typename TX>
+__global__ void __launch_bounds__(128)
+    linear_pack_x_f16_kernel(const TX *__restrict__ x, uint16_t *__restrict__ x_packed, int64_t M, int64_t R_pad,
+                             int64_t KB) {
+    // Tile: 16 rows along M x 8 kb-blocks (128 cols) along K.
+    // 128 threads: read 8 threads/row (coalesced 256B/row), transpose via 4 KiB LDS, write 16 threads/kb (coalesced 512B/kb).
+    __shared__ __attribute__((aligned(16))) uint4 lds[8][16][2];
+    const int64_t rb = (int64_t)blockIdx.y * 16;
+    const int64_t kb0 = (int64_t)blockIdx.x * 8;
+    const int tid = (int)threadIdx.x;
+
+    const int r_in = tid >> 3;       // 0..15
+    const int kb_in = tid & 7;       // 0..7
+    const int64_t gr = rb + r_in;
+    const int64_t gkb = kb0 + kb_in;
+    if (gkb < KB) {
+        if (gr < M) {
+            const TX *src_row = x + gr * (KB * 16) + gkb * 16;
+            if constexpr (sizeof(TX) == 2) {
+                const uint4 *s = reinterpret_cast<const uint4 *>(src_row);
+                const uint4 u0 = s[0], u1 = s[1];
+                lds[kb_in][r_in][0] = make_uint4(pack_pair_to_f16x2<TX>(u0.x), pack_pair_to_f16x2<TX>(u0.y),
+                                                 pack_pair_to_f16x2<TX>(u0.z), pack_pair_to_f16x2<TX>(u0.w));
+                lds[kb_in][r_in][1] = make_uint4(pack_pair_to_f16x2<TX>(u1.x), pack_pair_to_f16x2<TX>(u1.y),
+                                                 pack_pair_to_f16x2<TX>(u1.z), pack_pair_to_f16x2<TX>(u1.w));
+            } else {
+                const float4 *s = reinterpret_cast<const float4 *>(src_row);
+                const float4 f0 = s[0], f1 = s[1], f2 = s[2], f3 = s[3];
+                auto f2p = [](float a, float b) {
+                    const uint32_t pair = (uint32_t)wmma_f32_to_bf16(a) | ((uint32_t)wmma_f32_to_bf16(b) << 16);
+                    return pack_pair_to_f16x2<TX>(pair);
+                };
+                lds[kb_in][r_in][0] = make_uint4(f2p(f0.x, f0.y), f2p(f0.z, f0.w), f2p(f1.x, f1.y), f2p(f1.z, f1.w));
+                lds[kb_in][r_in][1] = make_uint4(f2p(f2.x, f2.y), f2p(f2.z, f2.w), f2p(f3.x, f3.y), f2p(f3.z, f3.w));
+            }
+        } else {
+            lds[kb_in][r_in][0] = make_uint4(0, 0, 0, 0);
+            lds[kb_in][r_in][1] = make_uint4(0, 0, 0, 0);
+        }
+    }
+    __syncthreads();
+
+    const int kb_out = tid >> 4;     // 0..7
+    const int r_out = tid & 15;      // 0..15
+    const int64_t out_kb = kb0 + kb_out;
+    const int64_t out_r = rb + r_out;
+    if (out_kb < KB && out_r < R_pad) {
+        uint4 *dst = reinterpret_cast<uint4 *>(x_packed + (out_kb * R_pad + out_r) * 16);
+        dst[0] = lds[kb_out][r_out][0];
+        dst[1] = lds[kb_out][r_out][1];
+    }
+}
+
 }  // namespace
+
+void linear_pack_x_f16(const void *x, uint16_t *x_packed, int64_t M, int64_t K, Act act, hipStream_t stream) {
+    const char *fn = "linear_pack_x_f16";
+    STRIX_CHECK(x != nullptr && x_packed != nullptr, fn, ": null pointer");
+    STRIX_CHECK(M >= 1 && M <= kMaxM, fn, ": M=", M);
+    STRIX_CHECK(K >= 16 && K % 16 == 0, fn, ": K=", K, " must be a multiple of 16");
+    STRIX_CHECK(reinterpret_cast<uintptr_t>(x) % 16 == 0 && reinterpret_cast<uintptr_t>(x_packed) % 16 == 0, fn,
+                ": x and x_packed must be 16-byte aligned");
+    const int64_t R_pad = (M + 15) & ~int64_t(15);
+    const int64_t KB = K / 16;
+    const dim3 grid((unsigned)((KB + 7) / 8), (unsigned)(R_pad / 16)), block(128);
+    if (act == Act::F32) {
+        linear_pack_x_f16_kernel<float><<<grid, block, 0, stream>>>(static_cast<const float *>(x), x_packed, M, R_pad, KB);
+    } else {
+        STRIX_CHECK(act == Act::BF16, fn, ": unsupported act ", act_name(act));
+        linear_pack_x_f16_kernel<uint16_t><<<grid, block, 0, stream>>>(static_cast<const uint16_t *>(x), x_packed, M, R_pad, KB);
+    }
+    STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), " M=", M, " K=", K);
+}
 
 void linear_bf16w_wmma(const void *x, const uint16_t *w, void *y, int64_t M, int64_t N, int64_t K, Act act, Act out_act,
                        hipStream_t stream) {

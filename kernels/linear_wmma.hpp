@@ -18,6 +18,20 @@
 
 namespace strix::kernels {
 
+// Pack x[M, K] (BF16 or F32, 16-byte aligned) into [K / 16][R_pad][16] F16 (uint16_t),
+// R_pad = (M + 15) & ~15, zero-padding tail rows [M, R_pad).
+void linear_pack_x_f16(const void *x, uint16_t *x_packed, int64_t M, int64_t K, Act act, hipStream_t stream);
+
+// Packed-activation WMMA linear (reads x_packed produced by linear_pack_x_f16).
+void linear_q4_wmma_packed(const uint16_t *x_packed, const Q4DeviceView &w, void *y, int64_t M, Act out_act,
+                           hipStream_t stream);
+void linear_q5_wmma_packed(const uint16_t *x_packed, const Q5DeviceView &w, void *y, int64_t M, Act out_act,
+                           hipStream_t stream);
+void linear_q6_wmma_packed(const uint16_t *x_packed, const Q6DeviceView &w, void *y, int64_t M, Act out_act,
+                           hipStream_t stream);
+void linear_q8_wmma_packed(const uint16_t *x_packed, const Q8DeviceView &w, void *y, int64_t M, Act out_act,
+                           hipStream_t stream);
+
 // x 16-byte aligned; y must not overlap x. out_act == act, or BF16 x -> F32 y.
 void linear_q4_wmma(const void *x, const Q4DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream);
 void linear_q5_wmma(const void *x, const Q5DeviceView &w, void *y, int64_t M, Act act, Act out_act, hipStream_t stream);

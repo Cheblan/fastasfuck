@@ -126,7 +126,7 @@ void apply_masks(LogitRows &l, const LogitMasks &masks) {
 LogitRows LogitRows::row_of(int64_t r) const {
     STRIX_CHECK(r >= 0 && r < rows, "LogitRows::row_of: row ", r, " of ", rows);
     LogitRows o;
-    o.rows = 1, o.row = row, o.cands = cands;
+    o.rows = 1, o.row = row, o.cands = cands, o.shortlist = shortlist;
     if (cands == 0) {
         STRIX_CHECK(full.size() == (size_t)(rows * row), "LogitRows::row_of: ", full.size(), " floats for ", rows,
                     " rows of ", row);
@@ -272,6 +272,40 @@ bool Sampler::takes_candidates() const {
     return p_.temperature == 0 || (p_.top_k >= 1 && p_.top_k <= kCandidates);
 }
 
+bool Sampler::shortlist_may_cover() const {
+    if (p_.temperature <= 0 || p_.has_penalties()) return false;
+    return p_.min_p > 0.0 || (p_.top_k >= 1 && p_.top_k <= kShortlistSupport);
+}
+
+bool shortlist_covers(const SamplingParams &p, const float *v, const int32_t *id, int64_t m, int64_t n_valid,
+                      float preview_cutoff, float preview_margin) {
+    if (p.temperature <= 0 || p.has_penalties() || m < 1) return false;
+    if (p.min_p <= 0.0) return p.top_k >= 1 && p.top_k <= kShortlistSupport;
+    // The best four finite logits (the 4th is the reference: up to three of the best may get banned).
+    constexpr int kRef = 4;
+    float best[kRef];
+    std::fill(best, best + kRef, -std::numeric_limits<float>::infinity());
+    for (int64_t i = 0; i < m; ++i) {
+        if (id[i] < 0 || id[i] >= n_valid || !(v[i] > -std::numeric_limits<float>::infinity())) continue;
+        if (v[i] != v[i]) return false;  // NaN: let the full row report it
+        float x = v[i];
+        for (int k = 0; k < kRef; ++k)
+            if (x > best[k]) std::swap(x, best[k]);
+    }
+    const float ref = std::isfinite(best[kRef - 1]) ? best[kRef - 1] : best[0];
+    if (!std::isfinite(ref)) return false;
+    // Every token at or above ref + T ln(min_p) (with the candidate path's margin) can be drawn; count them.
+    const double cut = (double)ref + p.temperature * (std::log(p.min_p) - 1e-3);
+    // Reject if the Q4 preview cutoff sits too close to the min_p boundary (prevents preview tail misses).
+    if (std::isfinite(preview_cutoff) && preview_cutoff > -1e29f && (double)preview_cutoff + preview_margin >= cut)
+        return false;
+    int64_t support = 0;
+    for (int64_t i = 0; i < m; ++i)
+        if (id[i] >= 0 && id[i] < n_valid && (double)v[i] >= cut) ++support;
+    if (p.top_k > 0) support = std::min<int64_t>(support, p.top_k);
+    return support <= kShortlistSupport;
+}
+
 int32_t Sampler::sample(const LogitRows &l, int64_t r, float *out_margin) {
     STRIX_CHECK(r >= 0 && r < l.rows, "Sampler::sample: row ", r, " of ", l.rows);
     if (l.cands == 0) {
@@ -283,6 +317,23 @@ int32_t Sampler::sample(const LogitRows &l, int64_t r, float *out_margin) {
                     l.nan.size() == (size_t)l.rows,
                 "Sampler::sample: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " / ", l.nan.size(),
                 " for ", l.rows, " rows of ", l.cands);
+    if (l.shortlist) {  // an exact shortlist covering these params (checked by the backend): its truncated softmax
+        STRIX_CHECK(p_.temperature > 0 && !p_.has_penalties(), "Sampler::sample: shortlist rows for temperature ",
+                    p_.temperature, (p_.has_penalties() ? " with penalties" : ""));
+        STRIX_CHECK(!l.nan[(size_t)r], "Sampler::sample: NaN logit(s) in the row of ", n_valid_);
+        const float *v = l.cand_v.data() + r * l.cands;
+        const int32_t *id = l.cand_id.data() + r * l.cands;
+        if (out_margin) {
+            float a = -std::numeric_limits<float>::infinity(), b = a;
+            for (int64_t i = 0; i < l.cands; ++i)
+                if (id[i] >= 0 && id[i] < n_valid_) {
+                    if (v[i] > a) b = a, a = v[i];
+                    else if (v[i] > b) b = v[i];
+                }
+            *out_margin = a - b;
+        }
+        return draw_from(trunc_dist_from_cands(v, id, l.cands, p_.temperature));
+    }
     return sample_candidates(l.cand_v.data() + r * l.cands, l.cand_id.data() + r * l.cands, l.cands, l.nan[(size_t)r] != 0,
                              out_margin);
 }
@@ -393,17 +444,16 @@ int32_t Sampler::draw_from_candidates(int64_t k) {
     return cand_[(size_t)(keep - 1)].second;
 }
 
-// A candidate row's top-k/top-p truncated distribution at `temp`: filters padding/out-of-vocab entries and sorts
-// finite candidates descending (matching Sampler::sample) so guard(ban_tokens)/unsorted/padded rows stay exact.
+// A candidate row's top-k/top-p/min-p truncated distribution at `temp`: filters padding/out-of-vocab entries and
+// sorts finite candidates descending (matching Sampler::sample) so guard(ban_tokens)/unsorted/padded rows stay exact.
+// top_k 0 (or above the row) keeps every candidate: exact for a target p only when takes_candidates() (the callers'
+// contract), and always a valid proposal q.
 Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t *id, int64_t m, double temp,
                                                  bool apply_pen) const {
     STRIX_CHECK(temp > 0, "Sampler::trunc_dist_from_cands: temperature ", temp, ", expected > 0");
+    STRIX_CHECK(v != nullptr && id != nullptr && m >= 1, "Sampler::trunc_dist_from_cands: ", m, " candidates");
     const int64_t n = n_valid_;
-    STRIX_CHECK(p_.top_k >= 1 && p_.top_k <= kCandidates, "Sampler::trunc_dist_from_cands: top_k ", p_.top_k,
-                " needs 1..", kCandidates);
-    const int64_t k = std::min<int64_t>(p_.top_k, n);
-    STRIX_CHECK(m >= std::min<int64_t>(n, k), "Sampler::trunc_dist_from_cands: ", m, " candidates, expected >= ",
-                std::min<int64_t>(n, k));
+    const int64_t k = p_.top_k > 0 ? std::min<int64_t>(p_.top_k, n) : n;
 
     const bool do_pen = apply_pen && p_.has_penalties() && !gen_counts_.empty();
     std::vector<std::pair<float, int32_t>> valid;
@@ -472,8 +522,7 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
 int32_t Sampler::sample_draft_cands(const float *v, const int32_t *id, int64_t m, bool nan, double temp,
                                      TruncDist *q) {
     STRIX_CHECK(v != nullptr && id != nullptr && q != nullptr, "Sampler::sample_draft_cands: null argument");
-    STRIX_CHECK(takes_candidates(), "Sampler::sample_draft_cands: temperature ", p_.temperature, ", top_k ", p_.top_k,
-                " need the whole row (candidates serve greedy or top_k 1..", kCandidates, ")");
+    STRIX_CHECK(temp > 0, "Sampler::sample_draft_cands: draft temperature ", temp, ", expected > 0");
     const int64_t n = n_valid_;
     STRIX_CHECK(m >= std::min<int64_t>(n, kCandidates), "Sampler::sample_draft_cands: ", m, " candidates, expected >= ",
                 std::min<int64_t>(n, kCandidates));
@@ -504,16 +553,25 @@ double trunc_prob_of(const Sampler::TruncDist &dist, int32_t tok) {
 
 int32_t Sampler::verify_leviathan(const LogitRows &l, int64_t r, int32_t d, const TruncDist &q, TruncDist *out_p) {
     STRIX_CHECK(p_.temperature > 0, "Sampler::verify_leviathan: temperature ", p_.temperature, ", expected > 0");
-    STRIX_CHECK(takes_candidates(), "Sampler::verify_leviathan: top_k ", p_.top_k, " needs 1..", kCandidates);
-    STRIX_CHECK(l.cands != 0, "Sampler::verify_leviathan: candidate rows only (the full row has no truncated p here)");
     STRIX_CHECK(r >= 0 && r < l.rows, "Sampler::verify_leviathan: row ", r, " of ", l.rows);
-    STRIX_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size() &&
-                    l.nan.size() == (size_t)l.rows,
-                "Sampler::verify_leviathan: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " / ",
-                l.nan.size(), " for ", l.rows, " rows of ", l.cands);
-    STRIX_CHECK(!l.nan[(size_t)r], "Sampler::verify_leviathan: NaN logit(s) in row ", r);
-    const TruncDist p =
-        trunc_dist_from_cands(l.cand_v.data() + r * l.cands, l.cand_id.data() + r * l.cands, l.cands, p_.temperature);
+    TruncDist p;
+    if (l.cands == 0) {  // a full row: p over every token, any top_k / top_p / min_p / penalties
+        STRIX_CHECK(l.full.size() == (size_t)(l.rows * l.row) && l.row >= n_valid_, "Sampler::verify_leviathan: ",
+                    l.full.size(), " floats for ", l.rows, " rows of ", l.row, " (n_valid ", n_valid_, ")");
+        p = trunc_dist_row(penalized_row(l.full.data() + r * l.row, pen_buf_));
+    } else {
+        // Candidate rows hold all of p only when the params cut it to them (top_k 1..20, no penalties); every other
+        // request verifies on full rows (Engine asks for them whenever takes_candidates() is false).
+        STRIX_CHECK(takes_candidates() || l.shortlist, "Sampler::verify_leviathan: candidate rows for top_k ", p_.top_k,
+                    " (penalties ", p_.has_penalties() ? "on" : "off", ") - those params need full rows");
+        STRIX_CHECK(l.cand_v.size() == (size_t)(l.rows * l.cands) && l.cand_id.size() == l.cand_v.size() &&
+                        l.nan.size() == (size_t)l.rows,
+                    "Sampler::verify_leviathan: candidate arrays ", l.cand_v.size(), " / ", l.cand_id.size(), " / ",
+                    l.nan.size(), " for ", l.rows, " rows of ", l.cands);
+        STRIX_CHECK(!l.nan[(size_t)r], "Sampler::verify_leviathan: NaN logit(s) in row ", r);
+        p = trunc_dist_from_cands(l.cand_v.data() + r * l.cands, l.cand_id.data() + r * l.cands, l.cands,
+                                  p_.temperature);
+    }
     if (out_p) *out_p = p;
     const double pd = trunc_prob_of(p, d), qd = trunc_prob_of(q, d);
     STRIX_CHECK(qd > 0, "Sampler::verify_leviathan: draft token ", d, " has q = 0 (outside the proposal's support)");
@@ -551,9 +609,8 @@ int32_t Sampler::verify_leviathan(const LogitRows &l, int64_t r, int32_t d, cons
 float Sampler::draft_entropy_confidence(const float *v, const int32_t *id, int64_t m, bool nan) const {
     if (nan) return 0.0f;
     STRIX_CHECK(v != nullptr && id != nullptr, "Sampler::draft_entropy_confidence: null argument");
-    STRIX_CHECK(takes_candidates() && p_.temperature > 0.0,
-                "Sampler::draft_entropy_confidence: requires top_k 1..20 and temperature > 0");
-    if (p_.top_k <= 1 || n_valid_ <= 1) return 1.0f;
+    STRIX_CHECK(p_.temperature > 0.0, "Sampler::draft_entropy_confidence: requires temperature > 0");
+    if (p_.top_k == 1 || n_valid_ <= 1) return 1.0f;
     const TruncDist q = trunc_dist_from_cands(v, id, m, p_.temperature, /*apply_pen=*/false);
     double H = 0.0;
     for (double pr : q.p) {
@@ -618,71 +675,91 @@ int32_t Sampler::sample_large_k(const float *logits, int64_t k, float *out_margi
     return draw_from_candidates(k);
 }
 
-// top_k off: the softmax over the whole row, then only the part of the sorted order the draw needs - the top-p
-// nucleus, then the prefix holding the drawn mass. sorted_prefix sorts the tokens above a probability threshold and
-// lowers it until the prefix is covered: every token left out has a lower logit than every one taken, so the sorted
-// set is exactly the head of the full sort. A peaked row sorts a handful instead of all 248,320. Same distribution as sorting everything; only the order of summation (and so the last bits of the
-// normalizer) differs.
-int32_t Sampler::sample_all(const float *logits, float *out_margin) {
+// The truncated distribution over a full row: the tokens that can carry probability (min_p cuts below min_p x the top
+// exactly; otherwise everything within kTailNats of the top), the best top_k of them, then min-p, then the top-p
+// prefix - the order draw_from_candidates applies them in. Only the steps that need it sort: top_k off with top_p 1
+// keeps the scan's id order (a draw's distribution does not depend on it).
+Sampler::TruncDist Sampler::trunc_dist_row(const float *x) const {
     const int64_t n = n_valid_;
-    float top = -std::numeric_limits<float>::infinity(), second = top;
+    const double T = p_.temperature;
+    STRIX_CHECK(x != nullptr && T > 0, "Sampler::trunc_dist_row: temperature ", T, ", expected > 0");
+    float top = -std::numeric_limits<float>::infinity();
     bool nan = false;
     for (int64_t i = 0; i < n; ++i) {
-        const float v = logits[i];
+        const float v = x[i];
         nan |= v != v;
-        if (v > top) second = top, top = v;
-        else if (v > second) second = v;
+        top = v > top ? v : top;
     }
     STRIX_CHECK(!nan, "Sampler::sample: NaN logit(s) in the row of ", n);
     STRIX_CHECK(std::isfinite(top), "Sampler::sample: top logit is ", top);
-    if (out_margin) *out_margin = (n > 1) ? (top - second) : std::numeric_limits<float>::infinity();
-    probs_.resize((size_t)n);
-    const double t_top = top / p_.temperature;
-    double sum = 0;
-    for (int64_t i = 0; i < n; ++i) sum += probs_[(size_t)i] = std::exp(logits[i] / p_.temperature - t_top);
-    if (p_.min_p > 0.0) {
-        sum = 0;
-        for (int64_t i = 0; i < n; ++i) {
-            if (probs_[(size_t)i] < p_.min_p) probs_[(size_t)i] = 0.0;
-            else sum += probs_[(size_t)i];
-        }
-    }
+    // A logit prefilter with a margin; min_p is then checked on the probability itself, as the candidate path does.
+    double nats = kTailNats;
+    if (p_.min_p > 0.0) nats = std::min(nats, -std::log(p_.min_p));
+    const double lo = (double)top - T * (nats + 1e-3);
+    std::vector<std::pair<float, int32_t>> c;
+    for (int64_t i = 0; i < n; ++i)
+        if ((double)x[i] >= lo) c.emplace_back(x[i], (int32_t)i);
     const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
         return a.first != b.first ? a.first > b.first : a.second < b.second;
     };
-    // The shortest sorted prefix whose running sum (of f(prob)) makes done(acc) true; the whole row if none does.
-    auto sorted_prefix = [&](const auto &f, const auto &done) -> size_t {
-        for (double t = 0x1p-10;; t = t > 0x1p-80 ? t * 0x1p-10 : 0) {
-            cand_.clear();
-            for (int64_t i = 0; i < n; ++i)
-                if (t > 0 ? probs_[(size_t)i] >= t : probs_[(size_t)i] > 0.0)
-                    cand_.push_back({logits[i], (int32_t)i});
-            std::sort(cand_.begin(), cand_.end(), better);
-            double acc = 0;
-            for (size_t j = 0; j < cand_.size(); ++j) {
-                acc += f(probs_[(size_t)cand_[j].second]);
-                if (done(acc)) return j + 1;
-            }
-            if (t == 0) return cand_.size();
-        }
-    };
-    double kept = sum;
-    if (p_.top_p < 1) {
-        // Top-p: the smallest prefix whose probability reaches top_p (at least one token), then draw within it.
-        const size_t keep = sorted_prefix([&](double p) { return p / sum; }, [&](double acc) { return acc >= p_.top_p; });
-        kept = 0;
-        for (size_t j = 0; j < keep; ++j) kept += probs_[(size_t)cand_[j].second];
-        const double r = std::uniform_real_distribution<double>(0, kept)(rng_);
-        double acc = 0;
-        for (size_t j = 0; j < keep; ++j) {
-            acc += probs_[(size_t)cand_[j].second];
-            if (r < acc) return cand_[j].second;
-        }
-        return cand_[keep - 1].second;
+    if (p_.top_k > 0 && (size_t)p_.top_k < c.size()) {
+        std::partial_sort(c.begin(), c.begin() + p_.top_k, c.end(), better);
+        c.resize((size_t)p_.top_k);
+    } else if (p_.top_k > 0 || p_.top_p < 1) {
+        std::sort(c.begin(), c.end(), better);
     }
-    const double r = std::uniform_real_distribution<double>(0, kept)(rng_);
-    const size_t at = sorted_prefix([](double p) { return p; }, [&](double acc) { return r < acc; });
-    return cand_[at - 1].second;
+    const double t_top = (double)top / T;
+    TruncDist d;
+    d.id.reserve(c.size());
+    d.p.reserve(c.size());
+    double sum = 0;
+    for (const auto &[v, id] : c) {
+        const double pr = std::exp((double)v / T - t_top);  // relative to the top token (1.0)
+        if (p_.min_p > 0.0 && pr < p_.min_p) continue;
+        d.id.push_back(id);
+        d.p.push_back(pr);
+        sum += pr;
+    }
+    STRIX_CHECK(!d.id.empty() && sum > 0, "Sampler::trunc_dist_row: no token left at temperature ", T);
+    if (p_.top_p < 1) {  // sorted here: the smallest prefix reaching top_p (at least one token)
+        double acc = 0;
+        size_t keep = d.p.size();
+        for (size_t i = 0; i < d.p.size(); ++i) {
+            acc += d.p[i] / sum;
+            if (acc >= p_.top_p) {
+                keep = i + 1;
+                break;
+            }
+        }
+        d.id.resize(keep), d.p.resize(keep);
+        sum = 0;
+        for (double pr : d.p) sum += pr;
+    }
+    for (double &pr : d.p) pr /= sum;
+    return d;
+}
+
+int32_t Sampler::draw_from(const TruncDist &d) {
+    const double u = std::uniform_real_distribution<double>(0, 1)(rng_);
+    double acc = 0;
+    size_t last = 0;
+    for (size_t i = 0; i < d.p.size(); ++i) {
+        if (d.p[i] > 0.0) last = i;
+        acc += d.p[i];
+        if (u < acc) return d.id[i];
+    }
+    return d.id[last];
+}
+
+// top_k off: the full row's truncated distribution (trunc_dist_row - the same one verify_leviathan checks drafts
+// against), then one draw. Only tokens near the top are exponentiated: a peaked row touches a handful of the 248,320.
+int32_t Sampler::sample_all(const float *logits, float *out_margin) {
+    const int64_t n = n_valid_;
+    if (out_margin) {
+        const Top2 t = top2(logits, n);
+        *out_margin = (n > 1) ? (t.best_v - t.second_v) : std::numeric_limits<float>::infinity();
+    }
+    return draw_from(trunc_dist_row(logits));
 }
 
 TokenLogprob Sampler::compute_logprob(const LogitRows &l, int64_t r, int32_t chosen_id, int top_k) {

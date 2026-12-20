@@ -123,7 +123,8 @@ Among waiting prefills, the one with the fewest rows prefilled so far for its re
 | Key | Type | Options | Default | Description |
 | :--- | :---: | :---: | :---: | :--- |
 | `gdn-precision` | `Text` | `half-u`, `half`, `fast`, `exact` | `half-u` | Precision for GDN linear attention recurrent gates: `half-u` (FP16 inputs with FP32 accumulator via WMMA, U-path products as F16 hi + lo), `half` (one F16 product), `fast` (one BF16 product), or `exact` (BF16 hi + lo products). |
-| `attention-precision` | `Text` | `fast`, `exact` | `fast` | Precision for QSA windowed attention softmax and dot-product kernels: `fast` (P as one BF16 term, faster execution) or `exact` (P as BF16 hi + lo products). |
+| `gdp-precision` | `Text` | `half-u`, `half`, `exact` | `half-u` | Precision for Mistral 5 prefill GDP (Householder-3) layers: `half-u` (strip-MALL chunked WY/UT WMMA with F16 hi + lo on `U`/`PU`/`K~^T U`, ~1.62x faster than `exact`), `half` (single F16 WMMA, ~1.83x faster), or `exact` (sequential FP32 scan). |
+| `attention-precision` | `Text` | `fast`, `exact` | `fast` | Precision for QSA windowed attention and Mistral 5 DSA sparse attention prefill kernels: `fast` (QSA: P as one BF16 term; DSA: `Bc=128` register-K WMMA v2) or `exact` (QSA: P as BF16 hi + lo products; DSA: v1 kernel). |
 
 ---
 
@@ -159,6 +160,7 @@ Among waiting prefills, the one with the fewest rows prefilled so far for its re
 | Key | Type | Options | Default | Description |
 | :--- | :---: | :---: | :---: | :--- |
 | `ngram-cache-rows` | `Int` | `0` to `67108864` | `16777216` | Capacity of hot n-gram table LRU row cache in host RAM (16,777,216 rows, ~2.5 GiB on 35B / ~3.0 GiB on 125B for Q8 tables). Enables instant RAM-tier lookahead without NVMe disk latency. `0` disables row caching. |
+| `ngram-in-ram` | `OnOff` | `on`, `off` | `off` | Load the full PLE n-gram table into anonymous THP host RAM (`MAP_ANONYMOUS` + `MADV_HUGEPAGE` + best-effort `mlock`), protected from file page-cache eviction. Forces `ngram-cache-rows = 0` and fails startup fast if the table does not fit in available RAM. |
 
 ---
 
@@ -218,9 +220,10 @@ Used when a request omits `temperature`, `top_p`, or `top_k`. Explicit request f
 
 | Key | Type | Options | Default | Description |
 | :--- | :---: | :---: | :---: | :--- |
-| `temperature` | `Number` | `0.0` to `2.0` | `0.6` | Default sampling temperature (`0` = greedy). |
-| `top-p` | `Number` | `0.0001` to `1.0` | `0.95` | Default nucleus sampling `top_p`. |
-| `top-k` | `Int` | `0` to `1000000` | `20` | Default `top_k` (`0` = off; `1..20` enables GPU candidate reduction, `lm-head-2stage`, and Leviathan speculative MTP on sampled requests). |
+| `temperature` | `Number` | `0.0` to `2.0` | `0.6` | Default sampling temperature (`0` = greedy) when a request omits `temperature`. |
+| `top-p` | `Number` | `0.0001` to `1.0` | model's own | Default nucleus sampling `top_p`. Unset: `0.95` for Qwen, `1.0` for Mistral 5. |
+| `top-k` | `Int` | `0` to `1000000` | model's own | Default `top_k` (`0` = off). Unset: `20` for Qwen, `0` for Mistral 5. `1..20` lets the GPU hand back only each row's top candidates (with `lm-head-2stage`); other values verify on full logits rows. Leviathan speculative MTP works with any value. |
+| `min-p` | `Number` | `0.0` to `1.0` | model's own | Default `min_p` (`0` = off): tokens below `min_p` x the top token's probability are cut. Unset: `0` for Qwen, `0.005` for Mistral 5. |
 
 ---
 
@@ -243,6 +246,7 @@ tokenizer = /models/Qwen4-35B-A3B-faf/tokenizer.json
 temperature = 0.6
 top-p = 0.95
 top-k = 20
+min-p = 0
 model-id = qwen4-35b-a3b
 
 # --- HTTP & Concurrency ---
@@ -333,6 +337,7 @@ tokenizer = /models/Thinking-Cap-Qwen-3.8-FN-faf/tokenizer.json
 temperature = 0.6
 top-p = 0.95
 top-k = 20
+min-p = 0
 model-id = qwen3.8-flash-next
 
 # --- HTTP & Concurrency ---

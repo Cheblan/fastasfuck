@@ -74,6 +74,8 @@ inline double slot_evict_effective_idle(double idle_s, int64_t tokens, double he
 struct BackendStats {
     int64_t ngram_rows_requested = 0, ngram_rows_unique = 0, ngram_rows_cached = 0, ngram_rows_read = 0;
     int64_t ngram_rows_prefetched = 0, ngram_rows_deduped = 0;
+    int64_t ngram_in_ram = 0;
+    uint64_t ngram_resident_bytes = 0;
     int64_t ple_gathers = 0, ple_waits = 0, ple_prefetches = 0, ple_prefetch_skipped = 0;
     double ple_gather_seconds = 0, ple_wait_seconds = 0, ple_wait_max_seconds = 0, ple_prefetch_seconds = 0;
     // Vision tower (Qwen4ExpSession::vision_stats): images = tower forwards (one per image), the patch / merged-token
@@ -271,6 +273,9 @@ public:
         float v[kCands];
     };
     virtual bool supports_draft_cands() const { return false; }
+    // Whether forwards honor LogitMasks::shortlist (the 2-stage head's exact shortlist rows, full rows where it does
+    // not cover a request's params) - so non-top-k truncations (min_p) keep the cheap head.
+    virtual bool supports_shortlist() const { return false; }
     virtual MtpDraftCands forward_mtp_cands(int32_t token_id, int64_t step, float inv_T = 1.0f, int64_t n_valid = 0) {
         (void)token_id, (void)step, (void)inv_T, (void)n_valid;
         STRIX_CHECK(false, "LmBackend::forward_mtp_cands: this backend does not return draft candidate rows");
@@ -766,7 +771,7 @@ public:
             Static
         };
         enum class MtpSpec {
-            Auto,  // Leviathan speculative sampling whenever it applies (T > 0, top_k 1..20, backend has cands)
+            Auto,  // Leviathan speculative sampling whenever it applies (T > 0, backend has draft cands; any top_k/top_p/min_p)
             On,    // same as auto (kept for A/B: off vs on)
             Off    // argmax draft + exact-match verify (the pre-Leviathan path)
         };

@@ -64,25 +64,35 @@ MemoryPlan plan_memory(const MemoryPlanInput &in) {
     STRIX_CHECK(in.slots == 1 || in.slot_bytes > 0, "plan_memory: ", in.slots, " slots of 0 bytes each");
 
     MemoryPlan p;
-    p.row_cache_rows = in.row_cache_rows;
+    const uint64_t aligned_ngram =
+        in.ngram_in_ram ? ((in.ngram_table_bytes + (2ull << 20) - 1) & ~((2ull << 20) - 1)) : 0;
+    const uint64_t ngram_need = (in.ngram_in_ram && !in.ngram_table_preallocated) ? aligned_ngram : 0;
+    const int64_t effective_row_cache_rows = in.ngram_in_ram ? 0 : in.row_cache_rows;
+    p.row_cache_rows = effective_row_cache_rows;
     const uint64_t A = in.mem_available, F = kLowMemoryFloor;
     const uint64_t S = in.prompt_cache ? in.state_bytes(in.capacity) : 0;
     const uint64_t M = std::max(in.ram_margin, F);
-    const uint64_t row_cache = (uint64_t)in.row_cache_rows * in.row_cache_row_bytes;
-    p.need = in.prompt_cache ? M + S : F;
+    const uint64_t row_cache = (uint64_t)effective_row_cache_rows * in.row_cache_row_bytes;
+    p.need = (in.prompt_cache ? M + S : F) + ngram_need;
+    const std::string ngram_desc =
+        in.ngram_in_ram ? ", PLE table resident " + gib(aligned_ngram) + " (row-LRU 0)"
+                        : ", n-gram row cache " + gib(row_cache);
     const std::string measured = "MemAvailable " + gib(A) + " after loading (GPU buffers " + gib(in.gpu_bytes) +
                                  (in.slots > 1 ? " for " + std::to_string(in.slots) + " slots" : std::string()) +
-                                 ", n-gram row cache " + gib(row_cache) + ")";
-    const std::string rule = in.prompt_cache
-                                 ? "the prompt cache's RAM margin " + gib(M) + " + one state at full capacity (" +
-                                       fmt_n((long long)in.capacity) + " tokens) " + gib(S) + " = " + gib(p.need)
-                                 : "the floor " + gib(F) + " (no prompt cache)";
+                                 ngram_desc + ")";
+    const std::string base_rule = in.prompt_cache
+                                      ? "the prompt cache's RAM margin " + gib(M) + " + one state at full capacity (" +
+                                            fmt_n((long long)in.capacity) + " tokens) " + gib(S)
+                                      : "the floor " + gib(F) + " (no prompt cache)";
+    const std::string rule = ngram_need > 0
+                                 ? base_rule + " + resident PLE table " + gib(ngram_need) + " = " + gib(p.need)
+                                 : base_rule + " = " + gib(p.need);
     p.info.push_back("startup: memory: " + measured + "; needs " + rule +
                      (in.adapt ? " (low-memory adapt: short of it, the RAM caches are turned down)"
                                : " (low-memory fail: short of it, startup fails; adapt would start with the RAM "
                                  "caches turned down)"));
     if (A >= p.need) {
-        if (in.prompt_cache && A < M + 2 * S)
+        if (in.prompt_cache && A < M + 2 * S + ngram_need)
             p.info.push_back("startup: memory: room for one full-capacity state above the margin, not two: spare "
                              "buffers stay only while MemAvailable allows");
         return p;
@@ -90,6 +100,8 @@ MemoryPlan plan_memory(const MemoryPlanInput &in) {
 
     if (!in.adapt) {
         std::string fixes = "free memory (another process?), or change: ";
+        if (in.ngram_in_ram)
+            fixes += "ngram-in-ram = off (frees " + gib(aligned_ngram) + "), ";
         if (in.slots > 1) {  // fewer slots: each one's state back (its capacity is the same full one)
             const uint64_t short_by = p.need - A;
             const int64_t fewer = (int64_t)((short_by + in.slot_bytes - 1) / in.slot_bytes);
@@ -98,9 +110,9 @@ MemoryPlan plan_memory(const MemoryPlanInput &in) {
                          gib(in.slot_bytes) + "), ";
         }
         fixes += capacity_options(in);
-        if (in.row_cache_rows > in.row_cache_min_rows)
+        if (!in.ngram_in_ram && effective_row_cache_rows > in.row_cache_min_rows)
             fixes += ", ngram-cache-rows = " + std::to_string(in.row_cache_min_rows) + " (frees " +
-                     gib((uint64_t)(in.row_cache_rows - in.row_cache_min_rows) * in.row_cache_row_bytes) + ")";
+                     gib((uint64_t)(effective_row_cache_rows - in.row_cache_min_rows) * in.row_cache_row_bytes) + ")";
         if (in.prompt_cache && in.ram_margin > F)
             fixes += ", prompt-cache-ram-margin-gib = " + std::to_string(F >> 30) + " (the lowest that counts)";
         if (in.prompt_cache) fixes += ", prompt-cache-gib = 0 (no prompt cache)";
@@ -122,34 +134,38 @@ MemoryPlan plan_memory(const MemoryPlanInput &in) {
         p.warnings.push_back("WARNING: low memory (" + measured + "): prompt cache spare buffers and prefault off - each "
                              "export maps a fresh buffer (~0.2 s at 100-200k context instead of ~0.05). Back on with "
                              "more free memory or a lower slot-capacity; low-memory = fail refuses to start instead");
-        if (avail < M + S && in.ram_margin > F) {
-            // 2. The RAM tier: entries go to disk and leave RAM; an allocation keeps only the floor. (With the margin at
-            // the floor it would lower nothing - make_room_for already evicts before every export - and only lose the
-            // RAM resumes: skipped when the margin already sits at that floor - make_room_for then evicts down to it
-            // at every allocation anyway, so turning the tier off would change nothing but the log.)
+        if (avail < M + S + ngram_need && in.ram_margin > F) {
+            // 2. The RAM tier: entries go to disk and leave RAM; an allocation keeps only the floor.
             p.ram_tier_off = true;
             status.push_back("RAM tier off");
             p.warnings.push_back("WARNING: low memory: " + gib(avail) + " is short of " + rule +
                                  ": the prompt cache's RAM tier is off - every save goes to disk (within the write "
                                  "budget) and leaves RAM, other conversations resume from disk (the live one still "
                                  "from the GPU snapshot); allocations keep " + gib(F) + " free instead of the " +
-                                 gib(M) + " margin. Back on above " + gib(M + S) + " MemAvailable");
+                                 gib(M) + " margin. Back on above " + gib(M + S + ngram_need) + " MemAvailable");
         }
     }
-    const uint64_t want = in.prompt_cache ? F + S : F;  // what the plan now needs
-    if (avail < want && in.row_cache_rows > in.row_cache_min_rows) {
+    const uint64_t want = (in.prompt_cache ? F + S : F) + ngram_need;  // what the plan now needs
+    if (avail < want && !in.ngram_in_ram && effective_row_cache_rows > in.row_cache_min_rows) {
         // 3. The n-gram row cache, down to the default: rows come from the table file instead (SSD reads).
         const uint64_t short_by = want - avail;
-        const int64_t drop = std::min<int64_t>(in.row_cache_rows - in.row_cache_min_rows,
+        const int64_t drop = std::min<int64_t>(effective_row_cache_rows - in.row_cache_min_rows,
                                                (int64_t)((short_by + in.row_cache_row_bytes - 1) / in.row_cache_row_bytes));
-        p.row_cache_rows = in.row_cache_rows - drop;
+        p.row_cache_rows = effective_row_cache_rows - drop;
         const uint64_t freed = (uint64_t)drop * in.row_cache_row_bytes;
         avail += freed;
         status.push_back("row cache " + std::to_string(p.row_cache_rows) + " rows");
-        p.warnings.push_back("WARNING: low memory: the n-gram row cache shrunk from " + std::to_string(in.row_cache_rows) +
+        p.warnings.push_back("WARNING: low memory: the n-gram row cache shrunk from " + std::to_string(effective_row_cache_rows) +
                              " to " + std::to_string(p.row_cache_rows) + " rows (frees " + gib(freed) +
                              ") - more PLE rows read from the table file during prefill. Back with ngram-cache-rows "
                              "and more free memory");
+    }
+    if (in.ngram_in_ram && avail < want) {
+        p.refuse = true;
+        p.refusal = "not enough memory for ngram-in-ram = on: " + measured + ", short of " + rule + " by " +
+                    gib(want - avail) + ". To fit: ngram-in-ram = off (frees " + gib(aligned_ngram) + "), " +
+                    capacity_options(in);
+        return p;
     }
     if (in.prompt_cache && avail < F + S) {
         // 4. Saves past what fits above the floor are skipped (make_room_for refuses them).

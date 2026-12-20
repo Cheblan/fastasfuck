@@ -4,6 +4,7 @@
 #include "runtime/kv_session_helpers.hpp"
 #include "runtime/mtp_inputs.hpp"
 #include "runtime/ngram_table.hpp"
+#include "runtime/prefill_profile.hpp"
 
 #include "common/bf16.hpp"
 #include "common/hip_check.hpp"
@@ -80,7 +81,7 @@ void check_f16_attn_bound(const float *w_dev, int64_t D, float cos_sin_scale, co
 
 Qwen4ExpModel::Qwen4ExpModel(const std::string &weights, const std::string &ngram, Act act,
                              bool allow_truncated, int64_t ngram_cache_rows, float yarn_factor,
-                             WeightPlacement placement, const std::string &vision)
+                             WeightPlacement placement, const std::string &vision, bool ngram_in_ram)
     : act_(act) {
     STRIX_CHECK(act == Act::F32 || act == Act::BF16, "Qwen4ExpModel: unsupported activation dtype ", (int)act);
     STRIX_CHECK(std::isfinite(yarn_factor) && yarn_factor >= 1.0f && yarn_factor <= 8.0f, "Qwen4ExpModel: yarn_factor = ",
@@ -176,7 +177,7 @@ Qwen4ExpModel::Qwen4ExpModel(const std::string &weights, const std::string &ngra
             l.ple_norm_query = w_->f32(P + "norm_query.weight", {n4});
             l.ple_norm_conv = w_->f32(P + "norm_conv.weight", {n4});
             if (std::filesystem::is_regular_file(ngram)) {
-                auto table = std::make_unique<NgramTableRows>(ngram, ngram_cache_rows);
+                auto table = std::make_unique<NgramTableRows>(ngram, ngram_in_ram ? 0 : ngram_cache_rows, ngram_in_ram);
                 const std::string &want = f.meta("source_fingerprint"), &got = table->file().info().source_fingerprint;
                 STRIX_CHECK(got == want, "Qwen4ExpModel: n-gram table '", ngram, "' was converted from checkpoint ", got,
                             ", the weights '", weights, "' from ", want, " - convert both from the same checkpoint");
@@ -184,6 +185,8 @@ Qwen4ExpModel::Qwen4ExpModel(const std::string &weights, const std::string &ngra
             } else {
                 STRIX_CHECK(std::filesystem::is_directory(ngram), "Qwen4ExpModel: n-gram source '", ngram,
                             "' is neither an ngram.table file nor the HF checkpoint directory");
+                STRIX_CHECK(!ngram_in_ram, "Qwen4ExpModel: ngram-in-ram = on with the checkpoint directory '", ngram,
+                            "' as the n-gram source - only a table file supports resident RAM loading");
                 STRIX_CHECK(ngram_cache_rows == NgramTableRows::kDefaultCacheRows, "Qwen4ExpModel: ngram_cache_rows = ",
                             ngram_cache_rows, " with the checkpoint directory '", ngram,
                             "' as the n-gram source - only a table file has a row cache");
@@ -720,6 +723,9 @@ Qwen4ExpSession::Qwen4ExpSession(const Qwen4ExpModel &model, int64_t capacity, i
     if (prefill_math_ == PrefillMath::WmmaBf16 && M >= kWmmaMinTokens) {
         hc_ws_bytes_ = kernels::hc_wmma_workspace_bytes(M, D.H, D.r + D.H);
         hc_ws_ = DeviceBuffer<float>(hc_ws_bytes_ / 4, "hc mix partials");
+        const int64_t r_pad = (M + 15) & ~int64_t(15);
+        const int64_t max_k = std::max({D.d, D.ple_e, D.gz, D.hq * D.hd, D.inter});
+        x_packed_ = DeviceBuffer<uint16_t>((size_t)(r_pad * max_k), "packed activations");
     }
     if (const char *gm = std::getenv("FAF_GROUPED_MIN_T")) {
         grouped_min_t_ = std::max<int64_t>(2, std::atoi(gm));
@@ -2044,10 +2050,16 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     const bool wmma = prefill_math_ == PrefillMath::WmmaBf16;
     // Dense Q4 / Q8 projection: on the matrix units for large enough forwards when switched on; HT4 weights
     // run their own kernel (its decode/WMMA split, staged in ht4_sc_).
+    PrefillProfiler prof;
     auto lin_s = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act, hipStream_t st) {
+        const bool prof_lin = prof.enabled && st == stream_;
+        const size_t sp = prof_lin ? prof.push(PrefillProfiler::kDenseLin) : 0;
         if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, out_act, st);
+        else if (wmma && M >= kWmmaMinTokens && st == stream_ && x_packed_.size())
+            kernels::linear_qw_wmma_packed(x, x_packed_.get(), w, y, M, act, out_act, st);
         else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, out_act, st);
         else kernels::linear_qw(x, w, y, M, act, out_act, st);
+        if (prof_lin) prof.pop(sp);
     };
     auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act) {
         lin_s(x, w, y, M, out_act, stream_);
@@ -2213,6 +2225,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     // inv_ready: inv_ already holds X's inverse RMS (the preceding injection was hc_inject_inv). xb: the streams
     // to mix, x_ unless given (the MTP layer's mtp_x_).
     auto hc_mix = [&](const Qwen4ExpModel::Hc &hc, bool inject, bool inv_ready = false, uint8_t *xb = nullptr) {
+        PrefillSpanGuard pg(prof, PrefillProfiler::kHcMix);
         float *w_in = inject ? w_in_.get() : nullptr;
         uint8_t *X = xb ? xb : x_.get();
         STRIX_CHECK((hc.down.bits == 4 || hc.down.bits == 8) && (hc.up.bits == 4 || hc.up.bits == 8),
@@ -2243,6 +2256,47 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             kernels::hc_mix_up(h_.get(), hc.up.q8, X, hc.norm, inv_.get(), T, D.H, D.d, u_.get(), act, stream_);
         else
             kernels::hc_mix_up(h_.get(), hc.up.q4, X, hc.norm, inv_.get(), T, D.H, D.d, u_.get(), act, stream_);
+    };
+
+    // Back-to-back hc_inject_inv + hc_mix (+ optional router) in balanced ~1280-token strips so each x_strip
+    // written by hc_inject_inv stays resident in the 32 MiB MALL across hc_down and hc_up, and u_strip
+    // (5-6.25 MiB) stays hot in MALL across linear_bf16w_wmma(router) + moe_router (0-ULP).
+    auto hc_inject_and_mix = [&](const Qwen4ExpModel::Hc &hc, bool inject, const uint16_t *router_w = nullptr,
+                                 bool router_sep = false, uint32_t *l_router_err = nullptr) {
+        PrefillSpanGuard pg(prof, PrefillProfiler::kHcMix);
+        float *w_in = inject ? w_in_.get() : nullptr;
+        uint8_t *X = x_.get();
+        float *ws = hc_ws_.get();
+        const int64_t n_strips = (T + 1279) / 1280;
+        const int64_t strip_t = (((T + n_strips - 1) / n_strips) + 63) & ~63LL;
+        for (int64_t t0 = 0; t0 < T; t0 += strip_t) {
+            const int64_t tn = std::min(strip_t, T - t0);
+            uint8_t *xs = X + (size_t)(t0 * n4) * e;
+            uint8_t *ys = y_.get() + (size_t)(t0 * D.d) * e;
+            uint8_t *us = u_.get() + (size_t)(t0 * D.d) * e;
+            float *hs = h_.get() + (size_t)(t0 * D.r);
+            float *ws_in = w_in ? (w_in + (size_t)(t0 * D.H)) : nullptr;
+            float *invs = inv_.get() + (size_t)(t0 * D.H);
+            kernels::hc_inject_inv(xs, w_in_.get() + (size_t)(t0 * D.H), ys, tn, D.H, D.d, D.eps, invs, act, stream_);
+            if (hc.down.bits == 8)
+                kernels::hc_mix_down_wmma(xs, hc.down.q8, tn, D.H, D.d, D.r, inject, D.eps, hs, ws_in,
+                                          invs, ws, hc_ws_bytes_, act, stream_, true);
+            else
+                kernels::hc_mix_down_wmma(xs, hc.down.q4, tn, D.H, D.d, D.r, inject, D.eps, hs, ws_in,
+                                          invs, ws, hc_ws_bytes_, act, stream_, true);
+            if (hc.up.bits == 8)
+                kernels::hc_mix_up_wmma(hs, hc.up.q8, xs, hc.norm, invs, tn, D.H, D.d, us, act, stream_);
+            else
+                kernels::hc_mix_up_wmma(hs, hc.up.q4, xs, hc.norm, invs, tn, D.H, D.d, us, act, stream_);
+            if (router_w != nullptr) {
+                float *rl = router_logits_.get() + (size_t)(t0 * (D.experts + 1));
+                kernels::linear_bf16w_wmma(us, router_w, rl, tn, D.experts + 1, D.d, act, Act::F32, stream_);
+                kernels::moe_router(rl, D.experts + 1, tn, D.experts, D.top_k,
+                                    router_sep ? nullptr : rl + D.experts, D.experts + 1, (int32_t)D.experts,
+                                    route_ids_.get() + (size_t)(t0 * D.top_k),
+                                    route_coef_.get() + (size_t)(t0 * D.top_k), Act::F32, l_router_err, stream_);
+            }
+        }
     };
 
     // PLE rows for this forward: the ids advance each run's own n-gram history now; the rows come from
@@ -2318,6 +2372,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     };
     bool inv_ready = false;  // X changed since inv_ was computed (the embedding)
 
+    prof.begin("qwen4exp", T, stream_);
     // Embedding, written straight into all 4 streams (one launch over every run's rows). all_ids is pageable, not
     // pinned: a pinned buffer here would need an event gate before its next write (the gfx1151 pinned-reuse hazard).
     STRIX_HIP_CHECK(hipMemcpyAsync(ids_.get(), all_ids.data(), (size_t)T * 4, hipMemcpyHostToDevice, stream_),
@@ -2347,6 +2402,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 const int64_t ns =
                     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
                 ++ple_waits_, ple_wait_ns_ += ns;
+                prof.ple_wait_ms += (double)ns * 1e-6;
                 for (int64_t m = ple_wait_max_ns_.load(); ns > m && !ple_wait_max_ns_.compare_exchange_weak(m, ns);) {
                 }
                 for (Run &r : runs) {
@@ -2359,9 +2415,12 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 (void)rows_at, (void)stage;
             };
             join_wait(ple_ready, T, nullptr);
-            STRIX_HIP_CHECK(hipMemcpyAsync(ple_e_.get(), ple_host_[ple_buf].get(), (size_t)(T * D.ple_e) * e,
-                                           hipMemcpyHostToDevice, stream_),
-                            "uploading PLE rows");
+            {
+                PrefillSpanGuard pg(prof, PrefillProfiler::kPleH2D);
+                STRIX_HIP_CHECK(hipMemcpyAsync(ple_e_.get(), ple_host_[ple_buf].get(), (size_t)(T * D.ple_e) * e,
+                                               hipMemcpyHostToDevice, stream_),
+                                "uploading PLE rows");
+            }
             // The next forward's rows (set_lookahead) into the other buffer, during this forward's GPU work: that
             // buffer's last upload was in an earlier forward, which ended with a stream sync. The
             // look-ahead is the single-sequence serving path (the engine's); a multi-run batch drops the hint.
@@ -2383,18 +2442,21 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             // The gate + conv per run: its rows out of the shared projection, its own conv state, and its own
             // history window slice [S state rows][its rows] of ple_hist_buf_ (the gate kernel writes the state
             // rows itself; windows are laid end to end - S + run 0's rows, then S + run 1's, ...).
-            const int64_t ple_S = (D.ple_taps - 1) * D.ple_dil;
-            int64_t wbase = 0;
-            for (Run &r : runs) {
-                const kernels::PleShape sh{r.Tr, D.H, D.d, D.ple_taps, D.ple_dil, D.ple_ld};
-                uint8_t *hist_w = ple_hist_buf_.get() + (size_t)(wbase * n4) * e;
-                kernels::ple_gate(ple_kv_.get() + (size_t)(r.base * D.ple_ld) * e, x_.get() + (size_t)(r.base * n4) * e,
-                                  l.ple_norm_key, l.ple_norm_query, l.ple_norm_conv, r.sq->ple_state.get(), sh, D.eps,
-                                  hist_w, ple_sigma_.get() + (size_t)(r.base * D.H), act, stream_);
-                kernels::ple_conv(hist_w, ple_sigma_.get() + (size_t)(r.base * D.H),
-                                  ple_kv_.get() + (size_t)(r.base * D.ple_ld) * e, l.ple_conv, sh,
-                                  x_.get() + (size_t)(r.base * n4) * e, r.sq->ple_state.get(), act, stream_);
-                wbase += ple_S + r.Tr;
+            {
+                PrefillSpanGuard pg(prof, PrefillProfiler::kPleOps);
+                const int64_t ple_S = (D.ple_taps - 1) * D.ple_dil;
+                int64_t wbase = 0;
+                for (Run &r : runs) {
+                    const kernels::PleShape sh{r.Tr, D.H, D.d, D.ple_taps, D.ple_dil, D.ple_ld};
+                    uint8_t *hist_w = ple_hist_buf_.get() + (size_t)(wbase * n4) * e;
+                    kernels::ple_gate(ple_kv_.get() + (size_t)(r.base * D.ple_ld) * e, x_.get() + (size_t)(r.base * n4) * e,
+                                      l.ple_norm_key, l.ple_norm_query, l.ple_norm_conv, r.sq->ple_state.get(), sh, D.eps,
+                                      hist_w, ple_sigma_.get() + (size_t)(r.base * D.H), act, stream_);
+                    kernels::ple_conv(hist_w, ple_sigma_.get() + (size_t)(r.base * D.H),
+                                      ple_kv_.get() + (size_t)(r.base * D.ple_ld) * e, l.ple_conv, sh,
+                                      x_.get() + (size_t)(r.base * n4) * e, r.sq->ple_state.get(), act, stream_);
+                    wbase += ple_S + r.Tr;
+                }
             }
             show(L + "ple_out", x_.get(), n4, pt);
         }
@@ -2494,6 +2556,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                     }
                 }
             } else {
+                PrefillSpanGuard pg(prof, PrefillProfiler::kGdn);
                 bool all_fused_wmma = (act == Act::BF16 && wmma);
                 for (const Run &r : runs)
                     if (r.Tr < kWmmaMinTokens) all_fused_wmma = false;
@@ -2546,7 +2609,8 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             lin(u_.get(), l.qkv, proj_.get(), T, act);
             const int ai = attn_idx_[(size_t)i];
             const int64_t page_stride = (int64_t)kv_pool_->page_bytes();
-            for (const Run &r : runs) {
+            {
+                for (const Run &r : runs) {
                 Qwen4ExpSeqState &sq = *r.sq;
                 const int32_t *bt = sq.d_block_table.get();
                 uint8_t *kc = !q8 ? kv_pool_->attn_k_base(ai) : nullptr,
@@ -2561,49 +2625,53 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 const int64_t kv_ps = q8 ? 0 : page_stride;
                 const int64_t kv_pos0 = q8 ? 0 : r.p;
                 const bool qsa_layer = r.p + r.Tr > D.dense_key_limit();
-                kernels::NormRopeJob nr[5] = {
-                    {at(proj_, r.base * D.astride), D.astride, 2 * hd, at(proj_, r.base * D.astride), D.astride,
-                     2 * hd, D.hq, hd, l.q_norm},
-                    {at(proj_, r.base * D.astride + D.hq * 2 * hd), D.astride, hd, k_out, kv_ts, hd, D.hkv, hd,
-                     l.k_norm, kv_bt, kv_ps, kv_pos0},
-                    {at(proj_, r.base * D.astride + D.hq * 2 * hd + D.hkv * hd), D.astride, hd, v_out, kv_ts, hd,
-                     D.hkv, hd, nullptr, kv_bt, kv_ps, kv_pos0},
-                    {at(proj_, r.base * D.astride + D.idx_col), D.astride, D.idx_d,
-                     at(proj_, r.base * D.astride + D.idx_col), D.astride, D.idx_d, D.idx_h, D.idx_d,
-                     l.idx_q_norm}};
-                int njobs = 3;
-                if (qsa_layer) ++njobs;
-                else nr[3] = {};
-                if (sq.gdn_to_spare && r.Tr > 1)
-                    nr[njobs++] = {at(proj_, r.base * D.astride + D.idx_col + D.idx_h * D.idx_d), D.astride, D.idx_d,
-                                   sq.verify_in[(size_t)i].get(), D.idx_d, D.idx_d, 1, D.idx_d, nullptr};
-                kernels::qk_norm_rope_jobs(nr, njobs, r.Tr, D.eps, D.rot, r.rope0, m_.inv_freq(), act, stream_,
-                                           m_.rope_scale(), mk_jobs_);
+                kernels::Kv8View kv8;
                 uint8_t *bk_base = kv_pool_->attn_bk_base(ai);
-                kernels::qsa_block_keys(at(proj_, r.base * D.astride + D.idx_col + D.idx_h * D.idx_d), D.astride,
-                                        r.Tr, r.p, r.p % kernels::kQsaBlock ? sq.tail[sq.tail_cur][(size_t)i].get() : nullptr,
-                                        sq.tail[1 - sq.tail_cur][(size_t)i].get(), D.idx_d, l.idx_k_norm, D.eps,
-                                        m_.inv_freq(), D.rot, bk_base, kKvPageQsaBlocks, act, stream_,
-                                        m_.rope_scale(), mk_block_, sq.rope_delta, bt, page_stride);
+                {
+                    PrefillSpanGuard pg(prof, PrefillProfiler::kKvWrite);
+                    kernels::NormRopeJob nr[5] = {
+                        {at(proj_, r.base * D.astride), D.astride, 2 * hd, at(proj_, r.base * D.astride), D.astride,
+                         2 * hd, D.hq, hd, l.q_norm},
+                        {at(proj_, r.base * D.astride + D.hq * 2 * hd), D.astride, hd, k_out, kv_ts, hd, D.hkv, hd,
+                         l.k_norm, kv_bt, kv_ps, kv_pos0},
+                        {at(proj_, r.base * D.astride + D.hq * 2 * hd + D.hkv * hd), D.astride, hd, v_out, kv_ts, hd,
+                         D.hkv, hd, nullptr, kv_bt, kv_ps, kv_pos0},
+                        {at(proj_, r.base * D.astride + D.idx_col), D.astride, D.idx_d,
+                         at(proj_, r.base * D.astride + D.idx_col), D.astride, D.idx_d, D.idx_h, D.idx_d,
+                         l.idx_q_norm}};
+                    int njobs = 3;
+                    if (qsa_layer) ++njobs;
+                    else nr[3] = {};
+                    if (sq.gdn_to_spare && r.Tr > 1)
+                        nr[njobs++] = {at(proj_, r.base * D.astride + D.idx_col + D.idx_h * D.idx_d), D.astride, D.idx_d,
+                                       sq.verify_in[(size_t)i].get(), D.idx_d, D.idx_d, 1, D.idx_d, nullptr};
+                    kernels::qk_norm_rope_jobs(nr, njobs, r.Tr, D.eps, D.rot, r.rope0, m_.inv_freq(), act, stream_,
+                                               m_.rope_scale(), mk_jobs_);
+                    kernels::qsa_block_keys(at(proj_, r.base * D.astride + D.idx_col + D.idx_h * D.idx_d), D.astride,
+                                            r.Tr, r.p, r.p % kernels::kQsaBlock ? sq.tail[sq.tail_cur][(size_t)i].get() : nullptr,
+                                            sq.tail[1 - sq.tail_cur][(size_t)i].get(), D.idx_d, l.idx_k_norm, D.eps,
+                                            m_.inv_freq(), D.rot, bk_base, kKvPageQsaBlocks, act, stream_,
+                                            m_.rope_scale(), mk_block_, sq.rope_delta, bt, page_stride);
+                    if (q8) {
+                        const size_t li = (size_t)i;
+                        uint8_t *kv_base = kv_pool_->attn_kv_base(ai);
+                        kernels::kv8_commit(k_out, v_out, kv_ts, r.Tr, r.p,
+                                            r.p % kernels::kKv8Group ? sq.kv8_tail[sq.tail_cur][li].get() : nullptr,
+                                            sq.kv8_tail[1 - sq.tail_cur][li].get(), kv_base, kKvPageSize, W, act,
+                                            kv8_err_.get() + li * 3, stream_, bt, page_stride);
+                        kv8 = {kv_base, kKvPageSize, W,
+                               r.p % kernels::kKv8Group ? sq.kv8_tail[sq.tail_cur][li].get() : nullptr, k_out, v_out, kv_ts,
+                               r.p, nullptr, nullptr, 0, bt, page_stride};
+                    }
+                }
                 const kernels::AttentionShape as{r.Tr, r.p, D.hq, D.hkv, hd, D.astride, 2 * hd};
                 const float scale = 1.0f / std::sqrt((float)hd);
-                kernels::Kv8View kv8;
-                if (q8) {
-                    const size_t li = (size_t)i;
-                    uint8_t *kv_base = kv_pool_->attn_kv_base(ai);
-                    kernels::kv8_commit(k_out, v_out, kv_ts, r.Tr, r.p,
-                                        r.p % kernels::kKv8Group ? sq.kv8_tail[sq.tail_cur][li].get() : nullptr,
-                                        sq.kv8_tail[1 - sq.tail_cur][li].get(), kv_base, kKvPageSize, W, act,
-                                        kv8_err_.get() + li * 3, stream_, bt, page_stride);
-                    kv8 = {kv_base, kKvPageSize, W,
-                           r.p % kernels::kKv8Group ? sq.kv8_tail[sq.tail_cur][li].get() : nullptr, k_out, v_out, kv_ts,
-                           r.p, nullptr, nullptr, 0, bt, page_stride};
-                }
                 uint8_t *q_r = at(proj_, r.base * D.astride), *core_r = core_.get() + (size_t)(r.base * D.hq * hd) * e;
                 const bool wmma_attn = wmma && act == Act::BF16 && r.Tr >= kWmmaAttnMinTokens;
                 const auto stage_kv8 = [&](int64_t keys_per_query) {
                     const int64_t rows = kernels::kv8_exact_from(r.p + r.Tr - 1);
                     if (!(wmma_attn && q8 && rows > 0 && kv8_stage_pays(r.Tr, keys_per_query, rows))) return;
+                    PrefillSpanGuard pg(prof, PrefillProfiler::kKvDequant);
                     STRIX_CHECK(kv8_stage_.size() >= (size_t)(2 * kv8_cap_ * W) * 2, "Qwen4ExpSession::forward: ",
                                 "8-bit staging buffer of ", kv8_stage_.size(), " bytes for a ", r.Tr, "-token forward");
                     uint8_t *sk = kv8_stage_.get(), *sv = sk + (size_t)(kv8_cap_ * W) * 2;
@@ -2613,6 +2681,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 };
                 if (!qsa_layer) {
                     stage_kv8(r.p + r.Tr);  // a dense query reads every row up to its own
+                    PrefillSpanGuard pg(prof, PrefillProfiler::kFlashAttn);
                     if (wmma_attn && q8)
                         kernels::attention_wmma(q_r, q_r + (size_t)hd * e, kv8, as, scale, core_r, attn_ws_.get(),
                                                 attn_ws_bytes_, act, stream_, precision_.attention);
@@ -2629,21 +2698,25 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                 } else {
                     const int64_t qsa_k = D.qsa_budget / kernels::kQsaBlock;
                     const int64_t qsa_tile = std::min<int64_t>(max_tokens_, 1024);
-                    for (int64_t off = 0; off < r.Tr; off += qsa_tile) {
-                        const int64_t tile_t = std::min<int64_t>(r.Tr - off, qsa_tile);
-                        const int64_t tile_ld = std::min<int64_t>(cap_blocks_, std::max<int64_t>(16, ((r.p + off + tile_t) / kernels::kQsaBlock + 15) & ~15));
-                        void *tile_q = at(proj_, (r.base + off) * D.astride + D.idx_col);
-                        kernels::qsa_scores(tile_q, D.astride, D.idx_d, tile_t, r.p + off, D.idx_h, D.idx_d,
-                                            bk_base, kKvPageQsaBlocks, qsa_scores_.get(), tile_ld, act, stream_,
-                                            kernels::ScoresPath::Auto, bt, page_stride);
-                        kernels::qsa_topk(qsa_scores_.get(), tile_ld, tile_t, r.p + off, qsa_k,
-                                          qsa_sel_.get() + (size_t)((r.base + off) * qsa_k),
-                                          qsa_nsel_.get() + r.base + off,
-                                          qsa_topk_ws_.get(), qsa_topk_ws_bytes_, stream_);
+                    {
+                        PrefillSpanGuard pg(prof, PrefillProfiler::kIdxTopk);
+                        for (int64_t off = 0; off < r.Tr; off += qsa_tile) {
+                            const int64_t tile_t = std::min<int64_t>(r.Tr - off, qsa_tile);
+                            const int64_t tile_ld = std::min<int64_t>(cap_blocks_, std::max<int64_t>(16, ((r.p + off + tile_t) / kernels::kQsaBlock + 15) & ~15));
+                            void *tile_q = at(proj_, (r.base + off) * D.astride + D.idx_col);
+                            kernels::qsa_scores(tile_q, D.astride, D.idx_d, tile_t, r.p + off, D.idx_h, D.idx_d,
+                                                bk_base, kKvPageQsaBlocks, qsa_scores_.get(), tile_ld, act, stream_,
+                                                kernels::ScoresPath::Auto, bt, page_stride);
+                            kernels::qsa_topk(qsa_scores_.get(), tile_ld, tile_t, r.p + off, qsa_k,
+                                              qsa_sel_.get() + (size_t)((r.base + off) * qsa_k),
+                                              qsa_nsel_.get() + r.base + off,
+                                              qsa_topk_ws_.get(), qsa_topk_ws_bytes_, stream_);
+                        }
                     }
                     show(L + "qsa_sel", qsa_sel_.get() + (size_t)(r.base * qsa_k), qsa_k, ProbeType::I32);
                     show(L + "qsa_nsel", qsa_nsel_.get() + r.base, 1, ProbeType::I32);
                     stage_kv8(std::min<int64_t>(D.qsa_budget, r.p + r.Tr));
+                    PrefillSpanGuard pg(prof, PrefillProfiler::kFlashAttn);
                     uint32_t *const l_attn_err = attn_err_.get() + (size_t)i * 3;
                     if (wmma_attn && q8)
                         kernels::attention_gathered_wmma(q_r, q_r + (size_t)hd * e, kv8, as,
@@ -2668,16 +2741,25 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                                                     act, stream_, bt, page_stride);
                 }
             }
+            }
             show(L + "attn_core", core_.get(), D.hq * D.hd, pt);
             lin(core_.get(), l.o_proj, y_.get(), T, act);
         }
         if (ablit_ && ablit_->attn_w[(size_t)i] != 0.0f)
             kernels::ablit_project(y_.get(), ablit_->r.get(), ablit_->attn_w[(size_t)i], T, D.d, act, stream_);
         show(L + "mixer", y_.get(), D.d, pt);
-        inv_ready = inject_y();
-
-        STRIX_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
-        hc_mix(l.hc_mlp, true, inv_ready);
+        uint32_t *const l_router_err = router_err_.get() + (size_t)i * 3;
+        uint32_t *const l_expert_err = expert_err_.get() + (size_t)i * 3;
+        const bool fused_strip_router = fuse_inv && wmma && T >= 2048;
+        if (fused_strip_router) {
+            STRIX_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
+            hc_inject_and_mix(l.hc_mlp, true, l.router, sep, l_router_err);
+            inv_ready = true;
+        } else {
+            inv_ready = inject_y();
+            STRIX_TRACE_SET(stage, "L" + std::to_string(i) + " moe");
+            hc_mix(l.hc_mlp, true, inv_ready);
+        }
         show(L + "mlp_in", u_.get(), D.d, pt);
         show(L + "mlp_w_in", w_in_.get(), D.H, ProbeType::F32);
         const float mlp_w = ablit_ ? ablit_->mlp_w[(size_t)i] : 0.0f;
@@ -2699,15 +2781,16 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         }
         // Router: logits FP32, 512 routed + the shared gate in one [T, 513] output; prefill-sized
         // forwards on the matrix units (exact BF16 products, FP32 sums - only the summation order differs).
-        uint32_t *const l_router_err = router_err_.get() + (size_t)i * 3;
-        uint32_t *const l_expert_err = expert_err_.get() + (size_t)i * 3;
-        if ((!wmma || T < kWmmaMinTokens) && !probe && act == Act::BF16 && T <= 8 && D.d % 8 == 0 &&
+        if (fused_strip_router) {
+            show(L + "router_logits", router_logits_.get(), D.experts + 1, ProbeType::F32);
+        } else if ((!wmma || T < kWmmaMinTokens) && !probe && act == Act::BF16 && T <= 8 && D.d % 8 == 0 &&
             D.experts <= 512) {
             kernels::linear_bf16w_moe_router(
                 reinterpret_cast<const uint16_t *>(u_.get()), l.router, router_logits_.get(), T, D.experts, D.d,
                 D.top_k, !sep, (int32_t)D.experts, route_ids_.get(), route_coef_.get(), l_router_err,
                 router_done_.get(), stream_);
         } else {
+            PrefillSpanGuard pg(prof, PrefillProfiler::kRouter);
             if (wmma && T >= kWmmaMinTokens)
                 kernels::linear_bf16w_wmma(u_.get(), l.router, router_logits_.get(), T, D.experts + 1, D.d, act,
                                            Act::F32, stream_);
@@ -2751,6 +2834,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         };
         bool h_f16 = false;
         if (T >= grouped_min_t_) {
+            PrefillSpanGuard pg(prof, PrefillProfiler::kMoeGrouped);
             // Q4, Q5 and Q8 experts on the matrix units take F16 (with fused SwiGLU and h_f16).
             kernels::moe_group_routes(route_ids_.get(), T, A, Estack, group_ws_.get(), group_ws_bytes_,
                                       l_expert_err, stream_);
@@ -2936,6 +3020,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                             "MTP previous streams");
         }
     }
+    prof.end_and_report();
     std::vector<float> logits = cands ? read_back(0, "", n_logits) : read_back((size_t)(n_logits * D.vocab), "");
     for (Run &r : runs) r.sq->pos += r.Tr, r.sq->verify_carry = 0;  // the run's rows consumed its carried token
     for (Run &r : runs) r.sq->mtp_chain_step = -1;

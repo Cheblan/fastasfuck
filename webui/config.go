@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +15,10 @@ import (
 const maxScanDirs = 16
 
 type webuiConfig struct {
-	SetupDone bool     `json:"setup_done"`
-	ScanDirs  []string `json:"scan_dirs"`
+	SetupDone  bool     `json:"setup_done"`
+	ScanDirs   []string `json:"scan_dirs"`
+	ListenHost string   `json:"listen_host,omitempty"`
+	ListenPort int      `json:"listen_port,omitempty"`
 }
 
 type scanDirInfo struct {
@@ -26,13 +29,18 @@ type scanDirInfo struct {
 }
 
 type webuiConfigResponse struct {
-	SetupDone       bool          `json:"setup_done"`
-	ScanDirs        []string      `json:"scan_dirs"`
-	ScanDirStatus   []scanDirInfo `json:"scan_dir_status"`
-	DefaultScanDirs []string      `json:"default_scan_dirs"`
-	Runtime         string        `json:"runtime"`
-	Target          string        `json:"target"`
-	ProfilesDir     string        `json:"profiles_dir"`
+	SetupDone        bool          `json:"setup_done"`
+	ScanDirs         []string      `json:"scan_dirs"`
+	ScanDirStatus    []scanDirInfo `json:"scan_dir_status"`
+	DefaultScanDirs  []string      `json:"default_scan_dirs"`
+	ListenHost       string        `json:"listen_host"`
+	ListenPort       int           `json:"listen_port"`
+	ActiveListenHost string        `json:"active_listen_host"`
+	ActiveListenPort int           `json:"active_listen_port"`
+	RestartRequired  bool          `json:"restart_required"`
+	Runtime          string        `json:"runtime"`
+	Target           string        `json:"target"`
+	ProfilesDir      string        `json:"profiles_dir"`
 }
 
 func (a *app) webuiConfigPath() string {
@@ -144,19 +152,60 @@ func inspectScanDir(root string) scanDirInfo {
 	return info
 }
 
+func cleanListenHost(raw string) (string, error) {
+	h := strings.TrimSpace(raw)
+	if h == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(h, " \t\r\n/") {
+		return "", fail(400, "invalid listen address %q", h)
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.String(), nil
+	}
+	if strings.EqualFold(h, "localhost") {
+		return "localhost", nil
+	}
+	return "", fail(400, "listen address must be an IP address (e.g. 0.0.0.0 or 127.0.0.1) or localhost")
+}
+
+func cleanListenPort(port int) (int, error) {
+	if port == 0 {
+		return 0, nil
+	}
+	if port < 1 || port > 65535 {
+		return 0, fail(400, "listen port must be between 1 and 65535 (or 0 to use startup default)")
+	}
+	return port, nil
+}
+
 func (a *app) buildWebuiConfigResponse(cfg webuiConfig) webuiConfigResponse {
 	statuses := make([]scanDirInfo, 0, len(cfg.ScanDirs))
 	for _, d := range cfg.ScanDirs {
 		statuses = append(statuses, inspectScanDir(d))
 	}
+	effHost := cfg.ListenHost
+	if effHost == "" {
+		effHost = a.listenHost
+	}
+	effPort := cfg.ListenPort
+	if effPort == 0 {
+		effPort = a.listenPort
+	}
+	restart := (a.listenHost != "" && effHost != a.listenHost) || (a.listenPort > 0 && effPort != a.listenPort)
 	return webuiConfigResponse{
-		SetupDone:       cfg.SetupDone,
-		ScanDirs:        slices.Clone(cfg.ScanDirs),
-		ScanDirStatus:   statuses,
-		DefaultScanDirs: a.defaultScanDirs(),
-		Runtime:         a.rt.kind(),
-		Target:          a.rt.target(),
-		ProfilesDir:     a.dir,
+		SetupDone:        cfg.SetupDone,
+		ScanDirs:         slices.Clone(cfg.ScanDirs),
+		ScanDirStatus:    statuses,
+		DefaultScanDirs:  a.defaultScanDirs(),
+		ListenHost:       cfg.ListenHost,
+		ListenPort:       cfg.ListenPort,
+		ActiveListenHost: a.listenHost,
+		ActiveListenPort: a.listenPort,
+		RestartRequired:  restart,
+		Runtime:          a.rt.kind(),
+		Target:           a.rt.target(),
+		ProfilesDir:      a.dir,
 	}
 }
 
@@ -164,7 +213,7 @@ func (a *app) webuiConfigResponse() webuiConfigResponse {
 	return a.buildWebuiConfigResponse(a.loadWebuiConfig())
 }
 
-func (a *app) saveWebuiConfig(setupDone *bool, scanDirs *[]string) (webuiConfigResponse, error) {
+func (a *app) saveWebuiConfig(setupDone *bool, scanDirs *[]string, listenHost *string, listenPort *int) (webuiConfigResponse, error) {
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 
@@ -175,6 +224,20 @@ func (a *app) saveWebuiConfig(setupDone *bool, scanDirs *[]string) (webuiConfigR
 			return webuiConfigResponse{}, err
 		}
 		cfg.ScanDirs = cleaned
+	}
+	if listenHost != nil {
+		cleaned, err := cleanListenHost(*listenHost)
+		if err != nil {
+			return webuiConfigResponse{}, err
+		}
+		cfg.ListenHost = cleaned
+	}
+	if listenPort != nil {
+		cleaned, err := cleanListenPort(*listenPort)
+		if err != nil {
+			return webuiConfigResponse{}, err
+		}
+		cfg.ListenPort = cleaned
 	}
 	if setupDone != nil {
 		cfg.SetupDone = *setupDone

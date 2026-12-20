@@ -106,6 +106,10 @@ BackendStats QwenSessionBackend<Traits>::backend_stats() const {
     const typename Traits::Session::VisionStats v = session_->vision_stats();
     s.vision_images = v.images, s.vision_patches = v.patches, s.vision_merged_tokens = v.merged_tokens;
     s.vision_tower_seconds = v.tower_seconds, s.vision_tower_max_seconds = v.tower_max_seconds;
+    if (const NgramTableRows *t = ngram_table()) {
+        s.ngram_in_ram = t->in_ram() ? 1 : 0;
+        s.ngram_resident_bytes = t->resident_bytes();
+    }
     return s;
 }
 
@@ -191,7 +195,14 @@ std::string QwenSessionBackend<Traits>::describe() const {
            (ablit_.has_value() ? ", uncensor" : "") +
            (model_.has_vision() ? ", vision tower on" : "") + [&] {
                const NgramTableRows *t = ngram_table();
-               return t ? ", n-gram row cache " + std::to_string(t->cache_rows()) + " rows" : std::string();
+               if (!t) return std::string();
+               if (t->in_ram()) {
+                   char b[64];
+                   std::snprintf(b, sizeof b, ", PLE table resident %.2f GiB",
+                                 (double)t->resident_bytes() / (double)(1ull << 30));
+                   return std::string(b);
+               }
+               return ", n-gram row cache " + std::to_string(t->cache_rows()) + " rows";
            }();
 }
 

@@ -546,6 +546,7 @@ __global__ void __launch_bounds__(256, 2) HT4_CUMODE
                     if constexpr (FusedClampedRelu2Rot) {
                         auto act_fn = [&](float x) {
                             x = ht4_as_stored<Bf16Act>(x);
+                            if (x <= 0.0f) return 0.0f;
                             const float c = clamp_scale * tanhf(x / clamp_scale);
                             const float r = fmaxf(0.0f, c);
                             return ht4_as_stored<Bf16Act>(r * r);

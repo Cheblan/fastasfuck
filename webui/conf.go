@@ -48,6 +48,7 @@ var (
 		"prompt-cache":        {"on", "ram", "off"},
 		"low-memory":          {"adapt", "fail"},
 		"gdn-precision":       {"exact", "half-u", "half", "fast"},
+		"gdp-precision":       {"exact", "half-u", "half"},
 		"attention-precision": {"exact", "fast"},
 		"kv-cache":            {"bf16", "q8"},
 		"mtp-gate-rule":       {"cost", "margin"},

@@ -157,6 +157,141 @@ std::vector<int32_t> ids_from(int64_t n, int32_t base) {
     return id;
 }
 
+// Independent oracle over a FULL row (any top_k / top_p / min_p): softmax over every finite logit at T, sort, the best
+// top_k (0 = all), min_p relative to the top token, then the top-p prefix, renormalized. Penalties: applied by the
+// caller to `x` before (the oracle sees the row the sampler draws from).
+Dist oracle_full(const std::vector<float> &x, double temp, int64_t top_k, double top_p, double min_p) {
+    std::vector<std::pair<float, int32_t>> c;
+    for (size_t i = 0; i < x.size(); ++i)
+        if (x[i] > -std::numeric_limits<float>::infinity()) c.emplace_back(x[i], (int32_t)i);
+    std::sort(c.begin(), c.end(), [](const auto &a, const auto &b) {
+        return a.first != b.first ? a.first > b.first : a.second < b.second;
+    });
+    if (top_k > 0 && c.size() > (size_t)top_k) c.resize((size_t)top_k);
+    const double top = (double)c[0].first / temp;
+    std::vector<double> raw;
+    std::vector<int32_t> ids;
+    for (const auto &[v, id] : c) {
+        const double pr = std::exp((double)v / temp - top);
+        if (min_p > 0 && pr < min_p) break;
+        raw.push_back(pr), ids.push_back(id);
+    }
+    double sum = 0;
+    for (double r : raw) sum += r;
+    size_t keep = raw.size();
+    if (top_p < 1) {
+        double acc = 0;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            acc += raw[i] / sum;
+            if (acc >= top_p) {
+                keep = i + 1;
+                break;
+            }
+        }
+    }
+    double kept = 0;
+    for (size_t i = 0; i < keep; ++i) kept += raw[i];
+    Dist d;
+    for (size_t i = 0; i < keep; ++i) d.id.push_back(ids[i]), d.p.push_back(raw[i] / kept);
+    return d;
+}
+
+// Output histogram vs the oracle: TVD and a chi-square with cells of expected count < 5 pooled (a full-row support can
+// hold hundreds of tiny cells).
+void check_against(const char *name, const std::vector<double> &count, int64_t n_draws, const Dist &p) {
+    double tvd = 0, chi2 = 0, inside = 0, pool_e = 0, pool_o = 0;
+    int64_t cells = 0;
+    for (size_t i = 0; i < p.id.size(); ++i) {
+        const double o = count[(size_t)p.id[i]], e = p.p[i] * (double)n_draws;
+        inside += o;
+        tvd += std::fabs(o / (double)n_draws - p.p[i]);
+        if (e < 5) {
+            pool_e += e, pool_o += o;
+            continue;
+        }
+        chi2 += (o - e) * (o - e) / e, ++cells;
+    }
+    if (pool_e > 0) chi2 += (pool_o - pool_e) * (pool_o - pool_e) / std::max(pool_e, 1.0), ++cells;
+    STRIX_CHECK((int64_t)inside == n_draws, name, ": drew outside the target support (", n_draws - (int64_t)inside, ")");
+    tvd *= 0.5;
+    const double dof = std::max<double>(1.0, (double)cells - 1.0);
+    const double chi2_max = dof + 5.0 * std::sqrt(2.0 * dof);
+    const double tvd_max = std::max(0.02, 3.0 * std::sqrt((double)p.id.size() / (4.0 * (double)n_draws)));
+    STRIX_CHECK(tvd < tvd_max, name, ": TVD ", tvd, ", expected < ", tvd_max);
+    STRIX_CHECK(chi2 < chi2_max, name, ": chi-square ", chi2, ", expected < ", chi2_max);
+    std::printf("%-28s TVD %.5f  chi2 %6.1f (max %.1f)  support %zu\n", name, tvd, chi2, chi2_max, p.id.size());
+}
+
+// Leviathan on full rows: target = a full logits row (top_k off / > 20, top_p alone, min_p, penalties), draft = the
+// head's 20 candidates at a cooler temperature. Output must be the oracle's distribution; the bonus path (sample() on
+// the same full row) too.
+struct FullScenario {
+    const char *name;
+    std::vector<float> row;  // n_valid logits
+    std::vector<float> draft_v;
+    std::vector<int32_t> draft_id;
+    double temp, t_draft;
+    int64_t top_k;
+    double top_p, min_p;
+    std::vector<int32_t> observed;  // tokens fed to observe() before (penalties)
+    double presence = 0.0;
+};
+
+void run_full_scenario(const FullScenario &s) {
+    const int64_t n = (int64_t)s.row.size();
+    SamplingParams sp{s.temp, s.top_k, s.top_p, 4321};
+    sp.min_p = s.min_p;
+    sp.presence_penalty = s.presence;
+    Sampler sampler(sp, n), bonus(sp, n);
+    for (int32_t t : s.observed) sampler.observe(t), bonus.observe(t);
+    const LogitRows tgt = LogitRows::from_full(s.row, n);
+    std::vector<double> lev((size_t)n, 0), smp((size_t)n, 0);
+    double accepted = 0;
+    for (int64_t i = 0; i < kN; ++i) {
+        Sampler::TruncDist q;
+        const int32_t d = sampler.sample_draft_cands(s.draft_v.data(), s.draft_id.data(), (int64_t)s.draft_v.size(),
+                                                      false, s.t_draft, &q);
+        const int32_t out = sampler.verify_leviathan(tgt, 0, d, q);
+        STRIX_CHECK(out >= 0 && out < n, s.name, ": output token ", out);
+        accepted += (out == d);
+        lev[(size_t)out] += 1;
+        smp[(size_t)bonus.sample(tgt, 0)] += 1;
+    }
+    std::vector<float> pen = s.row;  // the oracle's row: the presence penalty on observed ids
+    for (int32_t t : s.observed)
+        if (std::isfinite(pen[(size_t)t])) pen[(size_t)t] = (float)((double)s.row[(size_t)t] - s.presence);
+    const Dist p = oracle_full(pen, s.temp, s.top_k, s.top_p, s.min_p);
+    check_against(s.name, lev, kN, p);
+    const std::string sname = std::string(s.name) + " (sample)";
+    check_against(sname.c_str(), smp, kN, p);
+    std::printf("%-28s accept %.3f\n", "", accepted / (double)kN);
+}
+
+// A deterministic full row of n logits: a peaked head over a long noisy tail (an LM's shape).
+std::vector<float> lm_row(int64_t n, uint64_t seed, double head, double spread) {
+    std::mt19937_64 g(seed);
+    std::normal_distribution<double> nd(0.0, spread);
+    std::vector<float> x((size_t)n);
+    for (int64_t i = 0; i < n; ++i) x[(size_t)i] = (float)nd(g);
+    for (int64_t i = 0; i < 8; ++i) x[(size_t)(i * 37 % n)] = (float)(head - 0.6 * (double)i);
+    return x;
+}
+
+// The draft head's 20 candidates: the row's own best 20 ids, perturbed.
+void head_cands(const std::vector<float> &x, uint64_t seed, std::vector<float> *v, std::vector<int32_t> *id) {
+    std::vector<int32_t> order(x.size());
+    for (size_t i = 0; i < x.size(); ++i) order[i] = (int32_t)i;
+    std::partial_sort(order.begin(), order.begin() + kCands, order.end(),
+                      [&](int32_t a, int32_t b) { return x[(size_t)a] != x[(size_t)b] ? x[(size_t)a] > x[(size_t)b] : a < b; });
+    std::mt19937_64 g(seed);
+    std::normal_distribution<double> nd(0.0, 0.7);
+    std::vector<std::pair<float, int32_t>> c;
+    for (int64_t i = 0; i < kCands; ++i) c.emplace_back((float)(x[(size_t)order[(size_t)i]] + nd(g)), order[(size_t)i]);
+    std::sort(c.begin(), c.end(), [](const auto &a, const auto &b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+    v->clear(), id->clear();
+    for (const auto &[cv, ci] : c) v->push_back(cv), id->push_back(ci);
+}
+
 class MixedDraftMockBackend final : public strix::test_support::StubLmBackend {
 public:
     explicit MixedDraftMockBackend(int n) : n_(n) {}
@@ -493,6 +628,114 @@ int main() {
         float margin = -1;
         STRIX_CHECK(s.sample(logits, &margin) == n - 1 && margin == 100.0f, "large top-k: lost tail winner");
         std::printf("%-28s ok\n", "large top-k");
+    }
+    // 16b. Leviathan on FULL rows: no top_k binding - top_k off / > 20, top_p alone, min_p, penalties, masked ids.
+    {
+        std::vector<float> dv;
+        std::vector<int32_t> di;
+        {
+            const auto x = lm_row(4096, 1, 9.0, 1.5);
+            head_cands(x, 11, &dv, &di);
+            run_full_scenario({"full: T1 min_p 0.005", x, dv, di, 1.0, 0.8, 0, 1.0, 0.005, {}});
+        }
+        {
+            const auto x = lm_row(4096, 2, 10.0, 1.5);
+            head_cands(x, 12, &dv, &di);
+            run_full_scenario({"full: top_p 0.9 only", x, dv, di, 0.8, 0.6, 0, 0.9, 0.0, {}});
+        }
+        {
+            const auto x = lm_row(4096, 3, 8.0, 1.2);
+            head_cands(x, 13, &dv, &di);
+            run_full_scenario({"full: top_k 50", x, dv, di, 0.7, 0.6, 50, 0.95, 0.0, {}});
+        }
+        {
+            const auto x = lm_row(2048, 4, 8.0, 1.0);
+            head_cands(x, 14, &dv, &di);
+            run_full_scenario({"full: all off", x, dv, di, 1.0, 0.8, 0, 1.0, 0.0, {}});
+        }
+        {
+            const auto x = lm_row(4096, 5, 9.0, 1.5);
+            head_cands(x, 15, &dv, &di);
+            run_full_scenario({"full: presence penalty", x, dv, di, 1.0, 0.8, 0, 1.0, 0.01, {di[0], di[1], di[0]}, 1.5});
+        }
+        {
+            auto x = lm_row(4096, 6, 9.0, 1.5);
+            head_cands(x, 16, &dv, &di);  // drafts from the unmasked row: it proposes ids the target masked out
+            for (int k = 0; k < 3; ++k) x[(size_t)di[(size_t)k]] = -std::numeric_limits<float>::infinity();
+            run_full_scenario({"full: masked top-3", x, dv, di, 1.0, 0.8, 0, 0.95, 0.0, {}});
+        }
+    }
+    // 16c. Shortlist rows (the 2-stage head's exact gathered logits, unsorted + padded): where shortlist_covers says
+    // they hold the params' support, Leviathan and sample() on them must match the FULL row's oracle - also after
+    // the guards ban up to three of the best ids.
+    {
+        constexpr int64_t kNV = 4096, kCap = 512;
+        auto x = lm_row(kNV, 21, 12.0, 1.5);
+        std::vector<float> dv;
+        std::vector<int32_t> di;
+        head_cands(x, 31, &dv, &di);
+        // The shortlist: the best kCap ids of the row (what a perfect preview gathers), shuffled, then padding.
+        std::vector<int32_t> order(kNV);
+        for (int64_t i = 0; i < kNV; ++i) order[(size_t)i] = (int32_t)i;
+        std::partial_sort(order.begin(), order.begin() + 400, order.end(),
+                          [&](int32_t a, int32_t b) { return x[(size_t)a] > x[(size_t)b]; });
+        order.resize(400);
+        std::shuffle(order.begin(), order.end(), std::mt19937_64(5));
+        const auto make_sl = [&](const std::vector<float> &row) {
+            LogitRows l;
+            l.rows = 1, l.row = kNV, l.cands = kCap, l.shortlist = true, l.nan = {0};
+            l.cand_v.assign(kCap, -std::numeric_limits<float>::infinity());
+            l.cand_id.assign(kCap, INT32_MAX);
+            for (size_t i = 0; i < order.size(); ++i) l.cand_v[i] = row[(size_t)order[i]], l.cand_id[i] = order[i];
+            return l;
+        };
+        SamplingParams sp{1.0, 0, 1.0, 77};
+        sp.min_p = 0.005;
+        LogitRows sl = make_sl(x);
+        STRIX_CHECK(strix::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV),
+                    "shortlist must cover min_p 0.005 on a peaked row");
+        // The guard bans the three best ids on both the shortlist row and the full row.
+        std::vector<int32_t> best3(order.begin(), order.end());
+        std::partial_sort(best3.begin(), best3.begin() + 3, best3.end(),
+                          [&](int32_t a, int32_t b) { return x[(size_t)a] > x[(size_t)b]; });
+        best3.resize(3);
+        for (int banned = 0; banned <= 1; ++banned) {
+            LogitRows row = make_sl(x);
+            std::vector<float> fx = x;
+            if (banned) {
+                strix::ban_tokens(row, 0, best3);
+                for (int32_t b : best3) fx[(size_t)b] = -std::numeric_limits<float>::infinity();
+            }
+            Sampler s(sp, kNV), b(sp, kNV);
+            std::vector<double> lev(kNV, 0), smp(kNV, 0);
+            for (int64_t i = 0; i < kN; ++i) {
+                Sampler::TruncDist q;
+                const int32_t d = s.sample_draft_cands(dv.data(), di.data(), (int64_t)dv.size(), false, 0.8, &q);
+                lev[(size_t)s.verify_leviathan(row, 0, d, q)] += 1;
+                smp[(size_t)b.sample(row, 0)] += 1;
+            }
+            const Dist p = oracle_full(fx, 1.0, 0, 1.0, 0.005);
+            check_against(banned ? "shortlist lev (3 banned)" : "shortlist lev", lev, kN, p);
+            check_against(banned ? "shortlist sample (3 banned)" : "shortlist sample", smp, kN, p);
+        }
+        // A flat row: more than kShortlistSupport tokens within -ln(min_p) of the top - not covered (full rows then).
+        std::vector<float> flat(kNV, 0.0f);
+        for (int64_t i = 0; i < 200; ++i) flat[(size_t)i] = 5.0f - 0.01f * (float)i;
+        std::vector<int32_t> fid(kCap, INT32_MAX);
+        std::vector<float> fv(kCap, -std::numeric_limits<float>::infinity());
+        for (int64_t i = 0; i < 300; ++i) fid[(size_t)i] = (int32_t)i, fv[(size_t)i] = flat[(size_t)i];
+        STRIX_CHECK(!strix::shortlist_covers(sp, fv.data(), fid.data(), kCap, kNV), "flat row must not be covered");
+        // Preview cutoff close to the min_p boundary must reject (falls back to full row).
+        STRIX_CHECK(!strix::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV, /*preview_cutoff=*/6.0f),
+                    "close preview cutoff must reject");
+        STRIX_CHECK(strix::shortlist_covers(sp, sl.cand_v.data(), sl.cand_id.data(), kCap, kNV, /*preview_cutoff=*/-5.0f),
+                    "low preview cutoff must accept");
+        SamplingParams sp_k = sp;
+        sp_k.min_p = 0.0, sp_k.top_k = 40;
+        STRIX_CHECK(strix::shortlist_covers(sp_k, fv.data(), fid.data(), kCap, kNV), "top_k 40 is covered");
+        sp_k.top_k = 0, sp_k.top_p = 0.9;
+        STRIX_CHECK(!strix::shortlist_covers(sp_k, fv.data(), fid.data(), kCap, kNV), "top_p alone is never covered");
+        std::printf("%-28s ok\n", "shortlist_covers rules");
     }
     // 17. Sampler::compute_logprob exactness + penalties interaction.
     {

@@ -69,7 +69,7 @@ func TestHelpFixtureParsesIntoDocumentedGroups(t *testing.T) {
 		t.Errorf("aliases or ranges: %v", kindsSeen)
 	}
 	for _, name := range []string{
-		"prompt-cache", "low-memory", "gdn-precision", "attention-precision", "kv-cache",
+		"prompt-cache", "low-memory", "gdn-precision", "gdp-precision", "attention-precision", "kv-cache",
 		"mtp-gate-rule", "sampled-gate", "mtp-lut-mode", "mtp-speculative", "log-level",
 		"log-format", "literal-tags", "think-nudge-wording", "placement", "chat-template",
 	} {

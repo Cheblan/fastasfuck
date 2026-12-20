@@ -11,6 +11,7 @@
 #include "formats/ngram_table.hpp"
 #include "runtime/ple_hash.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
@@ -45,7 +46,14 @@ size_t ngram_read_threads();
 class NgramTableRows : public NgramRowSource {
 public:
     static constexpr int64_t kDefaultCacheRows = 1 << 18;
-    explicit NgramTableRows(const std::string &path, int64_t cache_rows = kDefaultCacheRows);
+    static constexpr uint64_t kHugePageBytes = 2ULL << 20;
+    static uint64_t align_table_bytes(uint64_t bytes) {
+        return (bytes + kHugePageBytes - 1) & ~(kHugePageBytes - 1);
+    }
+    explicit NgramTableRows(const std::string &path, int64_t cache_rows = kDefaultCacheRows, bool in_ram = false);
+    ~NgramTableRows() override;
+    NgramTableRows(const NgramTableRows &) = delete;
+    NgramTableRows &operator=(const NgramTableRows &) = delete;
     const PleHashParams &hash_params() const override { return file_.info().params; }
     int64_t row_dim() const override { return file_.info().row_dim; }
     void gather(const int64_t *rows, int64_t n, uint16_t *out) const override;
@@ -56,6 +64,12 @@ public:
     void gather_tracked(const int64_t *rows, int64_t n, uint16_t *out, Stats *op_stats) const;
     void prefetch_tracked(const int64_t *rows, int64_t n, Stats *op_stats) const;
     int64_t cache_rows() const;
+    bool in_ram() const { return in_ram_; }
+    uint64_t table_bytes() const { return resident_table_bytes_; }
+    uint64_t resident_bytes() const { return resident_aligned_bytes_; }
+    double load_seconds() const { return load_seconds_; }
+    bool mlock_ok() const { return mlock_ok_; }
+    int mlock_errno() const { return mlock_errno_; }
     // RAM per cache row: row_bytes (162 B for Q8Row) + slot_row_ (4 B) + clock_ref_ (1 B) + table overhead (24 B).
     uint64_t cache_bytes_per_row() const { return (uint64_t)file_.info().row_bytes() + 4 + 1 + 24; }
     // Empties the cache and reallocates it at `rows` (0..2^26), freeing the old arrays - the startup memory plan's
@@ -65,11 +79,8 @@ public:
     // Gathers: rows requested, distinct rows per gather (summed), of those served from the cache / read from the
     // file. Prefetches: rows read from the file into the cache (a later gather counts them as hits).
     Stats stats() const;
-    // For measurements: empties the row cache (its counters stay), as after a
-    // server restart; and asks the kernel to drop the table file's clean pages from the page cache, as under memory
-    // pressure (posix_fadvise DONTNEED - advisory: pages another process holds mapped may stay).
+    // For measurements: empties the row cache (its counters stay), as after a server restart.
     void clear_cache() const;
-    void drop_page_cache() const;
 
 private:
     struct TableEntry {
@@ -94,6 +105,15 @@ private:
     };
 
     NgramTableFile file_;
+    bool in_ram_ = false;
+    uint8_t *resident_buf_ = nullptr;
+    uint64_t resident_table_bytes_ = 0;
+    uint64_t resident_aligned_bytes_ = 0;
+    double load_seconds_ = 0.0;
+    bool mlock_ok_ = false;
+    int mlock_errno_ = 0;
+    mutable std::atomic<uint64_t> resident_requested_{0};
+    mutable std::atomic<uint64_t> resident_hits_{0};
     mutable int64_t cap_ = 0;  // under mu_ (resize_cache)
     mutable std::mutex mu_;
     mutable std::condition_variable inflight_cv_;

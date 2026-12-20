@@ -56,4 +56,16 @@ void draft2s_forward(const void *x_bf16, const Draft2SParams &p, int64_t T, int6
                      const EmbeddingError *emb_err, LogitCand *out_cands, uint32_t *out_cands_nan, MtpPick *out_picks,
                      void *ws, size_t ws_bytes, hipStream_t stream, const LogitsLora *lora = nullptr);
 
+// The exact shortlist the last draft2s_forward on `ws` left there (same T, V, R, cap): per row, cand_cnt[t] (capped at
+// cap) gathered candidates - vals[t * cap + i] the exact Q8 logit of vocab id ids[t * cap + i], unsorted. Device
+// pointers into the workspace; valid until the next draft2s_forward on it.
+struct Draft2SShortlist {
+    const float *vals = nullptr;     // [T, cap]
+    const int32_t *ids = nullptr;    // [T, cap]
+    const int32_t *cnt = nullptr;    // [T]
+    const int32_t *thr24 = nullptr;  // [T] upper 24 bits of order_key(preview cutoff)
+    const uint32_t *nan = nullptr;   // [T] row had a NaN
+};
+Draft2SShortlist draft2s_shortlist(const void *ws, int64_t T, int64_t V, int64_t R, int32_t cap);
+
 }  // namespace strix::kernels

@@ -250,6 +250,278 @@ void linear_wmma(const char *fn, const void *x, const View &w, void *y, int64_t 
     STRIX_HIP_CHECK_LAUNCH(fn, " ", act_name(act), "->", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K, " G=", w.G);
 }
 
+// ---- Packed-activation LDS-free register WMMA kernel (Step 2.2) ----
+template <int BITS>
+struct PackedWReg {
+    uint4 q0;
+    uint4 q1;      // used only for BITS == 8
+    uint32_t hi0;  // used only for BITS == 5
+    uint2 hi6;     // used only for BITS == 6
+    uint16_t sc, mn;
+};
+
+template <int BITS, int G, bool P16>
+__device__ inline void load_packed_wreg(const uint8_t *__restrict__ codes, const uint16_t *__restrict__ scale,
+                                        const uint16_t *__restrict__ minv, int64_t n_row, int64_t K, int64_t c,
+                                        PackedWReg<BITS> &out) {
+    constexpr bool kSplit = (BITS == 5 || BITS == 6);
+    constexpr int kHB = (BITS == 5) ? 1 : (BITS == 6 ? 2 : 0);
+    constexpr int64_t kP16TileBytes = (BITS == 5) ? 320 : (BITS == 6 ? 384 : 256);
+    if constexpr (P16) {
+        const int64_t p = n_row >> 4, rr = n_row & 15;
+        if constexpr (BITS == 8) {
+            const int64_t KT16 = K >> 4;
+            const uint8_t *tp0 = codes + (p * KT16 + (c << 1)) * 256;
+            out.q0 = reinterpret_cast<const uint4 *>(tp0)[rr];
+            out.q1 = reinterpret_cast<const uint4 *>(tp0 + 256)[rr];
+        } else {
+            const int64_t KT32 = K >> 5;
+            const uint8_t *tp = codes + (p * KT32 + c) * kP16TileBytes;
+            out.q0 = reinterpret_cast<const uint4 *>(tp)[rr];
+            if constexpr (BITS == 5) {
+                out.hi0 = *reinterpret_cast<const uint32_t *>(tp + 256 + rr * 4);
+            } else if constexpr (BITS == 6) {
+                out.hi6 = reinterpret_cast<const uint2 *>(tp + 256)[rr];
+            }
+        }
+        const int64_t groups = K / G, g_idx = (c * 32) / G;
+        const int64_t at = (p * groups + g_idx) * 16 + rr;
+        out.sc = scale[at];
+        out.mn = minv[at];
+    } else {
+        const int64_t row_bytes = kSplit ? (K / 2 + K * kHB / 8) : (K * BITS / 8);
+        const uint8_t *rp = codes + n_row * row_bytes;
+        if constexpr (BITS == 8) {
+            out.q0 = *reinterpret_cast<const uint4 *>(rp + c * 32);
+            out.q1 = *reinterpret_cast<const uint4 *>(rp + c * 32 + 16);
+        } else {
+            out.q0 = *reinterpret_cast<const uint4 *>(rp + c * 16);
+            if constexpr (BITS == 5) {
+                out.hi0 = *reinterpret_cast<const uint32_t *>(rp + K / 2 + c * 4);
+            } else if constexpr (BITS == 6) {
+                out.hi6 = *reinterpret_cast<const uint2 *>(rp + K / 2 + c * 8);
+            }
+        }
+        const int64_t groups = K / G, g_idx = (c * 32) / G;
+        const int64_t at = n_row * groups + g_idx;
+        out.sc = scale[at];
+        out.mn = minv[at];
+    }
+}
+
+template <int BITS, int SUB>
+__device__ inline wmma_f16x16 dequant_wreg_sub(const PackedWReg<BITS> &w) {
+    const wmma_f16x2 sc = wmma_bf16_bits_to_f16x2(w.sc);
+    const wmma_f16x2 mn = wmma_bf16_bits_to_f16x2(w.mn);
+    uint32_t d[8];
+    if constexpr (BITS == 4) {
+        if constexpr (SUB == 0) {
+            wmma_q4_word_to_f16(w.q0.x, sc, mn, d + 0);
+            wmma_q4_word_to_f16(w.q0.y, sc, mn, d + 4);
+        } else {
+            wmma_q4_word_to_f16(w.q0.z, sc, mn, d + 0);
+            wmma_q4_word_to_f16(w.q0.w, sc, mn, d + 4);
+        }
+    } else if constexpr (BITS == 5) {
+        if constexpr (SUB == 0) {
+            wmma_q5_word_to_f16(w.q0.x, w.hi0 & 0xFFu, sc, mn, d + 0);
+            wmma_q5_word_to_f16(w.q0.y, (w.hi0 >> 8) & 0xFFu, sc, mn, d + 4);
+        } else {
+            wmma_q5_word_to_f16(w.q0.z, (w.hi0 >> 16) & 0xFFu, sc, mn, d + 0);
+            wmma_q5_word_to_f16(w.q0.w, w.hi0 >> 24, sc, mn, d + 4);
+        }
+    } else if constexpr (BITS == 6) {
+        if constexpr (SUB == 0) {
+            wmma_q6_word_to_f16(w.q0.x, w.hi6.x & 0xFFFFu, sc, mn, d + 0);
+            wmma_q6_word_to_f16(w.q0.y, w.hi6.x >> 16, sc, mn, d + 4);
+        } else {
+            wmma_q6_word_to_f16(w.q0.z, w.hi6.y & 0xFFFFu, sc, mn, d + 0);
+            wmma_q6_word_to_f16(w.q0.w, w.hi6.y >> 16, sc, mn, d + 4);
+        }
+    } else {
+        const uint4 &q = (SUB == 0) ? w.q0 : w.q1;
+        wmma_q8_word_to_f16(q.x, sc, mn, d + 0);
+        wmma_q8_word_to_f16(q.y, sc, mn, d + 2);
+        wmma_q8_word_to_f16(q.z, sc, mn, d + 4);
+        wmma_q8_word_to_f16(q.w, sc, mn, d + 6);
+    }
+    const wmma_u32x8 v = {d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]};
+    return __builtin_bit_cast(wmma_f16x16, v);
+}
+
+template <typename TY, int BITS, int G, int RM, bool P16, int TN = 1, int WM_WAVES = 1, bool FullM = true>
+__global__ void __launch_bounds__(128 * WM_WAVES, 2)
+    linear_wmma_packed_rm_kernel(const uint16_t *__restrict__ x_packed, const uint8_t *__restrict__ q,
+                                 const uint16_t *__restrict__ scale, const uint16_t *__restrict__ minv,
+                                 TY *__restrict__ y, int64_t M, int64_t R_pad, int64_t N, int64_t K) {
+    static_assert(BITS == 4 || BITS == 5 || BITS == 6 || BITS == 8, "F16 packed path: Q4/Q5/Q6/Q8");
+    static_assert(WM_WAVES == 1 || WM_WAVES == 2, "WM_WAVES must be 1 (128 thr) or 2 (256 thr)");
+    constexpr int kPackBN = 64 * TN, kBM = WM_WAVES * RM * 16;
+    const int64_t m0_blk = (int64_t)blockIdx.y * kBM;
+    const int64_t n0 = (int64_t)blockIdx.x * kPackBN;
+    const int wave = (int)(threadIdx.x >> 5);
+    const int wm = (WM_WAVES == 2) ? (wave >> 2) : 0;
+    const int wn = (WM_WAVES == 2) ? (wave & 3) : wave;
+    const int lane = (int)(threadIdx.x & 31);
+    const int64_t m0 = m0_blk + (int64_t)wm * (RM * 16);
+    const int64_t n_wave0 = n0 + wn * (16 * TN);
+    if (m0 >= M || n_wave0 >= N) return;
+
+    const int rows_x = (int)(M - m0 < RM * 16 ? M - m0 : RM * 16);
+    const int live_rm = FullM ? RM : ((rows_x + 15) >> 4);
+    int64_t n_row[TN];
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+        const int64_t nr = n_wave0 + t * 16 + (lane & 15);
+        n_row[t] = nr < N ? nr : (N - 1);
+    }
+    const int64_t K32 = K >> 5;
+
+    wmma_f32x8 acc[RM][TN] = {};
+    PackedWReg<BITS> cur[TN], nxt[TN];
+#pragma unroll
+    for (int t = 0; t < TN; ++t) load_packed_wreg<BITS, G, P16>(q, scale, minv, n_row[t], K, 0, cur[t]);
+
+    for (int64_t c = 0; c < K32; ++c) {
+        if (c + 1 < K32) {
+#pragma unroll
+            for (int t = 0; t < TN; ++t) load_packed_wreg<BITS, G, P16>(q, scale, minv, n_row[t], K, c + 1, nxt[t]);
+        }
+        {
+            wmma_f16x16 b0[TN];
+#pragma unroll
+            for (int t = 0; t < TN; ++t) b0[t] = dequant_wreg_sub<BITS, 0>(cur[t]);
+            const uint16_t *x_kb = x_packed + ((c << 1) * R_pad + m0) * 16;
+            wmma_f16x16 a_frag[2];
+            a_frag[0] = wmma_load_rows_a16_f16(x_kb, 16);
+#pragma unroll
+            for (int r = 0; r < RM; ++r) {
+                if (r >= live_rm) break;
+                if (r + 1 < live_rm) a_frag[(r + 1) & 1] = wmma_load_rows_a16_f16(x_kb + (r + 1) * 256, 16);
+#pragma unroll
+                for (int t = 0; t < TN; ++t) acc[r][t] = wmma_f16(a_frag[r & 1], b0[t], acc[r][t]);
+            }
+        }
+        {
+            wmma_f16x16 b1[TN];
+#pragma unroll
+            for (int t = 0; t < TN; ++t) b1[t] = dequant_wreg_sub<BITS, 1>(cur[t]);
+            const uint16_t *x_kb = x_packed + (((c << 1) + 1) * R_pad + m0) * 16;
+            wmma_f16x16 a_frag[2];
+            a_frag[0] = wmma_load_rows_a16_f16(x_kb, 16);
+#pragma unroll
+            for (int r = 0; r < RM; ++r) {
+                if (r >= live_rm) break;
+                if (r + 1 < live_rm) a_frag[(r + 1) & 1] = wmma_load_rows_a16_f16(x_kb + (r + 1) * 256, 16);
+#pragma unroll
+                for (int t = 0; t < TN; ++t) acc[r][t] = wmma_f16(a_frag[r & 1], b1[t], acc[r][t]);
+            }
+        }
+        if (c + 1 < K32) {
+#pragma unroll
+            for (int t = 0; t < TN; ++t) cur[t] = nxt[t];
+        }
+    }
+
+    if constexpr (std::is_same_v<TY, uint16_t>) {
+        if (N % 8 == 0 && reinterpret_cast<uintptr_t>(y) % 16 == 0) {
+            __shared__ __attribute__((aligned(16))) uint16_t out_lds[4 * WM_WAVES][16][24];
+            uint16_t *yb = reinterpret_cast<uint16_t *>(y);
+            const int col_c = lane & 15;
+            const int out_r = lane >> 1;
+            const int out_c = (lane & 1) * 8;
+#pragma unroll
+            for (int t = 0; t < TN; ++t) {
+                const int64_t gn = n_wave0 + t * 16 + out_c;
+                if (n_wave0 + t * 16 >= N) break;
+#pragma unroll
+                for (int r = 0; r < RM; ++r) {
+                    if (r >= live_rm) break;
+#pragma unroll
+                    for (int v = 0; v < 8; ++v) {
+                        out_lds[wave][wmma_c_row(v)][col_c] = wmma_f32_to_bf16(acc[r][t][v]);
+                    }
+                    const int64_t gm = m0 + r * 16 + out_r;
+                    if (gm < M && gn < N) {
+                        *reinterpret_cast<uint4 *>(yb + gm * N + gn) =
+                            *reinterpret_cast<const uint4 *>(&out_lds[wave][out_r][out_c]);
+                    }
+                }
+            }
+            return;
+        }
+    }
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+        const int64_t nw = n_wave0 + t * 16;
+        if (nw >= N) break;
+#pragma unroll
+        for (int r = 0; r < RM; ++r) {
+            if (r >= live_rm) break;
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const int64_t m = m0 + r * 16 + wmma_c_row(v);
+                const int64_t n = nw + (lane & 15);
+                if (m < M && n < N) store(y, m * N + n, acc[r][t][v]);
+            }
+        }
+    }
+}
+
+template <typename TY, int BITS>
+void launch_packed(const uint16_t *x_packed, const View &w, TY *y, int64_t M, hipStream_t stream) {
+    auto go = [&](auto rm_c, auto p16_c) {
+        constexpr int RM = decltype(rm_c)::value;
+        constexpr bool P16 = decltype(p16_c)::value;
+        constexpr int kPackBN = 64, kBM = RM * 16;
+        const int64_t R_pad = (M + 15) & ~int64_t(15);
+        const int64_t col_blocks = (w.N + kPackBN - 1) / kPackBN;
+        const bool full_m = (M % kBM == 0);
+        const dim3 grid((unsigned)col_blocks, (unsigned)((M + kBM - 1) / kBM)), block(128);
+        if (full_m) {
+            switch (w.G) {
+                case 32: linear_wmma_packed_rm_kernel<TY, BITS, 32, RM, P16, 1, 1, true><<<grid, block, 0, stream>>>(x_packed, w.q, w.scale, w.minv, y, M, R_pad, w.N, w.K); break;
+                case 64: linear_wmma_packed_rm_kernel<TY, BITS, 64, RM, P16, 1, 1, true><<<grid, block, 0, stream>>>(x_packed, w.q, w.scale, w.minv, y, M, R_pad, w.N, w.K); break;
+                default: linear_wmma_packed_rm_kernel<TY, BITS, 128, RM, P16, 1, 1, true><<<grid, block, 0, stream>>>(x_packed, w.q, w.scale, w.minv, y, M, R_pad, w.N, w.K); break;
+            }
+        } else {
+            switch (w.G) {
+                case 32: linear_wmma_packed_rm_kernel<TY, BITS, 32, RM, P16, 1, 1, false><<<grid, block, 0, stream>>>(x_packed, w.q, w.scale, w.minv, y, M, R_pad, w.N, w.K); break;
+                case 64: linear_wmma_packed_rm_kernel<TY, BITS, 64, RM, P16, 1, 1, false><<<grid, block, 0, stream>>>(x_packed, w.q, w.scale, w.minv, y, M, R_pad, w.N, w.K); break;
+                default: linear_wmma_packed_rm_kernel<TY, BITS, 128, RM, P16, 1, 1, false><<<grid, block, 0, stream>>>(x_packed, w.q, w.scale, w.minv, y, M, R_pad, w.N, w.K); break;
+            }
+        }
+    };
+    auto go_rm = [&](auto rm_c) {
+        if (w.layout == WeightLayout::Panel16) go(rm_c, std::true_type{});
+        else go(rm_c, std::false_type{});
+    };
+    const int64_t col_blocks = (w.N + 63) / 64;
+    if (M <= 64 || col_blocks * ((M + 127) / 128) < 8 * (int64_t)device_mps()) {
+        go_rm(std::integral_constant<int, 4>{});
+    } else {
+        go_rm(std::integral_constant<int, 8>{});
+    }
+}
+
+template <int BITS>
+void linear_wmma_packed(const char *fn, const uint16_t *x_packed, const View &w, void *y, int64_t M, Act out_act,
+                        hipStream_t stream) {
+    STRIX_CHECK(x_packed != nullptr && y != nullptr && w.q != nullptr && w.scale != nullptr && w.minv != nullptr, fn,
+                ": null pointer");
+    STRIX_CHECK(w.G == 32 || w.G == 64 || w.G == 128, fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+    STRIX_CHECK(M >= 1 && M <= kMaxM, fn, ": M=", M);
+    STRIX_CHECK(w.N >= 1 && w.N <= 0x7fffffff, fn, ": N=", w.N);
+    STRIX_CHECK(w.K >= kWmmaKC && w.K % kWmmaKC == 0 && w.K % w.G == 0 && w.K <= (1 << 24), fn, ": K=", w.K);
+    STRIX_CHECK(reinterpret_cast<uintptr_t>(w.q) % 16 == 0 && reinterpret_cast<uintptr_t>(x_packed) % 16 == 0, fn,
+                ": weights and x_packed must be 16-byte aligned");
+    STRIX_CHECK(out_act == Act::BF16 || out_act == Act::F32, fn, ": unsupported out_act ", act_name(out_act));
+    STRIX_CHECK(device_warp_size(128) == 32, fn, ": needs wave32 (gfx11 WMMA)");
+    if (out_act == Act::F32) launch_packed<float, BITS>(x_packed, w, static_cast<float *>(y), M, stream);
+    else launch_packed<uint16_t, BITS>(x_packed, w, static_cast<uint16_t *>(y), M, stream);
+    STRIX_HIP_CHECK_LAUNCH(fn, " ->", act_name(out_act), " M=", M, " N=", w.N, " K=", w.K, " G=", w.G);
+}
+
 }  // namespace
 
 

@@ -33,6 +33,8 @@ function statusChip(entry) {
 export default function SetupWizard({ open, initialStep = 0, config, paths, profiles = [], engine, onClose, onSaved, notify }) {
   const [step, setStep] = useState(initialStep);
   const [newDir, setNewDir] = useState('');
+  const [listenHost, setListenHost] = useState('');
+  const [listenPort, setListenPort] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -41,8 +43,10 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
       setStep(initialStep);
       setError(null);
       setNewDir('');
+      setListenHost(config?.listen_host || config?.active_listen_host || '');
+      setListenPort(String(config?.listen_port || config?.active_listen_port || 5380));
     }
-  }, [open, initialStep]);
+  }, [open, initialStep, config]);
 
   const scanDirs = config?.scan_dirs ?? [];
   const statuses = config?.scan_dir_status ?? scanDirs.map((path) => ({ path, exists: false, readable: false, models: 0 }));
@@ -51,9 +55,11 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
   async function saveConfig(body, closeAfter = false) {
     setBusy(true);
     setError(null);
+    let ok = false;
     try {
       const updated = await api('/api/webui/config', { method: 'PUT', body });
       onSaved?.(updated);
+      ok = true;
       if (closeAfter) {
         notify?.('Setup saved');
         onClose?.();
@@ -62,6 +68,7 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
       setError(e.message);
     }
     setBusy(false);
+    return ok;
   }
 
   function addDir() {
@@ -77,6 +84,17 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
     }
     setNewDir('');
     saveConfig({ scan_dirs: [...scanDirs, trimmed] });
+  }
+
+  async function saveListen() {
+    const trimmedPort = listenPort.trim();
+    const parsedPort = trimmedPort === '' ? 0 : Number(trimmedPort);
+    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+      setError('Port must be an integer between 1 and 65535 (or empty for startup default).');
+      return;
+    }
+    const ok = await saveConfig({ listen_host: listenHost.trim(), listen_port: parsedPort });
+    if (ok) notify?.('Listen settings saved (restart fastasfuck-webui to apply)');
   }
 
   function removeDir(target) {
@@ -133,6 +151,40 @@ export default function SetupWizard({ open, initialStep = 0, config, paths, prof
               <Typography variant="body2" sx={{ fontFamily: mono }}>{engine?.status || 'unknown'}</Typography>
               <Typography variant="body2" color="md.onSurfaceVariant">Profiles dir</Typography>
               <Typography variant="body2" sx={{ fontFamily: mono, wordBreak: 'break-all' }}>{config?.profiles_dir || '—'}</Typography>
+            </Box>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, pt: 0.5 }}>
+              <Typography variant="subtitle2">Web UI listen address</Typography>
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                <TextField
+                  size="small"
+                  label="Listen address"
+                  placeholder="0.0.0.0"
+                  value={listenHost}
+                  onChange={(e) => setListenHost(e.target.value)}
+                  disabled={busy}
+                  sx={{ flex: '1 1 180px', '& .MuiOutlinedInput-root': { borderRadius: '10px', fontFamily: mono } }}
+                />
+                <TextField
+                  size="small"
+                  label="Port"
+                  placeholder="5380"
+                  value={listenPort}
+                  onChange={(e) => setListenPort(e.target.value)}
+                  disabled={busy}
+                  sx={{ width: 110, '& .MuiOutlinedInput-root': { borderRadius: '10px', fontFamily: mono } }}
+                />
+                <Button variant="tonal" disabled={busy} onClick={saveListen}>
+                  Save
+                </Button>
+              </Box>
+              <Typography variant="caption" color="md.onSurfaceVariant">
+                Currently listening on <Box component="span" sx={{ fontFamily: mono }}>{config?.active_listen_host || '—'}:{config?.active_listen_port || '—'}</Box>. Changes apply after restarting <Box component="span" sx={{ fontFamily: mono }}>fastasfuck-webui</Box>.
+              </Typography>
+              {config?.restart_required && (
+                <Alert severity="info">
+                  Saved listen address differs from the running process. Restart fastasfuck-webui to apply.
+                </Alert>
+              )}
             </Box>
           </Box>
         )}

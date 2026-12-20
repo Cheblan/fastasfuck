@@ -292,12 +292,20 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "is a few hundred MB of transient host RAM): an image request past the limit is refused with a "
          "retryable 503, never queued into a memory spike"},
         {"tokenizer", K::Path, 0, 0, ckpt + "/tokenizer.json", "tokenizer.json"},
+        // Sampling defaults: when the option is left unset, each model gets its own values instead (tools/
+        // fastasfuck_server.cpp sampling_defaults): Qwen T 0.6 / top_p 0.95 / top_k 20 / min_p 0, Mistral 5 Nano
+        // T 0.6 / top_p 1.0 / top_k 0 / min_p 0.005. The table's defaults are Qwen's.
         {"temperature", K::Number, 0.0, 2.0, "0.6",
          "default sampling temperature when a request omits temperature (0 = greedy)"},
         {"top-p", K::Number, 0.0001, 1.0, "0.95",
-         "default nucleus sampling top_p when a request omits top_p"},
+         "default nucleus sampling top_p when a request omits top_p (unset: the model's own - 0.95 Qwen, 1.0 "
+         "Mistral 5)"},
         {"top-k", K::Int, 0, 1000000, "20",
-         "default top_k when a request omits top_k (0 = off; 1..20 enables GPU candidate reduction and Leviathan MTP)"},
+         "default top_k when a request omits top_k (0 = off; unset: the model's own - 20 Qwen, 0 Mistral 5; 1..20 "
+         "lets the GPU hand back only each row's top candidates)"},
+        {"min-p", K::Number, 0.0, 1.0, "0",
+         "default min_p when a request omits min_p (0 = off; tokens below min_p x the top token's probability are "
+         "cut; unset: the model's own - 0 Qwen, 0.005 Mistral 5)"},
         {"host", K::Text, 0, 0, server.host, "address to listen on"},
         {"port", K::Int, 1, 65535, std::to_string(server.port), "port to listen on"},
         {"request-read-timeout-s", K::Int, 1, 3600, "30",
@@ -329,7 +337,7 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "prompt cache mode: on (RAM + disk), ram (RAM only, zero disk I/O), or off (disabled without purging disk files)"},
         {"prompt-cache-dir", K::Path, 0, 0, models_dir + "/prompt-cache", "the disk prompt cache's directory"},
         {"prompt-cache-gib", K::Int, 0, 1 << 16, "128", "the disk prompt cache's cap in GiB; 0 = no prompt cache"},
-        {"prompt-cache-ram-margin-gib", K::Int, 0, 1 << 12, "4",
+        {"prompt-cache-ram-margin-gib", K::Int, 0, 1 << 12, "8",
          "RAM tier: keep MemAvailable above this many GiB"},
         {"low-memory", K::Text, 0, 0, "adapt",
          "startup memory check: adapt (start with RAM caches turned down, each step logged) or fail (refuse to start "
@@ -350,6 +358,9 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "prefill delta rule products: half-u (F16, the state-carrying products as F16 hi + lo pairs, Q / K staged "
          "exactly; ~3% faster prefill at 120k than exact, state error ~9e-6), exact (BF16 hi + lo, near FP32), half (one "
          "F16 product, operands power-of-two scaled; state error ~4e-4) or fast (one BF16 product, state error ~3e-3)"},
+        {"gdp-precision", K::Text, 0, 0, "half-u",
+         "Mistral 5 prefill GDP (Householder-3) products: half-u (chunked WY/UT WMMA with F16 hi + lo on U/PU/K~^T U; "
+         "~1.62x faster than exact), half (single F16 WMMA; ~1.83x faster) or exact (sequential FP32 scan)"},
         {"attention-precision", K::Text, 0, 0, "fast",
          "prefill attention's P * V: exact (P as BF16 hi + lo) or fast (P as one BF16 term, as flash attention does)"},
         {"kv-cache", K::Text, 0, 0, "q8",
@@ -372,13 +383,13 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "MTP gate rule for greedy (T = 0): cost or margin (both produce identical lossless greedy output)"},
         {"sampled-gate", K::Text, 0, 0, "cost", "MTP gate rule for sampling (T > 0): cost or margin"},
         {"mtp-lut-mode", K::Text, 0, 0, "auto", "MTP cost-gating acceptance model: auto (online LUT) or static (alpha/beta/bias)"},
-        {"mtp-speculative", K::Text, 0, 0, "auto", "Leviathan speculative sampling at T > 0: auto (on when it applies), on, off"},
+        {"mtp-speculative", K::Text, 0, 0, "auto",
+         "Leviathan lossless speculative sampling at T > 0 (exact target distribution; never runs at T = 0, "
+         "bit-identity untouched): auto (on when T > 0 and backend exposes draft candidates; works with any "
+         "top_k/top_p/min_p), on (same as auto), off (argmax drafts only; slower at T > 0, keep auto/on)"},
         {"mtp-calib", K::OnOff, 0, 0, "on", "MTP auto-calibration at server startup"},
         {"mtp-calib-cache", K::OnOff, 0, 0, "on", "enable disk caching of calibrated MTP profiles"},
         {"mtp-calib-cache-file", K::PathOrOff, 0, 0, "off", "path to MTP calibration cache JSON file (off = automatic)"},
-        {"mtp-draft-ms", K::Number, 0.0, 100.0, "1.64", "MTP: empirical draft step latency in ms"},
-        {"mtp-verify-base-ms", K::Number, 0.0, 1000.0, "26.84", "MTP: base verify latency for T=1 in ms"},
-        {"mtp-verify-step-ms", K::Number, 0.0, 100.0, "4.30", "MTP: marginal latency per additional draft token in ms"},
         {"mtp-verify-latencies", K::Text, 0, 0, "auto", "comma-separated list of verify latencies for T=1..8 in ms"},
         {"mtp-alpha", K::Number, 0.01, 10.0, "0.85", "MTP cost-gating sigmoid temperature scaling factor alpha"},
         {"mtp-beta", K::Number, -100.0, 100.0, "-0.04", "MTP cost-gating sigmoid step penalty factor beta"},
@@ -390,11 +401,14 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
          "'+'-separated blocks with 'en' (eu, ru/cyrillic, zh/cn, ja/jp, ko/kr, ar/fa, other; e.g. en+ru, en+eu, en+ja), "
          "or 'all' (full vocab, slower drafting)"},
         {"draft-head-2stage", K::OnOff, 0, 0, "on",
-         "Two-stage Act-PCA MTP draft head (R=512, M=512, exact Q8 gather; lossless, saves ~126 MB VRAM vs Q4; "
-         "off falls back to dense Q4/Q8)"},
+         "Two-stage Act-PCA MTP draft head (R=512, M=512): Q4 preview only shortlists candidates, Stage 2 scores them "
+         "with original Q8 weights (drafting never alters final verified output; saves ~126 MB VRAM vs Q4). Keep on — "
+         "off falls back to dense Q4/Q8 and slows drafting ~2x (~10-15% lower decode tok/s)"},
         {"lm-head-2stage", K::OnOff, 0, 0, "on",
-         "Two-stage Act-PCA verify LM head (R=512, M=1536, exact Q8 gather; auto-fallback on top_k=0/>20, grammars, "
-         "logit_bias, FP32; off forces full Q8)"},
+         "Two-stage Act-PCA verify LM head (R=512, M=1536): Q4 preview only shortlists candidates, Stage 2 scores them "
+         "with original Q8 weights; supports top_k 1..20 and min_p>0 shortlist, auto-falls back to full Q8 whenever "
+         "full-row normalization or coverage is needed (top_k=0 with min_p=0, top_k>20 without min_p, penalties, "
+         "grammars, logit_bias, FP32). Keep on — off forces full Q8 on every row (~8-10% lower decode tok/s)"},
         {"lm-head-lora", K::PathOrOff, 0, 0, "off",
          "LM-head LoRA: a PEFT adapter directory (adapter_config.json + adapter_model.safetensors, target_modules "
          "[\"lm_head\"]) whose low-rank delta is added to every logits row at run time - the quantized head is not "
@@ -403,7 +417,10 @@ std::vector<ConfigOption> strix_server_options(const std::string &models_dir) {
         {"lm-head-lora-scale", K::Number, 0.01, 8, "1",
          "LM-head LoRA strength: multiplies the adapter's lora_alpha / r; ignored while lm-head-lora = off"},
         {"ngram-cache-rows", K::Int, 0, 1 << 26, std::to_string(kServedNgramCacheRows),
-         "the n-gram table's LRU row cache in rows (320 B each, plus index); 0 = none"},
+         "the n-gram table's LRU row cache in rows (Q8 raw row + ~29 B index: ~191 B on 125B / ~159 B on 35B; BF16 tables are larger); 0 = none"},
+        {"ngram-in-ram", K::OnOff, 0, 0, "off",
+         "load the full PLE n-gram table into anonymous THP host RAM (MAP_ANONYMOUS + MADV_HUGEPAGE + best-effort mlock); "
+         "forces ngram-cache-rows = 0 and fails startup if the table does not fit in available RAM"},
         {"log-level", K::Text, 0, 0, "info",
          "the least severe log lines printed: error, warn, info (the startup summary, a start and a done line per "
          "request) or debug (+ every setting, the memory breakdown, each request's routing / resume / sampling / MTP / "

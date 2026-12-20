@@ -153,17 +153,21 @@ func (a *app) api(r *http.Request, path string) (int, any, error) {
 		return http.StatusOK, map[string]any{"groups": groups}, err
 	case get && path == "/api/paths":
 		return http.StatusOK, a.paths(), nil
+	case get && path == "/api/templates":
+		return http.StatusOK, a.templates(), nil
 	case get && path == "/api/webui/config":
 		return http.StatusOK, a.webuiConfigResponse(), nil
 	case r.Method == http.MethodPut && path == "/api/webui/config":
 		var body struct {
-			SetupDone *bool     `json:"setup_done"`
-			ScanDirs  *[]string `json:"scan_dirs"`
+			SetupDone  *bool     `json:"setup_done"`
+			ScanDirs   *[]string `json:"scan_dirs"`
+			ListenHost *string   `json:"listen_host"`
+			ListenPort *int      `json:"listen_port"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			return 0, nil, err
 		}
-		res, err := a.saveWebuiConfig(body.SetupDone, body.ScanDirs)
+		res, err := a.saveWebuiConfig(body.SetupDone, body.ScanDirs, body.ListenHost, body.ListenPort)
 		return http.StatusOK, res, err
 	case get && path == "/api/metrics":
 		return http.StatusOK, a.metrics(), nil
@@ -209,13 +213,29 @@ func (a *app) api(r *http.Request, path string) (int, any, error) {
 		return http.StatusAccepted, done, a.action(body.Action, name)
 	case r.Method == http.MethodPost && path == "/api/profiles":
 		var body struct {
-			Name string `json:"name"`
-			From string `json:"from"`
+			Name     string `json:"name"`
+			From     string `json:"from"`
+			Template string `json:"template"`
+			Blank    bool   `json:"blank"`
+			Text     string `json:"text"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			return 0, nil, err
 		}
-		p, err := a.duplicate(body.Name, body.From)
+		var (
+			p   *profile
+			err error
+		)
+		switch {
+		case body.From != "":
+			p, err = a.duplicate(body.Name, body.From)
+		case body.Template != "":
+			p, err = a.createFromTemplate(body.Name, body.Template)
+		case body.Blank || body.Text != "":
+			p, err = a.create(body.Name, body.Text)
+		default:
+			return 0, nil, fail(http.StatusBadRequest, "specify 'from', 'template', or 'blank: true'")
+		}
 		return http.StatusCreated, p, err
 	case strings.HasPrefix(path, "/api/profiles/"):
 		name, err := url.PathUnescape(strings.TrimPrefix(path, "/api/profiles/"))

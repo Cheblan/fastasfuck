@@ -1,3 +1,4 @@
+import AddRounded from '@mui/icons-material/AddRounded';
 import BoltRounded from '@mui/icons-material/BoltRounded';
 import CheckRounded from '@mui/icons-material/CheckRounded';
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded';
@@ -14,11 +15,13 @@ import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import IconButton from '@mui/material/IconButton';
+import ListSubheader from '@mui/material/ListSubheader';
+import MenuItem from '@mui/material/MenuItem';
 import Skeleton from '@mui/material/Skeleton';
 import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { mono } from './theme.jsx';
 import { Empty, segmented } from './ui.jsx';
 import { api, count, gib, missingFiles, profileUrl } from './util.js';
@@ -103,7 +106,11 @@ function ProfileRow({ profile, engine, offline, pending, onAction, onEdit, onDup
 
   const facts = [
     profile.name !== title && profile.name,
-    profile.slots && `${profile.slots} × ${profile.capacity ? count(profile.capacity) : 'default'} tokens`,
+    profile.slots &&
+      `${profile.slots} × ${profile.capacity ? count(profile.capacity) : 'default'} tokens${
+        profile.total_capacity ? ` (${count(profile.total_capacity)} pool)` : ''
+      }`,
+    !profile.slots && profile.total_capacity && `${count(profile.total_capacity)} pool`,
     `port ${profile.port}`,
   ].filter(Boolean);
 
@@ -221,8 +228,104 @@ function ProfileRow({ profile, engine, offline, pending, onAction, onEdit, onDup
   );
 }
 
+function NewProfileDialog({ profiles, onClose, onDone }) {
+  const [name, setName] = useState('');
+  const [source, setSource] = useState('blank');
+  const [templates, setTemplates] = useState([]);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api('/api/templates')
+      .then((list) => {
+        if (alive && Array.isArray(list)) setTemplates(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const taken = profiles.some((p) => p.name === name);
+  const problem = !name
+    ? 'Enter a profile name.'
+    : taken
+      ? 'A profile with this name already exists.'
+      : !NAME.test(name) && 'Letters, digits, . _ - (max 64), starting with a letter or digit.';
+
+  async function submit(event) {
+    event.preventDefault();
+    if (problem) return;
+    setBusy(true);
+    try {
+      let body = { name, blank: true };
+      if (source.startsWith('template:')) body = { name, template: source.slice('template:'.length) };
+      else if (source.startsWith('profile:')) body = { name, from: source.slice('profile:'.length) };
+      await api('/api/profiles', { method: 'POST', body });
+      await onDone(name);
+      onClose();
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onClose={onClose} maxWidth="xs" fullWidth slotProps={{ paper: { component: 'form', onSubmit: submit } }}>
+      <DialogTitle>New profile</DialogTitle>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <TextField
+          autoFocus
+          fullWidth
+          label="Profile name"
+          placeholder="my-model"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            setError(null);
+          }}
+          error={Boolean((name && problem) || error)}
+          helperText={error || (name && problem) || undefined}
+          sx={{ mt: 1 }}
+        />
+        <TextField
+          select
+          fullWidth
+          label="Start from"
+          value={source}
+          onChange={(e) => setSource(e.target.value)}
+        >
+          <MenuItem value="blank">Blank profile</MenuItem>
+          {templates.length > 0 && <ListSubheader>Default templates</ListSubheader>}
+          {templates.map((t) => (
+            <MenuItem key={`template:${t}`} value={`template:${t}`}>
+              Default: {t}
+            </MenuItem>
+          ))}
+          {profiles.length > 0 && <ListSubheader>Existing profiles</ListSubheader>}
+          {profiles.map((p) => (
+            <MenuItem key={`profile:${p.name}`} value={`profile:${p.name}`}>
+              Copy of {p.name}
+            </MenuItem>
+          ))}
+        </TextField>
+      </DialogContent>
+      <DialogActions>
+        <Button variant="text" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="contained" loading={busy} disabled={Boolean(problem)}>
+          Create
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 export default function Models({ data, offline, pending, ask, notify, refresh, onAction, onEdit }) {
   const [source, setSource] = useState(null);
+  const [creating, setCreating] = useState(false);
 
   const remove = (name) =>
     ask({
@@ -243,15 +346,33 @@ export default function Models({ data, offline, pending, ask, notify, refresh, o
 
   return (
     <section aria-labelledby="profiles-heading">
-      <Typography id="profiles-heading" variant="h6" component="h2" sx={{ mb: 1, px: 0.5 }}>
-        Profiles
-      </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, px: 0.5 }}>
+        <Typography id="profiles-heading" variant="h6" component="h2" sx={{ mr: 'auto' }}>
+          Profiles
+        </Typography>
+        <Button
+          size="small"
+          variant="tonal"
+          startIcon={<AddRounded />}
+          disabled={offline || !data}
+          onClick={() => setCreating(true)}
+        >
+          New profile
+        </Button>
+      </Box>
 
       {!data && <Skeleton variant="rounded" height={220} />}
 
       {data && !data.profiles.length && (
         <Empty icon={ViewInArOutlined} title="No profiles">
-          Add a .conf file to the profiles folder.
+          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
+            <Typography variant="body2" color="text.secondary">
+              Create a profile or add a .conf file to the profiles folder.
+            </Typography>
+            <Button variant="contained" startIcon={<AddRounded />} disabled={offline} onClick={() => setCreating(true)}>
+              New profile
+            </Button>
+          </Box>
         </Empty>
       )}
 
@@ -271,6 +392,18 @@ export default function Models({ data, offline, pending, ask, notify, refresh, o
             />
           ))}
         </Box>
+      )}
+
+      {creating && (
+        <NewProfileDialog
+          profiles={data?.profiles ?? []}
+          onClose={() => setCreating(false)}
+          onDone={async (name) => {
+            await refresh();
+            notify(`Created ${name}`);
+            onEdit(name);
+          }}
+        />
       )}
 
       {source && (
