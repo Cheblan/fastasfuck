@@ -24,6 +24,24 @@ __device__ __forceinline__ int faf_uniform_i32(int v) {
 #endif
 }
 
+__device__ __forceinline__ void faf_store_f32_nt(float *p, float v) {
+#if defined(__HIP_DEVICE_COMPILE__)
+    __builtin_nontemporal_store(v, p);
+#else
+    *p = v;
+#endif
+}
+
+__device__ __forceinline__ void faf_store_f4_nt(float *p, float4 v) {
+#if defined(__HIP_DEVICE_COMPILE__)
+    typedef float faf_f32x4 __attribute__((ext_vector_type(4)));
+    const faf_f32x4 vec = {v.x, v.y, v.z, v.w};
+    __builtin_nontemporal_store(vec, reinterpret_cast<faf_f32x4 *>(p));
+#else
+    *reinterpret_cast<float4 *>(p) = v;
+#endif
+}
+
 // Pack two exact BF16 values already in FP32 (integers 0..255 have low 16 bits == 0) into one bf16x2 u32.
 __device__ __forceinline__ uint32_t pack_bf16_pair_exact(float lo, float hi) {
 #if defined(__HIP_DEVICE_COMPILE__)

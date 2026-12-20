@@ -203,7 +203,7 @@ __global__ void __launch_bounds__(kThreads) FAF_CUMODE
         // barrier, and red_o (read just above) is next written after three more barriers.
     }
 #pragma unroll
-    for (int r = 0; r < kDrRows; ++r) state_out[sbase + r * D] = S[r];
+    for (int r = 0; r < kDrRows; ++r) faf_store_f32_nt(state_out + sbase + r * D, S[r]);
 }
 
 
@@ -787,7 +787,7 @@ __global__ void __launch_bounds__(kWgWaves * 32)
 #pragma unroll
     for (int rt = 0; rt < D / 16; ++rt)
 #pragma unroll
-        for (int v = 0; v < 8; ++v) state_out[(h * D + 16 * rt + 2 * v + half) * D + v_w + col] = S[rt][v];
+        for (int v = 0; v < 8; ++v) faf_store_f32_nt(state_out + (h * D + 16 * rt + 2 * v + half) * D + v_w + col, S[rt][v]);
 }
 
 bool overlaps(const void *a, int64_t a_bytes, const void *b, int64_t b_bytes) {
@@ -1155,7 +1155,7 @@ __device__ inline void gdn_decode_fused_body(const uint16_t *in_proj, const floa
 
 #pragma unroll
     for (int r = 0; r < kFusedRows; ++r) {
-        rec_state_out[sbase + r * D] = S[r];
+        faf_store_f32_nt(rec_state_out + sbase + r * D, S[r]);
     }
 
     if (tid < 3 * D && (kind == 2 || (h % (p.Hv / p.Hk)) == 0)) {

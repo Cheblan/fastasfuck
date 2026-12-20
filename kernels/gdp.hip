@@ -311,9 +311,9 @@ void gdp_per_token_kernel(const T *__restrict__ qkv, int64_t C, const float *__r
     }
 
     if (state_out != nullptr) {
-        *reinterpret_cast<float4 *>(state_out + s_base + v0 * Dk + d0) = make_float4(s0[0], s0[1], s0[2], s0[3]);
+        faf_store_f4_nt(state_out + s_base + v0 * Dk + d0, make_float4(s0[0], s0[1], s0[2], s0[3]));
         if (v1 < Dv) {
-            *reinterpret_cast<float4 *>(state_out + s_base + v1 * Dk + d0) = make_float4(s1[0], s1[1], s1[2], s1[3]);
+            faf_store_f4_nt(state_out + s_base + v1 * Dk + d0, make_float4(s1[0], s1[1], s1[2], s1[3]));
         }
     }
 }
@@ -547,7 +547,7 @@ void gdp_chunked_8tok_kernel(const T *__restrict__ qkv, int64_t C, const float *
     if (state_out != nullptr) {
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
-            state_out[s_base + v_col * Dk + (r_grp + i * 8)] = S_reg[i];
+            faf_store_f32_nt(state_out + s_base + v_col * Dk + (r_grp + i * 8), S_reg[i]);
         }
     }
 }
@@ -742,10 +742,10 @@ void gdp_fused_scan_tile16_kernel(const T *__restrict__ in_proj, int64_t in_ts, 
         }
     }
     if (state_out != nullptr) {
-        *reinterpret_cast<float4 *>(state_out + s_base + (v_base + 0) * kDk + d0) = s0;
-        *reinterpret_cast<float4 *>(state_out + s_base + (v_base + 1) * kDk + d0) = s1;
-        *reinterpret_cast<float4 *>(state_out + s_base + (v_base + 2) * kDk + d0) = s2;
-        *reinterpret_cast<float4 *>(state_out + s_base + (v_base + 3) * kDk + d0) = s3;
+        faf_store_f4_nt(state_out + s_base + (v_base + 0) * kDk + d0, s0);
+        faf_store_f4_nt(state_out + s_base + (v_base + 1) * kDk + d0, s1);
+        faf_store_f4_nt(state_out + s_base + (v_base + 2) * kDk + d0, s2);
+        faf_store_f4_nt(state_out + s_base + (v_base + 3) * kDk + d0, s3);
     }
 }
 
@@ -1332,7 +1332,7 @@ void gdp_wy_wmma_kernel(const uint16_t *__restrict__ qkv, int64_t qkv_ts, const 
         for (int rt = 0; rt < 4; ++rt) {
 #pragma unroll
             for (int v = 0; v < 8; ++v) {
-                state_out[s_base + (dv_w + col) * kDk + dk_w + rt * 16 + 2 * v + half] = S[rt][v];
+                faf_store_f32_nt(state_out + s_base + (dv_w + col) * kDk + dk_w + rt * 16 + 2 * v + half, S[rt][v]);
             }
         }
     }
