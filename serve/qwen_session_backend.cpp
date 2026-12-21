@@ -364,10 +364,14 @@ LogitRows QwenSessionBackend<Traits>::shortlist_or_full(const LogitMasks &masks,
         }
         return l;
     }
-    if (full.empty()) full = session_->last_full_logits();
     LogitRows f;
     f.rows = rows, f.row = logits_row();
-    f.full.assign(full.begin() + at * f.row, full.begin() + (at + rows) * f.row);
+    if (!full.empty()) {
+        f.full.assign(full.begin() + at * f.row, full.begin() + (at + rows) * f.row);
+    } else {
+        // Compute only the failing slice [at, at+rows) instead of all verify rows.
+        f.full = session_->last_full_logits_slice(at, rows);
+    }
     apply_masks(f, masks);
     return f;
 }

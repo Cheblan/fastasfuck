@@ -276,6 +276,7 @@ public:
     // (nothing else may run on the session in between): the exact fallback for a candidate forward whose rows turn
     // out not to hold everything a request can draw. Unmasked, unbiased (the caller applies those, as for full rows).
     std::vector<float> last_full_logits();
+    std::vector<float> last_full_logits_slice(int64_t at, int64_t rows);
 
     // Forward tokens for sequence `seq` at its current pos(), returning last `n_logits` rows [n_logits, vocab] F32
     // (or empty when `want_candidates` was called, populating `candidates()`).

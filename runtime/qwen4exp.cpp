@@ -6,6 +6,7 @@
 #include "runtime/ngram_table.hpp"
 #include "runtime/prefill_profile.hpp"
 #include "runtime/uniq_experts_debug.hpp"
+#include "runtime/verify_profile.hpp"
 
 #include "common/bf16.hpp"
 #include "common/hip_check.hpp"
@@ -1870,17 +1871,24 @@ std::vector<float> Qwen4ExpSession::read_back(size_t n_floats, const char *what,
 }
 
 std::vector<float> Qwen4ExpSession::last_full_logits() {
-    FAF_CHECK(last_n_logits_ > 0 && last_logits_src_buf_.size() > 0,
-                "Qwen4ExpSession::last_full_logits: no saved logits rows");
+    return last_full_logits_slice(0, last_n_logits_);
+}
+
+std::vector<float> Qwen4ExpSession::last_full_logits_slice(int64_t at, int64_t rows) {
+    FAF_CHECK(last_n_logits_ > 0 && last_logits_src_buf_.size() > 0 && at >= 0 && rows >= 1 &&
+                  at + rows <= last_n_logits_,
+              "Qwen4ExpSession::last_full_logits_slice: invalid slice ", at, "..", at + rows, " of ", last_n_logits_);
     const auto &D = m_.dims();
+    const size_t e = m_.act() == Act::F32 ? sizeof(float) : sizeof(uint16_t);
+    uint8_t *src = last_logits_src_buf_.get() + (size_t)(at * D.d) * e;
     const bool lora = m_.has_lm_head_lora();
-    const kernels::LogitsLora lora_rows = lora ? lm_head_lora_rows(last_logits_src_buf_.get(), last_n_logits_) : kernels::LogitsLora{};
-    kernels::linear_qw(last_logits_src_buf_.get(), m_.lm_head(), logits_.get(), last_n_logits_, m_.act(), Act::F32, stream_);
-    if (lora) kernels::logits_lora(logits_.get(), last_n_logits_, D.vocab, D.vocab, lora_rows, stream_);
-    std::vector<float> out((size_t)(last_n_logits_ * D.vocab));
+    const kernels::LogitsLora lora_rows = lora ? lm_head_lora_rows(src, rows) : kernels::LogitsLora{};
+    kernels::linear_qw(src, m_.lm_head(), logits_.get(), rows, m_.act(), Act::F32, stream_);
+    if (lora) kernels::logits_lora(logits_.get(), rows, D.vocab, D.vocab, lora_rows, stream_);
+    std::vector<float> out((size_t)(rows * D.vocab));
     FAF_HIP_CHECK(hipMemcpyAsync(out.data(), logits_.get(), out.size() * sizeof(float), hipMemcpyDeviceToHost, stream_),
-                    "Qwen4ExpSession::last_full_logits d2h");
-    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4ExpSession::last_full_logits sync");
+                    "Qwen4ExpSession::last_full_logits_slice d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "Qwen4ExpSession::last_full_logits_slice sync");
     return out;
 }
 
@@ -2068,14 +2076,18 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     // Dense Q4 / Q8 projection: on the matrix units for large enough forwards when switched on; HT4 weights
     // run their own kernel (its decode/WMMA split, staged in ht4_sc_).
     PrefillProfiler prof;
+    VerifyProfiler &vprof = VerifyProfiler::instance();
     auto lin_s = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act, hipStream_t st) {
         const bool prof_lin = prof.enabled && st == stream_;
+        const bool vprof_lin = vprof.active && st == stream_;
         const size_t sp = prof_lin ? prof.push(PrefillProfiler::kDenseLin) : 0;
+        const size_t vsp = vprof_lin ? vprof.push(VerifyProfiler::kDenseLin) : 0;
         if (w.bits == 10) kernels::linear_qw(x, w, y, ht4_sc_, M, act, out_act, st);
         else if (wmma && M >= kWmmaMinTokens && st == stream_ && x_packed_.size())
             kernels::linear_qw_wmma_packed(x, x_packed_.get(), w, y, M, act, out_act, st);
         else if (wmma && M >= kWmmaMinTokens) kernels::linear_qw_wmma(x, w, y, M, act, out_act, st);
         else kernels::linear_qw(x, w, y, M, act, out_act, st);
+        if (vprof_lin) vprof.pop(vsp);
         if (prof_lin) prof.pop(sp);
     };
     auto lin = [&](const void *x, const QWeightView &w, void *y, int64_t M, Act out_act) {
@@ -2135,6 +2147,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     FAF_TRACE_RANGE(std::string(batch.size() == 1 && runs[0].sq->gdn_to_spare ? "verify"
                                 : T == 1 ? "decode" : "prefill") + " T=" + std::to_string(T) +
                       " runs=" + std::to_string(batch.size()));
+    vprof.begin("qwen4exp", T, stream_);
     FAF_TRACE_STAGE(stage);
     FAF_TRACE_SET(stage, "embed");
     if (runs.size() > 1) {  // the batch's decode-size scalar contract (see the header's forward_batch)
@@ -2245,6 +2258,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     // to mix, x_ unless given (the MTP layer's mtp_x_).
     auto hc_mix = [&](const Qwen4ExpModel::Hc &hc, bool inject, bool inv_ready = false, uint8_t *xb = nullptr) {
         PrefillSpanGuard pg(prof, PrefillProfiler::kHcMix);
+        VerifySpanGuard vg(vprof, VerifyProfiler::kHcMix);
         float *w_in = inject ? w_in_.get() : nullptr;
         uint8_t *X = xb ? xb : x_.get();
         FAF_CHECK((hc.down.bits == 4 || hc.down.bits == 8) && (hc.up.bits == 4 || hc.up.bits == 8),
@@ -2492,6 +2506,8 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             const bool direct_verify_rows = runs.size() == 1 && runs[0].sq->gdn_to_spare;
             uint8_t *gp = direct_verify_rows ? runs[0].sq->verify_in[(size_t)i].get() : proj_.get();
             lin(u_.get(), l.in_proj, gp, T, act);
+            {
+                VerifySpanGuard vg(vprof, VerifyProfiler::kGdnAttn);
             if (!direct_verify_rows)
                 for (Run &r : runs)
                     if (r.sq->gdn_to_spare && r.Tr > 1)
@@ -2616,6 +2632,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                                            kernels::GateAct::Sigmoid, act, stream_, D.gv, D.gstride);
                 }
             }
+            }
             show(L + "gdn_core", gnorm_.get(), D.gz, pt);
             lin(gnorm_.get(), l.out_proj, y_.get(), T, act);
         } else {
@@ -2629,6 +2646,7 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
             const int ai = attn_idx_[(size_t)i];
             const int64_t page_stride = (int64_t)kv_pool_->page_bytes();
             {
+                VerifySpanGuard vg(vprof, VerifyProfiler::kGdnAttn);
                 for (const Run &r : runs) {
                 Qwen4ExpSeqState &sq = *r.sq;
                 const int32_t *bt = sq.d_block_table.get();
@@ -2882,21 +2900,26 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
                                     (l.gate_up.bits == 4 || l.gate_up.bits == 5) && Estack <= 1024 && T * A <= 256 &&
                                     small_dedup_ws_bytes_ > 0;
             if (used_dedup) {
+                VerifySpanGuard vg(vprof, VerifyProfiler::kMoeGu);
                 kernels::moe_dedup_small(route_ids_.get(), T, A, Estack, small_dedup_ws_.get(),
                                          small_dedup_ws_bytes_, l_expert_err, stream_);
                 kernels::linear_qw_experts_gather_swiglu_dedup(u_.get(), l.gate_up, Estack, small_dedup_ws_.get(),
                                                                small_dedup_ws_bytes_, T, A, hh_.get(), act,
                                                                l_expert_err, stream_);
             } else {
+                VerifySpanGuard vg(vprof, VerifyProfiler::kMoeGu);
                 kernels::linear_qw_experts_gather_swiglu(u_.get(), l.gate_up, Estack, route_ids_.get(), T, A, hh_.get(),
                                                          act, l_expert_err, stream_);
             }
-            const bool wave = l.down.bits == 4 &&
-                kernels::try_q4_combine_wave(hh_.get(), l.down.q4, Estack, route_ids_.get(), route_coef_.get(),
-                                             T, A, y_.get(), act, l_expert_err, stream_);
-            if (!wave)
-                kernels::linear_qw_experts_combine(hh_.get(), l.down, Estack, route_ids_.get(), route_coef_.get(), T, A,
-                                                   y_.get(), act, l_expert_err, stream_);
+            {
+                VerifySpanGuard vg(vprof, VerifyProfiler::kMoeDn);
+                const bool wave = l.down.bits == 4 &&
+                    kernels::try_q4_combine_wave(hh_.get(), l.down.q4, Estack, route_ids_.get(), route_coef_.get(),
+                                                 T, A, y_.get(), act, l_expert_err, stream_);
+                if (!wave)
+                    kernels::linear_qw_experts_combine(hh_.get(), l.down, Estack, route_ids_.get(), route_coef_.get(), T, A,
+                                                       y_.get(), act, l_expert_err, stream_);
+            }
         }
         show(L + "experts_h", hh_.get(), A * D.inter, h_f16 ? ProbeType::F16 : pt);  // the routed experts' down input, T rows of A slots
         if (overlap_shared && !fold_shared) {
@@ -2967,14 +2990,17 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
     const kernels::LogitsLora lora_rows = lora ? lm_head_lora_rows(logits_src, n_logits) : kernels::LogitsLora{};
     if (use_lm_2s) {
         const auto &h = m_.lm_head_2s();
-        ensure_draft2s_ws(std::max<int64_t>(kMaxLogits, n_logits), h.V, h.R, h.cap);
-        auto *cd = reinterpret_cast<kernels::LogitCand *>(cand_dev_.get());
-        auto *nan_ptr = reinterpret_cast<uint32_t *>(cd + n_logits * kernels::kLogitCands);
-        kernels::Draft2SParams params{h.E_bf16.get(), h.P_q4.view(), m_.lm_head().q8,
-                                      h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
-        kernels::draft2s_forward(logits_src, params, n_logits, std::min(cand_n_valid, h.V), nullptr, nullptr, nullptr,
-                                 nullptr, nullptr, cd, nan_ptr, nullptr, draft2s_ws_.get(), draft2s_ws_bytes_, stream_,
-                                 lora ? &lora_rows : nullptr);
+        {
+            VerifySpanGuard vg(vprof, VerifyProfiler::kHead);
+            ensure_draft2s_ws(std::max<int64_t>(kMaxLogits, n_logits), h.V, h.R, h.cap);
+            auto *cd = reinterpret_cast<kernels::LogitCand *>(cand_dev_.get());
+            auto *nan_ptr = reinterpret_cast<uint32_t *>(cd + n_logits * kernels::kLogitCands);
+            kernels::Draft2SParams params{h.E_bf16.get(), h.P_q4.view(), m_.lm_head().q8,
+                                          h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
+            kernels::draft2s_forward(logits_src, params, n_logits, std::min(cand_n_valid, h.V), nullptr, nullptr, nullptr,
+                                     nullptr, nullptr, cd, nan_ptr, nullptr, draft2s_ws_.get(), draft2s_ws_bytes_, stream_,
+                                     lora ? &lora_rows : nullptr);
+        }
         if (do_shortlist) {
             const kernels::Draft2SShortlist sl = kernels::draft2s_shortlist(draft2s_ws_.get(), n_logits, h.V, h.R, h.cap);
             const size_t cells = (size_t)(n_logits * h.cap);
@@ -3066,11 +3092,14 @@ std::vector<float> Qwen4ExpSession::forward_batch(std::vector<BatchRun> &batch, 
         }
     }
     prof.end_and_report();
+    vprof.mark_stop_before_sync();
     std::vector<float> logits = cands ? read_back(0, "", n_logits) : read_back((size_t)(n_logits * D.vocab), "");
+    vprof.finish_after_sync();
     for (Run &r : runs) r.sq->pos += r.Tr, r.sq->verify_carry = 0;  // the run's rows consumed its carried token
     for (Run &r : runs) r.sq->mtp_chain_step = -1;
     return logits;
     } catch (...) {
+        vprof.cancel();
         broken_ = true;
         throw;
     }

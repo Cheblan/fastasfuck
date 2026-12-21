@@ -28,6 +28,7 @@
 #include "kernels/wide_residual.hpp"
 #include "runtime/head_build.hpp"
 #include "runtime/uniq_experts_debug.hpp"
+#include "runtime/verify_profile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -911,6 +912,7 @@ bool Mistral5Session::restore_shared_prefix(int seq, const std::vector<int32_t> 
 
 void Mistral5Session::run_linear(const void *x, const QWeightView &w, void *y, int64_t M, Act out_act) {
     PrefillSpanGuard pg(prof_, PrefillProfiler::kDenseLin);
+    VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kDenseLin);
     const Act act = model_.act();
     if (w.bits == 10) {
         linear_qw(x, w, y, ht4_sc_, M, act, out_act, stream_);
@@ -961,20 +963,24 @@ void Mistral5Session::want_candidates(int64_t n_valid, const uint32_t *mask_bits
 }
 
 std::vector<float> Mistral5Session::last_full_logits() {
+    return last_full_logits_slice(0, last_n_logits_);
+}
+
+std::vector<float> Mistral5Session::last_full_logits_slice(int64_t at, int64_t rows) {
     const auto &dm = model_.dims();
-    FAF_CHECK(last_n_logits_ > 0 && last_T_ >= last_n_logits_, "Mistral5Session::last_full_logits: the last forward "
-                "had ", last_n_logits_, " logits rows of ", last_T_);
-    if (last_n_logits_ > max_logits_rows_) {
-        max_logits_rows_ = last_n_logits_;
+    FAF_CHECK(last_n_logits_ > 0 && last_T_ >= last_n_logits_ && at >= 0 && rows >= 1 && at + rows <= last_n_logits_,
+              "Mistral5Session::last_full_logits_slice: invalid slice ", at, "..", at + rows, " of ", last_n_logits_);
+    if (rows > max_logits_rows_) {
+        max_logits_rows_ = rows;
         logits_buf_ = DeviceBuffer<float>(static_cast<size_t>(max_logits_rows_ * dm.vocab), "logits_buf");
     }
-    const void *lm_in = x_buf_.get() + static_cast<size_t>(last_T_ - last_n_logits_) * dm.d * elem_bytes_;
-    run_linear(lm_in, model_.lm_head(), logits_buf_.get(), last_n_logits_, Act::F32);
-    std::vector<float> out(static_cast<size_t>(last_n_logits_ * dm.vocab));
+    const void *lm_in = x_buf_.get() + static_cast<size_t>(last_T_ - last_n_logits_ + at) * dm.d * elem_bytes_;
+    run_linear(lm_in, model_.lm_head(), logits_buf_.get(), rows, Act::F32);
+    std::vector<float> out(static_cast<size_t>(rows * dm.vocab));
     FAF_HIP_CHECK(hipMemcpyAsync(out.data(), logits_buf_.get(), out.size() * sizeof(float), hipMemcpyDeviceToHost,
                                    stream_),
-                    "last_full_logits d2h");
-    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "last_full_logits sync");
+                    "last_full_logits_slice d2h");
+    FAF_HIP_CHECK(hipStreamSynchronize(stream_), "last_full_logits_slice sync");
     return out;
 }
 
@@ -1015,7 +1021,10 @@ bool Mistral5Session::run_dsa_block(const Mistral5Model::Block &b, int dsa_layer
         dsa_indexer_weights_proj(x_slice, b.idx_weights_proj, idx_w_.get(), t_cnt, dm.idx_heads, dm.d, w_scale, act,
                                  stream_);
     }
-    for (const auto &r : runs) run_dsa_attention(b, dsa_layer_idx, r, query0, save_verify);
+    for (const auto &r : runs) {
+        VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kGdnAttn);
+        run_dsa_attention(b, dsa_layer_idx, r, query0, save_verify);
+    }
 
     if (b.attn_wo.bits == 10 && T <= 16) {
         ht4_sc_.ensure_x(T * b.attn_wo.ht4.K);
@@ -1180,20 +1189,32 @@ void Mistral5Session::run_moe_ffn(const Mistral5Model::Block &b, const void *s_i
                                              moe_ws_.get(), moe_ws_.size(), moe_partial_.get(), T, dm.top_k,
                                              moe_e_acc_.get(), act, stream_, b.moe_expert_norm, dm.norm_eps);
     } else if (T >= 2) {
-        moe_dedup_small(moe_ids_.get(), T, dm.top_k, dm.experts, moe_ws_.get(), moe_ws_.size(), moe_err_.get(),
-                        stream_);
-        linear_mxfp4_experts_gather_clamped_relu2_dedup(moe_lat_.get(), b.experts_w1, dm.experts, moe_ws_.get(),
-                                                        moe_ws_.size(), T, dm.top_k, moe_h_.get(), dm.clamp_scale, act,
-                                                        stream_);
-        linear_mxfp4_experts_combine_dedup(moe_h_.get(), b.experts_w2, dm.experts, moe_ids_.get(), moe_weights_.get(),
-                                           moe_ws_.get(), moe_ws_.size(), moe_partial_.get(), T, dm.top_k,
-                                           moe_e_acc_.get(), act, stream_, b.moe_expert_norm, dm.norm_eps);
+        {
+            VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kMoeGu);
+            moe_dedup_small(moe_ids_.get(), T, dm.top_k, dm.experts, moe_ws_.get(), moe_ws_.size(), moe_err_.get(),
+                            stream_);
+            linear_mxfp4_experts_gather_clamped_relu2_dedup(moe_lat_.get(), b.experts_w1, dm.experts, moe_ws_.get(),
+                                                            moe_ws_.size(), T, dm.top_k, moe_h_.get(), dm.clamp_scale, act,
+                                                            stream_);
+        }
+        {
+            VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kMoeDn);
+            linear_mxfp4_experts_combine_dedup(moe_h_.get(), b.experts_w2, dm.experts, moe_ids_.get(), moe_weights_.get(),
+                                               moe_ws_.get(), moe_ws_.size(), moe_partial_.get(), T, dm.top_k,
+                                               moe_e_acc_.get(), act, stream_, b.moe_expert_norm, dm.norm_eps);
+        }
     } else {
-        linear_mxfp4_experts_gather_clamped_relu2(moe_lat_.get(), b.experts_w1, dm.experts, moe_ids_.get(), T,
-                                                  dm.top_k, moe_h_.get(), dm.clamp_scale, act, stream_);
-        linear_mxfp4_experts_combine(moe_h_.get(), b.experts_w2, dm.experts, moe_ids_.get(), moe_weights_.get(), T,
-                                     dm.top_k, moe_e_acc_.get(), act, stream_, moe_partial_.get(), b.moe_expert_norm,
-                                     dm.norm_eps);
+        {
+            VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kMoeGu);
+            linear_mxfp4_experts_gather_clamped_relu2(moe_lat_.get(), b.experts_w1, dm.experts, moe_ids_.get(), T,
+                                                      dm.top_k, moe_h_.get(), dm.clamp_scale, act, stream_);
+        }
+        {
+            VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kMoeDn);
+            linear_mxfp4_experts_combine(moe_h_.get(), b.experts_w2, dm.experts, moe_ids_.get(), moe_weights_.get(), T,
+                                         dm.top_k, moe_e_acc_.get(), act, stream_, moe_partial_.get(), b.moe_expert_norm,
+                                         dm.norm_eps);
+        }
     }
     run_linear(moe_e_acc_.get(), b.moe_up_proj, routed_out_.get(), T, act);
 
@@ -1331,6 +1352,7 @@ void Mistral5Session::run_block(Segments runs, int64_t b_idx, int64_t T, bool sa
         } else {
             // Only recurrence is sequence-local. The packed input, gate and output projections stay shared.
             for (const auto &r : runs) {
+                VerifySpanGuard vg(VerifyProfiler::instance(), VerifyProfiler::kGdnAttn);
                 SeqState &st = seqs_[r.seq];
                 const GdpState &gs_in = st.gdp[g];
                 GdpState &gs_out = save_verify ? st.gdp_spare[g] : st.gdp[g];
@@ -1753,6 +1775,8 @@ std::vector<float> Mistral5Session::forward_impl(const std::vector<int32_t> &ids
     }
 
     prof_.begin("mistral5", T, stream_);
+    VerifyProfiler &vprof = VerifyProfiler::instance();
+    vprof.begin("mistral5", T, stream_);
     const bool need_ids_dev = (T > 16);
     if (need_ids_dev) {
         FAF_HIP_CHECK(hipMemcpyAsync(ids_dev_.get(), ids.data(), static_cast<size_t>(T) * 4, hipMemcpyHostToDevice,
@@ -1995,12 +2019,15 @@ std::vector<float> Mistral5Session::forward_impl(const std::vector<int32_t> &ids
                                        bias_host_.empty();
                 if (use_lm_2s) {
                     const auto &h = model_.lm_head_2s();
-                    ensure_draft2s_ws(std::max<int64_t>(kMaxVerifyRows, n_logits), h.V, h.R, h.cap);
-                    Draft2SParams params{h.E_bf16.get(), h.P_q4.view(), model_.lm_head().q8,
-                                         h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
-                    draft2s_forward(lm_in, params, n_logits, std::min(cands_n_valid, h.V), nullptr, nullptr, nullptr,
-                                    nullptr, nullptr, cd, nan_ptr, nullptr, draft2s_ws_.get(), draft2s_ws_bytes_,
-                                    stream_);
+                    {
+                        VerifySpanGuard vg(vprof, VerifyProfiler::kHead);
+                        ensure_draft2s_ws(std::max<int64_t>(kMaxVerifyRows, n_logits), h.V, h.R, h.cap);
+                        Draft2SParams params{h.E_bf16.get(), h.P_q4.view(), model_.lm_head().q8,
+                                             h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
+                        draft2s_forward(lm_in, params, n_logits, std::min(cands_n_valid, h.V), nullptr, nullptr, nullptr,
+                                        nullptr, nullptr, cd, nan_ptr, nullptr, draft2s_ws_.get(), draft2s_ws_bytes_,
+                                        stream_);
+                    }
                     if (do_shortlist) {  // the exact gathered logits behind the top candidates, for wider truncations
                         const Draft2SShortlist sl = draft2s_shortlist(draft2s_ws_.get(), n_logits, h.V, h.R, h.cap);
                         const size_t cells = static_cast<size_t>(n_logits * h.cap);
@@ -2024,6 +2051,7 @@ std::vector<float> Mistral5Session::forward_impl(const std::vector<int32_t> &ids
                                         "shortlist thr24 d2h");
                     }
                 } else {
+                    VerifySpanGuard vg(vprof, VerifyProfiler::kHead);
                     if (n_logits > max_logits_rows_) {
                         max_logits_rows_ = n_logits;
                         logits_buf_ = DeviceBuffer<float>(static_cast<size_t>(max_logits_rows_ * dm.vocab), "logits_buf");
@@ -2060,6 +2088,7 @@ std::vector<float> Mistral5Session::forward_impl(const std::vector<int32_t> &ids
                                                hipMemcpyDeviceToHost, stream_),
                                 "cands nan d2h");
             } else {
+                VerifySpanGuard vg(vprof, VerifyProfiler::kHead);
                 if (n_logits > max_logits_rows_) {
                     max_logits_rows_ = n_logits;
                     logits_buf_ = DeviceBuffer<float>(static_cast<size_t>(max_logits_rows_ * dm.vocab), "logits_buf");
@@ -2075,6 +2104,7 @@ std::vector<float> Mistral5Session::forward_impl(const std::vector<int32_t> &ids
 
     if (!save_verify) truncate_rows(st, st.pos);
     prof_.end_and_report();
+    vprof.mark_stop_before_sync();
     EmbeddingError err_host{};
     FAF_HIP_CHECK(hipMemcpyAsync(&err_host, emb_err_.get(), sizeof(err_host), hipMemcpyDeviceToHost, stream_),
                     "emb_err d2h");
@@ -2086,6 +2116,7 @@ std::vector<float> Mistral5Session::forward_impl(const std::vector<int32_t> &ids
                         "kv8_err d2h");
     }
     FAF_HIP_CHECK(hipStreamSynchronize(stream_), "forward sync");
+    vprof.finish_after_sync();
     report_embedding_error(err_host, dm.vocab);
     for (int d = 0; kv_q8_ && d < dm.n_dsa; ++d) {
         report_kv8_error(kv8_err_host.data() + static_cast<size_t>(d) * 3, "Mistral5Session::forward");

@@ -656,6 +656,7 @@ public:
     };
     const Candidates &candidates() const { return cand_host_; }  // from the last forward that wanted them
     std::vector<float> last_full_logits();  // recompute full rows from last_logits_src_ on shortlist fallback/audit
+    std::vector<float> last_full_logits_slice(int64_t at, int64_t rows);  // recompute only rows [at, at+rows)
     // Draft verification without a snapshot copy: forward_verify is forward() writing the GDN states into a spare
     // set (the ones before it kept); then exactly one of keep_verify() (the spare set becomes current: as if it were
     // forward()) or drop_verify() (the session is back where it was before the call - position, GDN, PLE, indexer
