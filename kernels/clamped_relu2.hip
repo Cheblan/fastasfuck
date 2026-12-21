@@ -21,16 +21,17 @@ void clamped_relu2_kernel(const T *__restrict__ x, T *__restrict__ out, int64_t 
 }
 
 template <typename T>
-__launch_bounds__(32) FAF_CUMODE __global__
+__launch_bounds__(128) FAF_CUMODE __global__
 void fwht128_out_clamped_relu2_fwht128_in_f16_kernel(const float *__restrict__ y_rot, const float *__restrict__ sv,
                                                      const float *__restrict__ next_su,
                                                      uint16_t *__restrict__ out_rot_f16, int64_t M, int64_t N,
                                                      float clamp_scale) {
-    const int64_t b = static_cast<int64_t>(blockIdx.x);
-    const int64_t m = static_cast<int64_t>(blockIdx.y);
-    if (m >= M) return;
-
+    const int wave = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
+    const int64_t b = static_cast<int64_t>(blockIdx.x) * 4 + wave;
+    const int64_t m = static_cast<int64_t>(blockIdx.y);
+    if (m >= M || (b << 7) >= N) return;
+
     const int64_t d_base = (b << 7) + (lane << 2);
     const int64_t off = m * N + d_base;
 
@@ -96,12 +97,12 @@ void fwht128_out_clamped_relu2_fwht128_in_f16(const float *y_rot, const float *s
                                               hipStream_t stream) {
     if (M <= 0 || N <= 0) return;
     FAF_CHECK((N % 128) == 0, "fwht128_out_clamped_relu2_fwht128_in_f16: N must be multiple of 128");
-    const dim3 grid(static_cast<unsigned>(N / 128), static_cast<unsigned>(M));
+    const dim3 grid(static_cast<unsigned>(((N / 128) + 3) / 4), static_cast<unsigned>(M));
     if (act == Act::BF16) {
-        hipLaunchKernelGGL(fwht128_out_clamped_relu2_fwht128_in_f16_kernel<uint16_t>, grid, dim3(32), 0, stream, y_rot,
+        hipLaunchKernelGGL(fwht128_out_clamped_relu2_fwht128_in_f16_kernel<uint16_t>, grid, dim3(128), 0, stream, y_rot,
                            sv, next_su, out_rot_f16, M, N, clamp_scale);
     } else {
-        hipLaunchKernelGGL(fwht128_out_clamped_relu2_fwht128_in_f16_kernel<float>, grid, dim3(32), 0, stream, y_rot, sv,
+        hipLaunchKernelGGL(fwht128_out_clamped_relu2_fwht128_in_f16_kernel<float>, grid, dim3(128), 0, stream, y_rot, sv,
                            next_su, out_rot_f16, M, N, clamp_scale);
     }
     FAF_HIP_CHECK(hipGetLastError(), "fwht128_out_clamped_relu2_fwht128_in_f16 launch");
