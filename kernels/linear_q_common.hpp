@@ -447,11 +447,134 @@ __global__ void __launch_bounds__(kDenseQThreads)
         }
 }
 
+template <int Bits, typename TY, int G, int MR, int RB, bool P16 = false>
+__global__ void __launch_bounds__(kDenseQThreads)
+    linear_q_dense_rw2_kernel(const uint16_t *x, const uint8_t *q, const uint16_t *scale, const uint16_t *minv, TY *y,
+                              int64_t M, int64_t N, int64_t K) {
+    using Traits = QuantTraits<Bits>;
+    constexpr int kChunk = Traits::kChunk;
+    static_assert(kChunk == 32, "linear_q_dense_rw2_kernel expects 32-code chunks");
+    const int lane = threadIdx.x & 31;
+    const int wave = faf_uniform_i32(threadIdx.x >> 5);
+    const int64_t n0 = ((int64_t)blockIdx.x * 8 + wave) * 2;
+    const int64_t m0 = (int64_t)blockIdx.y * MR;
+    const int rows = (int)((M - m0) < MR ? (M - m0) : MR);
+    float acc[2][MR] = {};
+    if (n0 < N) {
+        for (int64_t k = (int64_t)lane * kChunk; k < K; k += 32 * kChunk) {
+            uint32_t cp[2][16];
+            float s_v[2], mn_v[2];
+#pragma unroll
+            for (int rw = 0; rw < 2; ++rw) {
+                const int64_t n = n0 + rw;
+                if (n < N) {
+                    uint4 lo;
+                    typename Traits::HighBits hb;
+                    Traits::template load_w<G, P16>(q, scale, minv, n, K, k, lo, hb, s_v[rw], mn_v[rw]);
+                    const uint32_t wd[4] = {lo.x, lo.y, lo.z, lo.w};
+#pragma unroll
+                    for (int p = 0; p < 16; ++p) cp[rw][p] = Traits::code_pair(wd, hb, p);
+                }
+            }
+#pragma unroll
+            for (int r0 = 0; r0 < MR; r0 += RB) {
+                uint4 u0[RB], u1[RB], u2[RB], u3[RB];
+#pragma unroll
+                for (int ri = 0; ri < RB; ++ri) {
+                    if (r0 + ri < rows) {
+                        const uint4 *xp = reinterpret_cast<const uint4 *>(x + (m0 + r0 + ri) * K + k);
+                        u0[ri] = xp[0];
+                        u1[ri] = xp[1];
+                        u2[ri] = xp[2];
+                        u3[ri] = xp[3];
+                    }
+                }
+#pragma unroll
+                for (int ri = 0; ri < RB; ++ri) {
+                    const int r = r0 + ri;
+                    if (r < rows) {
+                        const uint32_t xw0[4] = {u0[ri].x, u0[ri].y, u0[ri].z, u0[ri].w};
+                        const uint32_t xw1[4] = {u1[ri].x, u1[ri].y, u1[ri].z, u1[ri].w};
+                        const uint32_t xw2[4] = {u2[ri].x, u2[ri].y, u2[ri].z, u2[ri].w};
+                        const uint32_t xw3[4] = {u3[ri].x, u3[ri].y, u3[ri].z, u3[ri].w};
+                        if constexpr (Traits::kTwoPhaseFma) {
+                            float xs0 = 0.f, xs1 = 0.f;
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs0 = dot2(xw0[j], kOnePair, xs0);
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs0 = dot2(xw1[j], kOnePair, xs0);
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs1 = dot2(xw2[j], kOnePair, xs1);
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs1 = dot2(xw3[j], kOnePair, xs1);
+#pragma unroll
+                            for (int rw = 0; rw < 2; ++rw) {
+                                if (n0 + rw < N) {
+                                    float d0 = 0.f, d1 = 0.f;
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d0 = dot2(xw0[j], cp[rw][j], d0);
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d0 = dot2(xw1[j], cp[rw][4 + j], d0);
+                                    acc[rw][r] = fmaf(s_v[rw], d0, fmaf(mn_v[rw], xs0, acc[rw][r]));
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d1 = dot2(xw2[j], cp[rw][8 + j], d1);
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d1 = dot2(xw3[j], cp[rw][12 + j], d1);
+                                    acc[rw][r] = fmaf(s_v[rw], d1, fmaf(mn_v[rw], xs1, acc[rw][r]));
+                                }
+                            }
+                        } else {
+                            float xs = 0.f;
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs = dot2(xw0[j], kOnePair, xs);
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs = dot2(xw1[j], kOnePair, xs);
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs = dot2(xw2[j], kOnePair, xs);
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) xs = dot2(xw3[j], kOnePair, xs);
+#pragma unroll
+                            for (int rw = 0; rw < 2; ++rw) {
+                                if (n0 + rw < N) {
+                                    float d = 0.f;
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d = dot2(xw0[j], cp[rw][j], d);
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d = dot2(xw1[j], cp[rw][4 + j], d);
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d = dot2(xw2[j], cp[rw][8 + j], d);
+#pragma unroll
+                                    for (int j = 0; j < 4; ++j) d = dot2(xw3[j], cp[rw][12 + j], d);
+                                    acc[rw][r] = fmaf(s_v[rw], d, fmaf(mn_v[rw], xs, acc[rw][r]));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int rw = 0; rw < 2; ++rw)
+#pragma unroll
+        for (int r = 0; r < MR; ++r)
+            for (int off = warpSize / 2; off > 0; off >>= 1) acc[rw][r] += __shfl_xor(acc[rw][r], off);
+    if (lane == 0)
+        for (int rw = 0; rw < 2; ++rw)
+            if (n0 + rw < N)
+                for (int r = 0; r < rows; ++r) store(y, (m0 + r) * N + n0 + rw, acc[rw][r]);
+}
+
 template <int Bits> inline int linear_q_split_k(int64_t K) {
     if constexpr (Bits == 8) {
         if (K <= 2560) return 1;
         int ks = 1;
         while (ks < 8 && K / (1024 * (ks * 2)) >= 1) ks *= 2;
+        return ks;
+    } else if constexpr (Bits == 6) {
+        if (K <= 4096) return 1;
+        int ks = 1;
+        while (ks < 8 && K / (2048 * (ks * 2)) >= 1) ks *= 2;
         return ks;
     } else {
         int ks = 1;
@@ -484,6 +607,25 @@ void linear_q_launch_mr(const char *fn, const TX *x, const DeviceView &w, TY *y,
 template <int Bits, typename TX, typename TY, typename DeviceView>
 void linear_q_launch_dense(const char *fn, const TX *x, const DeviceView &w, TY *y, int64_t M, hipStream_t stream) {
     const int KS = linear_q_split_k<Bits>(w.K);
+    if constexpr (std::is_same_v<TX, uint16_t> && (Bits == 4 || Bits == 6)) {
+        if (M == 8 && KS == 1 && w.N >= 8192 && device_warp_size(kDenseQThreads) == 32) {
+            const dim3 grid((unsigned)((w.N + 15) / 16), 1), block(kDenseQThreads);
+            auto go = [&](auto p16_c) {
+                constexpr bool P16 = decltype(p16_c)::value;
+                // RB=2 for Q4 Panel16 (-15.5 us on Q38_gdn_in), RB=4 for Q4 RM / Q6 (-6.5..-11.2 us).
+                constexpr int RB = (Bits == 4 && P16) ? 2 : 4;
+                switch (w.G) {
+                    case 32: linear_q_dense_rw2_kernel<Bits, TY, 32, 8, RB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                    case 64: linear_q_dense_rw2_kernel<Bits, TY, 64, 8, RB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                    case 128: linear_q_dense_rw2_kernel<Bits, TY, 128, 8, RB, P16><<<grid, block, 0, stream>>>(x, w.q, w.scale, w.minv, y, M, w.N, w.K); break;
+                    default: FAF_FAIL(fn, ": group size ", w.G, " unsupported (32, 64 or 128)");
+                }
+            };
+            if (w.layout == WeightLayout::Panel16) go(std::true_type{});
+            else go(std::false_type{});
+            return;
+        }
+    }
     if (M == 1) linear_q_launch_mr<Bits, TX, TY, 1>(fn, x, w, y, M, KS, stream);
     else if (M == 2) linear_q_launch_mr<Bits, TX, TY, 2>(fn, x, w, y, M, KS, stream);
     else if (M == 3) linear_q_launch_mr<Bits, TX, TY, 3>(fn, x, w, y, M, KS, stream);

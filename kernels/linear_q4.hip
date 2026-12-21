@@ -581,7 +581,7 @@ void report_expert_error(const uint32_t e[3], const char *what) {
 
 bool try_q4_combine_wave(const void *h, const Q4DeviceView &w, int64_t E, const int32_t *ids, const float *coef,
                          int64_t M, int64_t A, void *y, Act act, uint32_t *err, hipStream_t stream) {
-    if (M < 3 || M > 5 || (A != 10 && A != 11) || E < A || E > 1024 || w.N != E * 2560 ||
+    if (M < 1 || M > 15 || (A != 10 && A != 11) || E < A || E > 1024 || w.N != E * 2560 ||
         w.K != 640 || w.G != 128 || w.layout != WeightLayout::RowMajor || act != Act::BF16 ||
         linear_q_split_k<4>(w.K) != 1 || device_warp_size() != 32) return false;
     check_weight_view("try_q4_combine_wave", w);
