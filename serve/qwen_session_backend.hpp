@@ -44,6 +44,18 @@ public:
         return session_->forward(ids, n_logits);
     }
     bool has_mtp() const override { return session_->has_mtp(); }
+    void set_dflash2(std::shared_ptr<const DFlash2Model> model, bool use_compact_head = true) {
+        session_->set_dflash2(std::move(model), use_compact_head);
+    }
+    bool has_dflash2() const override { return session_->has_dflash2(); }
+    DFlash2Draft forward_dflash2(int seq, int32_t anchor_token, int64_t block_size) override {
+        DFlash2Result r = session_->forward_dflash2_seq(seq, anchor_token, block_size);
+        return {std::move(r.tokens), std::move(r.probs), std::move(r.margins)};
+    }
+    DFlash2Draft forward_dflash2(int32_t anchor_token, int64_t block_size) override {
+        DFlash2Result r = session_->forward_dflash2(anchor_token, block_size);
+        return {std::move(r.tokens), std::move(r.probs), std::move(r.margins)};
+    }
     float mtp_draft_step_ms() const override {
         if (!session_->has_mtp()) return 1.64f;
         if (model_.has_draft_head_2s()) {

@@ -1721,14 +1721,15 @@ void Engine::run(Job &job, Slot &sl) {
         // bit-identity path is untouched. Any sampling params: top_k 1..20 (no penalties) verifies on candidate rows,
         // everything else (top_k off or larger, top_p / min_p alone, penalties, logprobs) on full rows - p is exact
         // either way; the draft side only needs the head's candidates.
-        const bool leviathan = !is_greedy && sl.be->supports_draft_cands() &&
+        const bool leviathan = !is_greedy && options_.drafter == Options::DrafterKind::Mtp &&
+                               sl.be->supports_draft_cands() &&
                                mtp_cfg.speculative != Options::MtpSpec::Off;
         OnlineMtpLut &active_lut = leviathan ? mtp_lut_leviathan_ : mtp_lut_;
         // Draft temperature per step: tuned online from counterfactual TVD overlap sum(min(p, q_scale)) over
         // verified positions; falls back to 1.15 - 0.45*T until a (regime, step_group) bucket finishes warmup.
         // Suffix drafting (serve/suffix_draft.hpp): the slot's index follows sl.seq (synced here, appended per step -
         // sl.seq only grows inside this loop).
-        const bool suffix_on = options_.suffix_draft && sl.be->has_mtp();
+        const bool suffix_on = options_.suffix_draft && options_.drafter == Options::DrafterKind::Mtp && sl.be->has_mtp();
         const int suffix_regime = is_greedy ? 0 : 1;
         // Persists per slot/regime across turns so short tool-call turns inherit the model's observed head rate.
         HeadRate &head_rate = sl.suffix_head_rate[suffix_regime];
@@ -1950,7 +1951,232 @@ void Engine::run(Job &job, Slot &sl) {
             }
             bool ple_prefetched = false;
             bool sfx_declined = false;  // a suffix chain agreed with the head's first draft and was not taken
-            if (sl.be->has_mtp() && !stop_due() && (tool_prefix_fed || parser.in_reasoning())) {
+            if (options_.drafter == Options::DrafterKind::DFlash2 && sl.be->has_dflash2() && !stop_due()) {
+                const int64_t room = req.max_tokens - res.completion_tokens;
+                int64_t block = options_.dflash2_block;
+                if (arbiter_) {
+                    const int64_t n = std::max<int64_t>(1, arbiter_->decoding_count());
+                    block = std::min(block, std::max<int64_t>(2, arbiter_->backend().max_verify_rows() / n));
+                }
+                const int64_t steps = std::min(block - 1, room);
+                std::vector<int32_t> ids{id};
+                OnlineMtpLut::DraftObs df_lut_obs[OnlineMtpLut::kMaxK]{};
+                size_t df_lut_obs_n = 0;
+                double df_round_d_ms = 0.0;
+                const auto df_verify_cost = [&](int64_t rows) -> float {
+                    if (rows >= 1 && rows < HwLatencyReport::kRows) {
+                        const uint64_t cnt = g_hw_stats.verify_count[rows].load(std::memory_order_relaxed);
+                        if (cnt >= 2) {
+                            return (float)((double)g_hw_stats.verify_time_ns[rows].load(std::memory_order_relaxed) /
+                                           1e6 / (double)cnt);
+                        }
+                        // Linear interpolation/extrapolation from nearest two measured verify lengths
+                        int64_t lo = -1, hi = -1;
+                        for (int64_t r = rows - 1; r >= 1; --r) {
+                            if (g_hw_stats.verify_count[r].load(std::memory_order_relaxed) >= 2) { lo = r; break; }
+                        }
+                        for (int64_t r = rows + 1; r < HwLatencyReport::kRows; ++r) {
+                            if (g_hw_stats.verify_count[r].load(std::memory_order_relaxed) >= 2) { hi = r; break; }
+                        }
+                        if (lo > 0 && hi > 0) {
+                            const float vlo = (float)((double)g_hw_stats.verify_time_ns[lo].load(std::memory_order_relaxed) /
+                                                      1e6 / (double)g_hw_stats.verify_count[lo].load(std::memory_order_relaxed));
+                            const float vhi = (float)((double)g_hw_stats.verify_time_ns[hi].load(std::memory_order_relaxed) /
+                                                      1e6 / (double)g_hw_stats.verify_count[hi].load(std::memory_order_relaxed));
+                            return vlo + (vhi - vlo) * ((float)(rows - lo) / (float)(hi - lo));
+                        }
+                        if (lo > 0) {
+                            const float vlo = (float)((double)g_hw_stats.verify_time_ns[lo].load(std::memory_order_relaxed) /
+                                                      1e6 / (double)g_hw_stats.verify_count[lo].load(std::memory_order_relaxed));
+                            return vlo + 2.2f * (float)(rows - lo);
+                        }
+                        if (hi > 0) {
+                            const float vhi = (float)((double)g_hw_stats.verify_time_ns[hi].load(std::memory_order_relaxed) /
+                                                      1e6 / (double)g_hw_stats.verify_count[hi].load(std::memory_order_relaxed));
+                            return std::max(1.0f, vhi - 2.2f * (float)(hi - rows));
+                        }
+                    }
+                    const float p_v = mtp_cfg.hw_profile.get_verify_cost(rows, true);
+                    return p_v > 1.0f ? p_v : (15.0f + 2.2f * (float)std::max<int64_t>(0, rows - 1));
+                };
+                if (steps > 0) {
+                    const auto t_draft_start = std::chrono::steady_clock::now();
+                    LmBackend::DFlash2Draft df = sl.be->forward_dflash2(id, steps + 1);
+                    const auto t_draft_end = std::chrono::steady_clock::now();
+                    const uint64_t ns_d =
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(t_draft_end - t_draft_start).count();
+                    const double ms_d = std::chrono::duration<double, std::milli>(t_draft_end - t_draft_start).count();
+                    df_round_d_ms = ms_d;
+                    if (prev_round_rollback) {
+                        prev_round_rollback = false;
+                        g_hw_stats.rb_draft_time_ns.fetch_add(ns_d, std::memory_order_relaxed);
+                        g_hw_stats.rb_draft_count.fetch_add(1, std::memory_order_relaxed);
+                        res.mtp_rb_draft_ms += ms_d;
+                        ++res.mtp_rb_draft_calls;
+                    } else {
+                        g_hw_stats.draft_time_ns.fetch_add(ns_d, std::memory_order_relaxed);
+                        g_hw_stats.draft_count.fetch_add(1, std::memory_order_relaxed);
+                        res.mtp_draft_ms += ms_d;
+                        ++res.mtp_draft_calls;
+                    }
+                    StructuredOutput::Cursor draft_at = so ? so->cursor() : StructuredOutput::Cursor{};
+                    size_t valid_n = 0;
+                    for (size_t i = 0; i < df.tokens.size(); ++i) {
+                        const int32_t d = df.tokens[i];
+                        if (d < 0 || d >= n_valid) break;
+                        if (d == im_end_ || d == eot_) break;
+                        if (d == call_begin_ && options_.think_close_on_call && parser.in_reasoning()) break;
+                        if (so) {
+                            if (!so->allows(draft_at, d)) break;
+                            draft_at = so->after(draft_at, d);
+                        }
+                        ++valid_n;
+                    }
+                    const float df_tau = ema_T / std::max(1.0f, ema_E);
+                    if (options_.dflash2_gate == Options::DFlash2Gate::Cost) {
+                        // Observe unbiased seen distribution across all generated positions (sunk cost).
+                        for (size_t i = 0; i < valid_n && i < df.probs.size(); ++i) {
+                            const int bin = OnlineMtpLut::bin_for_prob(df.probs[i]);
+                            dflash2_lut_.observe_seen(0, (int64_t)i, bin);
+                        }
+                        float P_cum = 1.0f;
+                        for (size_t i = 0; i < valid_n; ++i) {
+                            const float prob = (i < df.probs.size()) ? df.probs[i] : 0.5f;
+                            const int bin = OnlineMtpLut::bin_for_prob(prob);
+                            const float p_i = dflash2_lut_.cond_prob(0, (int64_t)i, bin);
+                            const float P_cum_next = P_cum * p_i;
+                            const float dv = std::max(0.1f, df_verify_cost((int64_t)i + 2) - df_verify_cost((int64_t)i + 1));
+                            if (P_cum_next * df_tau <= dv) break;
+                            ids.push_back(df.tokens[i]);
+                            if (df_lut_obs_n < (size_t)OnlineMtpLut::kMaxK) {
+                                df_lut_obs[df_lut_obs_n++] = {(int)i, bin};
+                            }
+                            P_cum = P_cum_next;
+                        }
+                    } else if (options_.dflash2_gate == Options::DFlash2Gate::Margin) {
+                        for (size_t i = 0; i < valid_n; ++i) {
+                            const float mg = (i < df.margins.size()) ? df.margins[i] : 100.0f;
+                            if (mg < options_.dflash2_margin) break;
+                            ids.push_back(df.tokens[i]);
+                        }
+                    } else {
+                        for (size_t i = 0; i < valid_n; ++i) {
+                            ids.push_back(df.tokens[i]);
+                        }
+                    }
+                    if (ids.size() > 1) {
+                        sl.be->prefetch_ple(ids, 0);
+                        ple_prefetched = true;
+                    }
+                }
+                const int64_t k = (int64_t)ids.size() - 1;
+                if (k > 0) {
+                    res.mtp_drafted_tokens += k;
+                    ++res.decode_forwards;
+                    const auto t_v0 = std::chrono::steady_clock::now();
+                    LogitRows ml = sl.be->forward_verify_rows(
+                        ids, k + 1, cands, n_valid, masks_for(std::vector<int32_t>(ids.begin() + 1, ids.end())));
+                    const auto t_v1 = std::chrono::steady_clock::now();
+                    const uint64_t ns_v = std::chrono::duration_cast<std::chrono::nanoseconds>(t_v1 - t_v0).count();
+                    if (k + 1 < HwLatencyReport::kRows) {
+                        g_hw_stats.verify_time_ns[k + 1].fetch_add(ns_v, std::memory_order_relaxed);
+                        g_hw_stats.verify_count[k + 1].fetch_add(1, std::memory_order_relaxed);
+                    }
+                    FAF_CHECK(ml.rows == k + 1, "Engine: DFlash2 verify of ", k + 1, " tokens returned ", ml.rows,
+                              " logits rows");
+                    int64_t j = 0;
+                    int32_t v = -1;
+                    bool ended = false, cut = false;
+                    for (; j < k; ++j) {
+                        guard(ml, j);
+                        v = sampler.sample(ml, j);
+                        if (v != ids[(size_t)j + 1]) break;
+                        ++res.mtp_accepted_tokens, ++res.completion_tokens;
+                        if (so) so->feed(v);
+                        const bool st = feed_with_logprob(v, ml, j);
+                        if (!events.empty()) sink.on_events(events), events.clear();
+                        if (st || res.completion_tokens >= req.max_tokens) {
+                            reason = st ? "stop" : "length";
+                            ended = true;
+                            ++j;
+                            break;
+                        }
+                        if (j + 1 < k && stop_due()) {
+                            ++j;
+                            cut = true;
+                            break;
+                        }
+                    }
+                    if (df_lut_obs_n > 0) {
+                        dflash2_lut_.update(0, df_lut_obs, df_lut_obs_n, (int)j, ended || cut);
+                    }
+                    {
+                        const float decay = mtp_cfg.ema_decay;
+                        const float round_T = (float)((double)ns_v / 1e6 + df_round_d_ms);
+                        const float round_E = 1.0f + (float)j;
+                        ema_T = (1.0f - decay) * ema_T + decay * round_T;
+                        ema_E = (1.0f - decay) * ema_E + decay * round_E;
+                    }
+                    arbiter_->report_slot_acceptance(sl.index, 1 + (int)j);
+                    if (cut) {
+                        sl.be->keep_verify_prefix(ids, j + 1);
+                        prev_round_rollback = true;
+                        sl.seq.insert(sl.seq.end(), ids.begin(), ids.begin() + j + 1);
+                        step(k, j, j + 1);
+                        logits = ml.row_of(j);
+                        continue;
+                    }
+                    if (ended) {
+                        if (j < k) { sl.be->keep_verify_prefix(ids, j + 1); prev_round_rollback = true; }
+                        else { sl.be->keep_verify(); prev_round_rollback = false; }
+                        sl.seq.insert(sl.seq.end(), ids.begin(), ids.begin() + j + 1);
+                        step(k, j, j + 1);
+                        break;
+                    }
+                    if (j == k) {
+                        sl.be->keep_verify();
+                        prev_round_rollback = false;
+                        sl.seq.insert(sl.seq.end(), ids.begin(), ids.end());
+                        step(k, k, k + 1);
+                        logits = ml.row_of(k);
+                        continue;
+                    }
+                    ++res.mtp_rollbacks, ++res.completion_tokens, ++res.mtp_reject_at[std::min<int64_t>(j, kMtpMaxDraft - 1)];
+                    {
+                        std::vector<int32_t> next(ids.begin(), ids.begin() + j + 1);
+                        next.push_back(v);
+                        sl.be->prefetch_ple(next, j + 1);
+                    }
+                    sl.be->keep_verify_prefix(ids, j + 1);
+                    prev_round_rollback = true;
+                    sl.seq.insert(sl.seq.end(), ids.begin(), ids.begin() + j + 1);
+                    if (v == im_end_ || v == eot_) {
+                        if (req.raw_completion && req.logprobs)
+                            pending_lps.push_back(sampler.compute_logprob(ml, j, v, req.top_logprobs));
+                        step(k, j, j + 1);
+                        reason = "stop";
+                        break;
+                    }
+                    if (misplaced_call(v)) {
+                        step(k, j, j + 1);
+                        if (!close_think_before_call(v)) {
+                            reason = "length";
+                            break;
+                        }
+                        continue;
+                    }
+                    if (so) so->feed(v);
+                    const bool st = feed_with_logprob(v, ml, j);
+                    if (!events.empty()) sink.on_events(events), events.clear();
+                    step(k, j, j + 1);
+                    if (st || res.completion_tokens >= req.max_tokens) {
+                        reason = st ? "stop" : "length";
+                        break;
+                    }
+                    carry = v;
+                    continue;
+                }
+            } else if (options_.drafter == Options::DrafterKind::Mtp && sl.be->has_mtp() && !stop_due() && (tool_prefix_fed || parser.in_reasoning())) {
                 const int64_t room = req.max_tokens - res.completion_tokens;  // >= 1 here
                 // Several slots decoding: at most as many drafts as let every slot's verify run fit one batched
                 // forward (max_verify_rows / decoding slots - 1: 2 slots 7, 3 slots 4, 4 slots 3). Past the budget the

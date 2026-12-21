@@ -208,7 +208,7 @@ faf_hip_sources(faf_kernels kernels/norm.hip kernels/embedding.hip kernels/linea
     kernels/mtp_pick.hip kernels/logits_topk.hip kernels/logits_bias.hip kernels/logits_lora.hip kernels/draft2s.hip kernels/vision.hip kernels/kv8.hip
     kernels/fwht.hip kernels/linear_ht4.hip kernels/moe_ht4.hip
     kernels/moe_mxfp4.hip kernels/wide_residual.hip kernels/dsa_indexer.hip kernels/attention_mqa.hip
-    kernels/clamped_relu2.hip kernels/gdp.hip)
+    kernels/clamped_relu2.hip kernels/gdp.hip kernels/dflash2.hip)
 target_include_directories(faf_kernels PUBLIC "${CMAKE_SOURCE_DIR}")
 target_link_libraries(faf_kernels PUBLIC faf_rocm faf_formats)
 
@@ -232,7 +232,7 @@ target_compile_options(ht_trellis_cpu PRIVATE -ffp-contract=off -fopenmp)
 target_link_options(ht_trellis_cpu PRIVATE -fopenmp)
 
 add_library(faf_model STATIC runtime/qwen4exp.cpp runtime/qwen4moe.cpp runtime/mistral5.cpp runtime/vision_tower.cpp
-    runtime/head_build.cpp
+    runtime/head_build.cpp runtime/dflash2.cpp
     runtime/faf_loader.cpp runtime/ngram_rows.cpp runtime/ngram_table.cpp runtime/act_pca.cpp)
 target_link_libraries(faf_model PUBLIC faf_kernels faf_formats faf_runtime)
 # ROCTX ranges (common/trace.hpp) for profiler timelines - off in every shipping build.

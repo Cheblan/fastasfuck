@@ -22,6 +22,7 @@
 #include "kernels/draft2s.hpp"
 #include "kernels/moe_grouped.hpp"
 #include "kernels/moe_router.hpp"
+#include "kernels/dflash2.hpp"
 #include "kernels/mtp_pick.hpp"
 #include "kernels/ple.hpp"
 #include "kernels/qsa_indexer.hpp"
@@ -1390,6 +1391,12 @@ void Qwen4MoeSession::reset_seq_state(Qwen4MoeSeqState &s) {
         FAF_HIP_CHECK(hipMemsetAsync(s.ple_state.get(), 0, s.ple_state.size(), stream_), "Qwen4MoeSession: zero PLE state");
         s.ple_hist = PleHistory::fresh(m_.ngram_rows().hash_params());
     }
+    if (dflash2_model_) {
+        const int idx = seq_index(s);
+        if (idx >= 0 && idx < (int)dflash2_seqs_.size() && dflash2_seqs_[(size_t)idx]) {
+            dflash2_seqs_[(size_t)idx]->reset();
+        }
+    }
     s.rewind_to.push_back(0);
 }
 
@@ -2542,6 +2549,16 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
         if (i == D.ple_layer) inv_ready = false;  // the PLE changed X after the last injection
         FAF_TRACE_SET(stage, "L" + std::to_string(i) + (D.is_attention[(size_t)i] ? " attn" : " gdn"));
         hc_mix(l.hc_attn, true, inv_ready);
+        if (dflash2_model_ && dflash2_model_->config().use_hc_mixed) {
+            const auto &tgt_layers = dflash2_model_->config().target_layer_ids;
+            for (size_t slot = 0; slot < tgt_layers.size(); ++slot) {
+                if (tgt_layers[slot] == i) {
+                    kernels::dflash2_copy_hc_mixed_bf16(u_.get(), dflash_features_.get(), T, D.d,
+                                                        (int64_t)tgt_layers.size(), (int64_t)slot, act, stream_);
+                    break;
+                }
+            }
+        }
         show(L + "attn_in", u_.get(), D.d, pt);
         show(L + "attn_w_in", w_in_.get(), D.H, ProbeType::F32);
         if (!D.is_attention[(size_t)i]) {
@@ -2989,6 +3006,16 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
             inv_ready = inject_y();
         }
         show(L + "out", x_.get(), n4, pt);
+        if (dflash2_model_ && !dflash2_model_->config().use_hc_mixed) {
+            const auto &tgt_layers = dflash2_model_->config().target_layer_ids;
+            for (size_t slot = 0; slot < tgt_layers.size(); ++slot) {
+                if (tgt_layers[slot] == i) {
+                    kernels::dflash2_stream_mean_bf16(x_.get(), dflash_features_.get(), T, D.d,
+                                                      (int64_t)tgt_layers.size(), (int64_t)slot, act, stream_);
+                    break;
+                }
+            }
+        }
     }
     // Indexer tails: every attention layer wrote tail_out = the other buffer this call, per run.
     for (Run &r : runs) r.sq->tail_cur = 1 - r.sq->tail_cur;
@@ -3139,6 +3166,16 @@ std::vector<float> Qwen4MoeSession::forward_batch(std::vector<BatchRun> &batch, 
     vprof.mark_stop_before_sync();
     std::vector<float> logits = cands ? read_back(0, "", n_logits) : read_back((size_t)(n_logits * D.vocab), "");
     vprof.finish_after_sync();
+    if (dflash2_model_) {
+        const int64_t n_taps = (int64_t)dflash2_model_->config().target_layer_ids.size();
+        for (const Run &r : runs) {
+            const int sidx = seq_index(*r.sq);
+            if (sidx >= 0 && sidx < (int)dflash2_seqs_.size() && dflash2_seqs_[(size_t)sidx]) {
+                const uint16_t *feat_ptr = dflash_features_.get() + (size_t)(r.base * n_taps * D.d);
+                dflash2_seqs_[(size_t)sidx]->inject_target_features(feat_ptr, r.p, r.Tr, stream_);
+            }
+        }
+    }
     for (Run &r : runs) r.sq->pos += r.Tr, r.sq->verify_carry = 0;  // the run's rows consumed its carried token
     for (Run &r : runs) r.sq->mtp_chain_step = -1;
     return logits;
@@ -3326,6 +3363,12 @@ void Qwen4MoeSession::drop_verify_seq(Qwen4MoeSeqState &sq) {
     sq.pos3_start = sq.verify_hist_start_before, sq.history_ever_interleaved = sq.verify_ever_before;
     sq.verify_hist_before.clear();
     sq.mtp_chain_step = -1;
+    if (dflash2_model_) {
+        const int idx = seq_index(sq);
+        if (idx >= 0 && idx < (int)dflash2_seqs_.size() && dflash2_seqs_[(size_t)idx]) {
+            dflash2_seqs_[(size_t)idx]->rewind(sq.verify_pos);
+        }
+    }
     sq.rewind_to.push_back(sq.verify_pos);  // rows past it were overwritten: snapshots beyond it no longer match
     sq.verify_pending = false;
     sq.verify_rows = 0, sq.verify_carry = 0;
@@ -3497,6 +3540,9 @@ void Qwen4MoeSession::keep_verify_batch(const std::vector<KeepRun> &runs) {
                 sq.tail_cur = 1 - sq.verify_tail_cur;
                 sq.mtp_tail_cur = 1 - sq.verify_mtp_tail_cur;
                 sq.mtp_chain_step = -1;
+                if (dflash2_model_ && r.seq >= 0 && r.seq < (int)dflash2_seqs_.size() && dflash2_seqs_[(size_t)r.seq]) {
+                    dflash2_seqs_[(size_t)r.seq]->rewind(sq.pos);
+                }
                 sq.rewind_to.push_back(sq.pos);
                 sq.verify_pending = false;
                 sq.verify_rows = 0;
@@ -3637,6 +3683,12 @@ void Qwen4MoeSession::keep_verify_prefix_seq(Qwen4MoeSeqState &sq, int64_t rows)
     }
     sq.tail_cur = 1 - sq.verify_tail_cur, sq.mtp_tail_cur = 1 - sq.verify_mtp_tail_cur;
     sq.mtp_chain_step = -1;
+    if (dflash2_model_) {
+        const int idx = seq_index(sq);
+        if (idx >= 0 && idx < (int)dflash2_seqs_.size() && dflash2_seqs_[(size_t)idx]) {
+            dflash2_seqs_[(size_t)idx]->rewind(sq.pos);
+        }
+    }
     sq.rewind_to.push_back(sq.pos);  // the verify's rows past sq.pos get overwritten: snapshots beyond it no longer match
     sq.verify_pending = false, sq.verify_rows = 0, sq.verify_carry = 0;
     } catch (...) {
@@ -4302,6 +4354,58 @@ Qwen4MoeSession::MtpCands Qwen4MoeSession::forward_mtp_cands_seq(int seq, int32_
 void Qwen4MoeSession::mtp_done(int seq, int64_t step) {
     Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
     sq.mtp_chain_step = step, sq.mtp_chain_pos = sq.pos;
+}
+
+void Qwen4MoeSession::set_dflash2(std::shared_ptr<const DFlash2Model> model, bool use_compact_head) {
+    dflash2_model_ = std::move(model);
+    dflash2_compact_head_ = use_compact_head;
+    dflash2_seqs_.clear();
+    if (dflash2_model_) {
+        const int64_t n_taps = (int64_t)dflash2_model_->config().target_layer_ids.size();
+        dflash_features_ = DeviceBuffer<uint16_t>((size_t)(max_tokens_ * n_taps * m_.dims().d), "dflash_features");
+        for (int64_t s = 0; s < n_slots(); ++s) {
+            dflash2_seqs_.push_back(std::make_unique<DFlash2Session>(dflash2_model_, dflash2_model_->config().sliding_window));
+        }
+    }
+}
+
+DFlash2Result Qwen4MoeSession::forward_dflash2(int32_t anchor_token, int64_t block_size) {
+    return forward_dflash2_seq(0, anchor_token, block_size);
+}
+
+DFlash2Result Qwen4MoeSession::forward_dflash2_seq(int seq, int32_t anchor_token, int64_t block_size) {
+    FAF_CHECK(seq >= 0 && seq < n_slots(), "Qwen4MoeSession::forward_dflash2: seq ", seq, " out of range");
+    FAF_CHECK(dflash2_model_ != nullptr, "Qwen4MoeSession::forward_dflash2: DFlash2 model not loaded");
+    FAF_CHECK(seq < (int)dflash2_seqs_.size() && dflash2_seqs_[(size_t)seq],
+              "Qwen4MoeSession::forward_dflash2: session not allocated");
+
+    const Qwen4MoeSeqState &sq = *seqs_[(size_t)seq];
+    const int64_t pos = sq.pos;
+    const int64_t draft_count = block_size > 0 ? block_size - 1 : dflash2_model_->config().block_size - 1;
+
+    const void *embed_ptr = m_.is_embed_q8() ? static_cast<const void *>(&m_.embed_q8())
+                                             : static_cast<const void *>(m_.embed());
+
+    kernels::Draft2SParams lm2s{};
+    const kernels::Draft2SParams *head_2s_ptr = nullptr;
+    int64_t head_2s_n_valid = 0;
+    if (dflash2_compact_head_ && m_.has_draft_head_2s() && m_.act() == Act::BF16) {
+        const auto &h = m_.draft_head_2s();
+        lm2s = {h.E_bf16.get(), h.P_q4.view(), m_.lm_head().q8,
+                h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
+        head_2s_ptr = &lm2s;
+        head_2s_n_valid = (lm2s.row_map != nullptr) ? h.V : std::min(h.V, m_.dims().vocab);
+    } else if (m_.has_lm_head_2s() && m_.act() == Act::BF16) {
+        const auto &h = m_.lm_head_2s();
+        lm2s = {h.E_bf16.get(), h.P_q4.view(), m_.lm_head().q8,
+                h.row_map.size() ? h.row_map.get() : nullptr, h.R, h.V, h.M_cand, h.cap};
+        head_2s_ptr = &lm2s;
+        head_2s_n_valid = (lm2s.row_map != nullptr) ? h.V : std::min(h.V, m_.dims().vocab);
+    }
+
+    return dflash2_seqs_[(size_t)seq]->forward_block(
+        anchor_token, pos, draft_count, embed_ptr, m_.is_embed_q8(),
+        m_.dims().vocab, m_.lm_head(), head_2s_ptr, head_2s_n_valid, stream_);
 }
 
 }  // namespace faf

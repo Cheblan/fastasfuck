@@ -126,6 +126,19 @@ public:
         return forward(ids, n_logits > 0);
     }
     virtual bool has_mtp() const { return false; }
+    struct DFlash2Draft {
+        std::vector<int32_t> tokens;
+        std::vector<float> probs;
+        std::vector<float> margins;
+    };
+    virtual bool has_dflash2() const { return false; }
+    virtual DFlash2Draft forward_dflash2(int seq, int32_t anchor_token, int64_t block_size) {
+        (void)seq, (void)anchor_token, (void)block_size;
+        return {};
+    }
+    virtual DFlash2Draft forward_dflash2(int32_t anchor_token, int64_t block_size) {
+        return forward_dflash2(0, anchor_token, block_size);
+    }
     // Latency of one MTP draft step in milliseconds (used by Cost-gate)
     virtual float mtp_draft_step_ms() const { return 2.16f; }
     // Extra latency (ms) of one MTP draft step at sequence position `pos` (e.g. DSA indexer at pos > dsa_topk).
@@ -807,6 +820,12 @@ public:
         void set_mtp_speculative(const std::string &r) {
             mtp_speculative = (r == "off") ? MtpSpec::Off : (r == "on") ? MtpSpec::On : MtpSpec::Auto;
         }
+        enum class DrafterKind { Mtp, DFlash2, Off };
+        enum class DFlash2Gate { Off, Cost, Margin };
+        DrafterKind drafter = DrafterKind::Mtp;
+        DFlash2Gate dflash2_gate = DFlash2Gate::Cost;
+        float dflash2_margin = 1.0f;
+        int64_t dflash2_block = 8;
         PromptCache *cache = nullptr;
         float mtp_margin = 1.5f;  // logit margin (top1 - top2) required to draft MTP token
         int64_t mtp_draft = 1;    // most drafts per verify (the head chained), 1..15
@@ -1057,6 +1076,7 @@ private:
     mutable std::mutex mtp_mu_;
     OnlineMtpLut mtp_lut_;
     OnlineMtpLut mtp_lut_leviathan_{OnlineMtpLut::PriorMode::Leviathan};
+    OnlineMtpLut dflash2_lut_{OnlineMtpLut::PriorMode::Argmax};
     OnlineDraftTempTuner draft_temp_tuner_;
     std::condition_variable cv_;
     std::deque<Job> queue_;

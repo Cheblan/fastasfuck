@@ -365,6 +365,15 @@ std::vector<ConfigOption> faf_server_options(const std::string &models_dir) {
          "prefill attention's P * V: exact (P as BF16 hi + lo) or fast (P as one BF16 term, as flash attention does)"},
         {"kv-cache", K::Text, 0, 0, "q8",
          "attention K/V cache: q8 (8 bits, layout c: ~56% of bf16's memory and prompt-cache bytes) or bf16"},
+        {"drafter", K::Text, 0, 0, "mtp", "speculative drafter: mtp, dflash2, or off"},
+        {"dflash2-weights", K::PathOrOff, 0, 0, "off", "path to DFlash2 .faf file or directory"},
+        {"dflash2-block", K::Int, 2, 16, "8", "DFlash2 draft block size (1 anchor + block-1 drafts)"},
+        {"dflash2-compact-head", K::OnOff, 0, 0, "on",
+         "DFlash2: use compact draft_head_2s (respecting mtp-vocab-filter) instead of full lm_head_2s"},
+        {"dflash2-gate", K::Text, 0, 0, "cost",
+         "DFlash2 post-draft truncation gate before verify: cost, margin, or off"},
+        {"dflash2-margin", K::Number, 0, 20, "1.0",
+         "DFlash2 selector margin cutoff when --dflash2-gate margin"},
         {"mtp", K::OnOff, 0, 0, "on", "MTP drafting"},
         // MTP defaults: chained drafts at margin 1.5 with mtp-vocab-filter, 7 drafts (reasons in
         // deploy/faf-server.conf).

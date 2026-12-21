@@ -38,6 +38,7 @@
 #include "runtime/ple_hash.hpp"
 #include "runtime/q4_device.hpp"
 #include "runtime/qweight.hpp"
+#include "runtime/dflash2.hpp"
 #include "runtime/faf_loader.hpp"
 #include "runtime/lm_head_lora.hpp"
 #include "kernels/ablit.hpp"
@@ -783,6 +784,10 @@ public:
     void set_lookahead(std::vector<int32_t> next_ids) { set_lookahead(0, std::move(next_ids)); }
     void set_lookahead(int seq, std::vector<int32_t> next_ids);
     bool has_mtp() const { return mtp_; }
+    void set_dflash2(std::shared_ptr<const DFlash2Model> model, bool use_compact_head = true);
+    bool has_dflash2() const { return dflash2_model_ != nullptr; }
+    DFlash2Result forward_dflash2(int32_t anchor_token, int64_t block_size = 0);
+    DFlash2Result forward_dflash2_seq(int seq, int32_t anchor_token, int64_t block_size = 0);
     // The MTP head's logits [vocab] FP32 for the token at pos() - the one the last forward's logits chose - i.e.
     // its draft of the token at pos() + 1. Doesn't advance pos() or change the
     // state a later forward reads (its KV row at pos() is the one that forward writes again). Needs MTP on.
@@ -912,6 +917,10 @@ private:
     // broadcast add). The head's own K/V cache, keys, tails, streams and chain buffers live in the state (a chain
     // step swaps mtp_x_ against the state's mtp_chain_prev_, so only one state may draft at a time).
     bool mtp_ = false;
+    std::shared_ptr<const DFlash2Model> dflash2_model_;
+    bool dflash2_compact_head_ = true;
+    std::vector<std::unique_ptr<DFlash2Session>> dflash2_seqs_;
+    DeviceBuffer<uint16_t> dflash_features_;
     int64_t mtp_vocab_ = 0;  // set to the vocabulary by the constructor
     DeviceBuffer<uint8_t> mtp_emb_, mtp_norm_emb_, mtp_norm_hid_, mtp_proj_emb_, mtp_x_;
     DeviceBuffer<float> mtp_ones_;

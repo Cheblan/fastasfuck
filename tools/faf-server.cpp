@@ -10,6 +10,7 @@
 #include "common/check.hpp"
 #include "formats/faf.hpp"
 #include "runtime/act_pca.hpp"
+#include "runtime/dflash2.hpp"
 #include "runtime/device_buffer.hpp"
 #include "runtime/qwen4exp.hpp"
 #include "runtime/qwen4moe.hpp"
@@ -476,7 +477,17 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     precision.attention = parse_attention_precision(settings.text("attention-precision"));
     const KvFormat kv_format = parse_kv_format(settings.text("kv-cache"));  // an unknown value fails startup
     cfg.chat_template = parse_chat_template(settings.text("chat-template"));
-    const bool use_mtp = settings.on("mtp");
+    const std::string drafter_str = settings.text("drafter");
+    const std::string dflash2_weights = settings.text("dflash2-weights");
+    const int64_t dflash2_block = settings.integer("dflash2-block");
+    const bool dflash2_compact_head = settings.on("dflash2-compact-head");
+    const std::string dflash2_gate_str = settings.text("dflash2-gate");
+    const float dflash2_margin = (float)settings.number("dflash2-margin");
+    FAF_CHECK(drafter_str == "mtp" || drafter_str == "dflash2" || drafter_str == "off",
+              "faf-server: --drafter '", drafter_str, "', expected mtp, dflash2, or off");
+    FAF_CHECK(dflash2_gate_str == "cost" || dflash2_gate_str == "margin" || dflash2_gate_str == "off",
+              "faf-server: --dflash2-gate '", dflash2_gate_str, "', expected cost, margin, or off");
+    const bool use_mtp = settings.on("mtp") && (drafter_str == "mtp");
     const bool draft_head_2stage = settings.on("draft-head-2stage");
     const bool lm_head_2stage = settings.on("lm-head-2stage");
     const int64_t mtp_draft = settings.integer("mtp-draft");
@@ -595,9 +606,11 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     // below once Qwen4ExpSession is ready for calibration if cached file is absent).
     std::vector<int32_t> compact_ids;
     int64_t eu_ascii_boundary = 0;
-    const bool want_draft_2s = use_mtp && model.has_mtp() && draft_head_2stage && model.lm_head().bits == 8;
+    const bool want_draft_2s =
+        ((use_mtp && model.has_mtp()) || (drafter_str == "dflash2" && dflash2_compact_head && is_filtered)) &&
+        draft_head_2stage && model.lm_head().bits == 8;
     const bool want_lm_2s = lm_head_2stage && model.lm_head().bits == 8;
-    if (use_mtp && model.has_mtp()) {
+    if ((use_mtp && model.has_mtp()) || (drafter_str == "dflash2" && dflash2_compact_head && is_filtered)) {
         const auto t0 = std::chrono::steady_clock::now();
         if (is_filtered) {
             const int64_t max_v = std::min((int64_t)tok.size(), model.dims().vocab);
@@ -872,6 +885,33 @@ int run_with_arch(const ServerSettings &settings, const std::string &weights, co
     eng_opts.mtp_alpha = eff_alpha;
     eng_opts.mtp_beta = eff_beta;
     eng_opts.mtp_bias = eff_bias;
+    if (drafter_str == "dflash2") {
+        eng_opts.drafter = Engine::Options::DrafterKind::DFlash2;
+        eng_opts.dflash2_block = dflash2_block;
+        eng_opts.dflash2_gate = (dflash2_gate_str == "cost")   ? Engine::Options::DFlash2Gate::Cost
+                              : (dflash2_gate_str == "margin") ? Engine::Options::DFlash2Gate::Margin
+                                                               : Engine::Options::DFlash2Gate::Off;
+        eng_opts.dflash2_margin = dflash2_margin;
+        FAF_CHECK(!dflash2_weights.empty() && dflash2_weights != "off",
+                  "faf-server: drafter = dflash2 requires --dflash2-weights <path>");
+        slog(LogLevel::Info, "startup: loading DFlash2 weights from %s...", dflash2_weights.c_str());
+        auto dflash2_model = std::make_shared<DFlash2Model>(dflash2_weights);
+        backend.set_dflash2(dflash2_model, dflash2_compact_head);
+        slog(LogLevel::Info,
+             "startup: speculative drafter: DFlash2 (block %lld, drafts %lld, %.1f MB, %s, feature=%s, causal=%d, "
+             "head=%s, gate=%s, margin=%.2f)",
+             (long long)dflash2_block, (long long)dflash2_block - 1,
+             (double)dflash2_model->device_bytes() / (1024.0 * 1024.0), dflash2_model->layout().c_str(),
+             dflash2_model->config().use_hc_mixed ? "hc_mixed" : "stream_mean",
+             dflash2_model->config().is_causal ? 1 : 0,
+             (dflash2_compact_head && model.has_draft_head_2s()) ? "draft2s_compact" : "lm_head_2s",
+             dflash2_gate_str.c_str(), (double)dflash2_margin);
+    } else if (drafter_str == "off" || !use_mtp) {
+        eng_opts.drafter = Engine::Options::DrafterKind::Off;
+        slog(LogLevel::Info, "startup: speculative drafter: off");
+    } else {
+        eng_opts.drafter = Engine::Options::DrafterKind::Mtp;
+    }
     eng_opts.mtp_margin = mtp_margin;
     eng_opts.mtp_draft = mtp_draft;
     eng_opts.suffix_draft = settings.on("suffix-draft");
@@ -1074,7 +1114,8 @@ int run_mistral5(const ServerSettings &settings, const std::string &weights, con
     cfg.vision_preprocess_limit = settings.integer("vision-preprocess-limit");
     cfg.vision = served_vision ? &*served_vision : nullptr;
 
-    const bool use_mtp = settings.on("mtp");
+    const std::string drafter_str = settings.text("drafter");
+    const bool use_mtp = settings.on("mtp") && (drafter_str == "mtp");
     const bool draft_head_2stage = settings.on("draft-head-2stage");
     const bool lm_head_2stage = settings.on("lm-head-2stage");
     const int64_t mtp_draft = settings.integer("mtp-draft");
@@ -1237,6 +1278,13 @@ int run_mistral5(const ServerSettings &settings, const std::string &weights, con
     eng_opts.mtp_alpha = eff_alpha;
     eng_opts.mtp_beta = eff_beta;
     eng_opts.mtp_bias = eff_bias;
+    if (drafter_str == "dflash2") {
+        FAF_FAIL("faf-server: DFlash2 is currently wired for Qwen4-MoE (qwen4moe) and Qwen4-Exp (qwen4exp)");
+    } else if (drafter_str == "off" || !use_mtp) {
+        eng_opts.drafter = Engine::Options::DrafterKind::Off;
+    } else {
+        eng_opts.drafter = Engine::Options::DrafterKind::Mtp;
+    }
     eng_opts.mtp_margin = (float)settings.number("mtp-margin");
     eng_opts.mtp_draft = mtp_draft;
     eng_opts.suffix_draft = settings.on("suffix-draft");

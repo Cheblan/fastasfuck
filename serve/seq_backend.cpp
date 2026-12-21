@@ -873,6 +873,12 @@ Top2 SeqBackend::forward_mtp_top2(int32_t token_id, int64_t step, float inv_T) {
     return arb_.draft_top2(seq_, token_id, step, inv_T);
 }
 
+LmBackend::DFlash2Draft SeqBackend::forward_dflash2(int32_t anchor_token, int64_t block_size) {
+    LmBackend::DFlash2Draft out;
+    arb_.run(seq_, GpuArbiter::Kind::Call, [&] { out = arb_.backend().forward_dflash2(seq_, anchor_token, block_size); });
+    return out;
+}
+
 LmBackend::MtpDraftCands SeqBackend::forward_mtp_cands(int32_t token_id, int64_t step, float inv_T,
                                                      int64_t n_valid) {
     return arb_.draft_cands(seq_, token_id, step, inv_T, n_valid);

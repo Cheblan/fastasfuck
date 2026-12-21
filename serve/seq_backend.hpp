@@ -238,6 +238,8 @@ public:
     std::vector<float> forward(const std::vector<int32_t> &ids, int64_t n_logits) override;
     void set_lookahead(const std::vector<int32_t> &next_ids) override;
     bool has_mtp() const override { return be().has_mtp(); }
+    bool has_dflash2() const override { return be().has_dflash2(); }
+    DFlash2Draft forward_dflash2(int32_t anchor_token, int64_t block_size) override;
     float mtp_draft_step_ms() const override { return arb_.backend().mtp_draft_step_ms(); }
     float mtp_draft_extra_ms(int64_t pos) const override { return arb_.backend().mtp_draft_extra_ms(pos); }
     float mtp_verify_extra_ms(int64_t pos, int64_t rows) const override {
