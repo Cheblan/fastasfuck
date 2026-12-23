@@ -3,6 +3,7 @@
 #include "common/bf16.hpp"
 #include "common/check.hpp"
 #include "common/hip_check.hpp"
+#include "formats/faf.hpp"
 #include "kernels/attention_mqa.hpp"
 #include "kernels/dsa_indexer.hpp"
 #include "kernels/kv8.hpp"
@@ -18,10 +19,12 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <numeric>
 #include <random>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 using namespace faf;
@@ -430,6 +433,115 @@ void test_decode_batch(const Mistral5Model &model, bool kv_q8) {
     }
 }
 
+// Two blocks (GDP, DSA) in the speedy_ht4 formats with random weights: session tests without a checkpoint.
+std::string write_tiny_model() {
+    constexpr int64_t d = 256, vocab = 512, Hq = 2, D = 256, Hv = 4, C = Hv * 4 * 128 + Hv * 3 * 64, O = Hv * 64;
+    constexpr auto F32 = FafEncoding::F32, BF16 = FafEncoding::BF16, HT4 = FafEncoding::HT4;
+    constexpr auto Q8 = FafEncoding::Q8RowMajor;
+    std::vector<FafTensor> ts;
+    auto add = [&](const std::string &name, FafEncoding enc, std::vector<int64_t> shape) {
+        FafTensor t;
+        t.name = name;
+        t.encoding = enc;
+        t.shape = std::move(shape);
+        t.group_size = enc == Q8 ? 64 : 0;
+        ts.push_back(std::move(t));
+    };
+    add("tok_embeddings.weight", BF16, {vocab, d});
+    add("wide_residual_readout.read_logit", F32, {3});
+    add("norm.weight", F32, {d});
+    add("lm_head.weight", Q8, {vocab, d});
+    for (const std::string b : {"blk.0.", "blk.1."}) {
+        for (const char *n : {"attn_read_logit", "attn_write_logit", "attn_ret_logit"}) add(b + n, F32, {3});
+        add(b + "attn_norm", F32, {d});
+    }
+    add("blk.0.gdp_in_proj", HT4, {C + O, d});
+    add("blk.0.gdp_decay_beta", BF16, {Hv * 4, d});
+    add("blk.0.gdp_conv1d", F32, {C, 4});
+    add("blk.0.gdp_A_log", F32, {Hv});
+    add("blk.0.gdp_dt_bias", F32, {Hv});
+    add("blk.0.gdp_o_norm", F32, {O});
+    add("blk.0.gdp_wo", HT4, {d, O});
+    add("blk.1.attn_qkv", HT4, {(Hq + 2) * D, d});
+    add("blk.1.attn_wo", HT4, {d, Hq * D});
+    add("blk.1.idx_q_norm_w", F32, {d});
+    add("blk.1.idx_q_norm_b", F32, {d});
+    add("blk.1.idx_wq_b", Q8, {4 * 128, d});
+    add("blk.1.idx_wk", BF16, {128, d});
+    add("blk.1.idx_k_norm_w", F32, {128});
+    add("blk.1.idx_k_norm_b", F32, {128});
+    add("blk.1.idx_weights_proj", F32, {4, d});
+
+    const std::string path = "/tmp/faf_test_m5_tiny_" + std::to_string((long long)::getpid()) + ".faf";
+    FafWriter w(path,
+                {{"arch", "mistral5"}, {"dim", "256"}, {"n_blocks", "2"}, {"hybrid_layer_pattern", "M*"},
+                 {"head_dim", "256"}, {"n_heads", "2"}, {"n_kv_heads", "1"}, {"hidden_dim", "256"},
+                 {"vocab_size", "512"}, {"norm_eps", "1e-5"}, {"max_position_embeddings", "4096"},
+                 {"squared_relu_tanh_clamp_scale", "16"}, {"dsa_topk", "2048"}, {"dsa_n_heads", "4"},
+                 {"dsa_head_dim", "128"}, {"dsa_norm_eps", "1e-6"}, {"moe_num_experts", "32"}, {"moe_top_k", "10"},
+                 {"moe_routed_scale", "1"}, {"moe_expert_hidden_dim", "256"}, {"moe_expert_latent_dim", "256"},
+                 {"gdp_n_qk_heads", "4"}, {"gdp_n_v_heads", "4"}, {"gdp_qk_head_dim", "128"},
+                 {"gdp_v_head_dim", "64"}, {"gdp_conv_kernel_size", "4"}, {"gdp_num_householder", "3"},
+                 {"wide_residual_num_residuals", "3"}, {"wide_residual_max_forget", "0.1"}},
+                std::move(ts));
+    std::mt19937 rng(7);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    for (size_t i = 0; i < w.tensors().size(); ++i) {
+        const FafEncoding enc = w.tensors()[i].encoding;
+        for (const FafComponent &c : w.tensors()[i].components) {
+            std::vector<uint8_t> buf(c.bytes);
+            if (c.role == FafRole::Q) {
+                for (auto &v : buf) v = static_cast<uint8_t>(rng());
+            } else if (enc == F32 || enc == HT4) {  // values near 1, or HT4's signs (+-1 in su, +-1/16 in sv)
+                auto *v = reinterpret_cast<float *>(buf.data());
+                const float a = c.role == FafRole::Sv ? 0.0625f : 1.0f;
+                for (size_t k = 0; k < buf.size() / 4; ++k)
+                    v[k] = enc == F32 ? 1.0f + 0.2f * nd(rng) : (rng() & 1 ? a : -a);
+            } else {  // BF16 data, or Q8 groups spanning +-0.1
+                auto *v = reinterpret_cast<uint16_t *>(buf.data());
+                for (size_t k = 0; k < buf.size() / 2; ++k)
+                    v[k] = f2bf(c.role == FafRole::Scale ? 0.2f / 255
+                                : c.role == FafRole::Min ? -0.1f
+                                                         : 0.06f * nd(rng));
+            }
+            w.write(i, c.role, buf.data(), buf.size());
+        }
+    }
+    w.finish();
+    return path;
+}
+
+// Around the kernel switches at 16 and 32 rows, a prefill must match 1-by-1 decode and must not depend on what an
+// earlier request left in the session's work buffers.
+void test_prefill_rows() {
+    const std::string path = write_tiny_model();
+    {
+        Mistral5Model model(path, Act::BF16);
+        Mistral5Session sess(model, 256, 64, 1, false);
+        auto prompt = [](int64_t n, int32_t first) {
+            std::vector<int32_t> ids(static_cast<size_t>(n));
+            for (int64_t i = 0; i < n; ++i) ids[static_cast<size_t>(i)] = static_cast<int32_t>((first + 37 * i) % 512);
+            return ids;
+        };
+        std::vector<std::vector<float>> one;
+        for (int32_t id : prompt(64, 5)) one.push_back(sess.forward({id}, 1));
+        for (const int64_t T : {16, 17, 31, 32, 33, 64}) {
+            std::vector<float> got[2];
+            for (int k = 0; k < 2; ++k) {
+                sess.reset();
+                sess.forward(prompt(64, 100 + k), 0);
+                sess.reset();
+                got[k] = sess.forward(prompt(T, 5), 1);
+            }
+            FAF_CHECK(got[0] == got[1], "a ", T, "-token prefill depends on the request before it");
+            const double cos = cosine_sim(got[0], one[static_cast<size_t>(T - 1)]);
+            FAF_CHECK(cos > 0.999, "a ", T, "-token prefill differs from 1-by-1 decode, cosine ", cos);
+        }
+    }
+    std::remove(path.c_str());
+    std::printf("[PASS] prefill rows 16, 17, 31, 32, 33, 64 on a used session\n");
+}
+
 void test_with_weights(const std::string &weights_path) {
     Mistral5Model model(weights_path, Act::BF16);
     test_decode_batch(model, false);
@@ -770,6 +882,7 @@ int main(int argc, char **argv) {
     }
     test_shuffled_paged_kernels();
     test_pool_cow_and_delta();
+    test_prefill_rows();
     if (!weights_path.empty()) {
         test_with_weights(weights_path);
     } else {
