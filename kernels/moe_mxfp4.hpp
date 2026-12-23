@@ -52,4 +52,11 @@ void linear_mxfp4_experts_combine_grouped(const void *h, const Mxfp4DeviceView &
                                           int64_t M, int64_t A, void *y, Act act, hipStream_t stream,
                                           const float *norm_w = nullptr, float norm_eps = 1e-6f, int64_t h_ld = 0);
 
+// The three combines also take a w2 in WeightLayout::PairTile256 (BF16, I = 4096, K_out % 256 == 0 and a partial), with
+// the same bits as for the row-major pack. This converts rows x cols bytes of its codes (cols = I / 2) or scales
+// (cols = I / 32), rows % 256 == 0, to a dst that doesn't overlap src. bad, if given, is set to 1 when a scale is
+// outside {0, 2..253}: the grouped kernels don't cover those.
+void mxfp4_to_pair_tiles(const uint8_t *src, uint8_t *dst, int64_t rows, int64_t cols, uint32_t *bad,
+                         hipStream_t stream);
+
 }  // namespace faf::kernels

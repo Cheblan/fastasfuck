@@ -1,0 +1,315 @@
+#pragma once
+
+// Expert w2 by input pair (WeightLayout::PairTile256): a combine reads only the input pairs (h[2p], h[2p + 1]) that the
+// clamped squared ReLU did not leave at (0, 0).
+//
+// Layout: every 256-row tile of the row-major pack, transposed in its own byte range. Row n = 256 t + r counts over all
+// experts, p is an input pair, b a 32-input block:
+//   codes  q[(t * (I / 2) + p) * 256 + r], low nibble = input 2p, high nibble = input 2p + 1
+//   scales s[(t * (I / 32) + b) * 256 + r]
+//
+// Pair rule: the sums keep the row-major kernels' order (lane c of 32 takes blocks c, c + 32, c + 64, c + 96, each 16
+// dot2 from +0 and an fmaf(bs, scale, acc); then wave32_sum). Only a dot2 with two zero inputs is left out, because it
+// returns the accumulator unchanged. One zero input is not enough: V_DOT2_F32_BF16 is not an IEEE sum, and the sign of
+// a zero product can move the accumulator's last bit, so that input's weight still counts.
+//
+// Parts adapted from engine/model/nemochonk/kernels/sparse_decode.h of crucible-strix-halo, Copyright 2026 jaedync,
+// Apache-2.0 (https://github.com/jaedync/crucible-strix-halo/pull/309, see THIRD_PARTY.md), and changed for this layout
+// and order: several loads in flight that repeat the last line once the list is empty, the first chain parked in LDS
+// while the second runs, and the fold over the waves.
+
+#include "common/hip_runtime.hpp"
+#include "kernels/linear_q4.hpp"
+#include "kernels/math_utils.hpp"
+
+#include <cstdint>
+
+namespace faf::kernels {
+
+namespace {
+
+constexpr int kPairRows = 256;  // rows of a tile
+constexpr int kPairWaves = 16;  // two of the 32 lanes ("chains") each
+constexpr int kPairThreads = kPairWaves * 32;
+
+// o[i] = byte i of a, b, c and d.
+__device__ __forceinline__ void transpose_bytes(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t *o) {
+    const uint32_t ab0 = __builtin_amdgcn_perm(b, a, 0x05010400u), ab1 = __builtin_amdgcn_perm(b, a, 0x07030602u);
+    const uint32_t cd0 = __builtin_amdgcn_perm(d, c, 0x05010400u), cd1 = __builtin_amdgcn_perm(d, c, 0x07030602u);
+    o[0] = __builtin_amdgcn_perm(cd0, ab0, 0x05040100u);
+    o[1] = __builtin_amdgcn_perm(cd0, ab0, 0x07060302u);
+    o[2] = __builtin_amdgcn_perm(cd1, ab1, 0x05040100u);
+    o[3] = __builtin_amdgcn_perm(cd1, ab1, 0x07060302u);
+}
+
+// One code byte of 4 rows -> their BF16 weight pairs, unscaled (the entries of init_e2m1_lut_lds).
+__device__ __forceinline__ void decode_pairs(uint32_t w, uint32_t *o) {
+    const uint32_t a = w & 0x07070707u, b = (w >> 4) & 0x07070707u;
+    transpose_bytes(__builtin_amdgcn_perm(0xC0804000u, 0xC0800000u, a),
+                    __builtin_amdgcn_perm(0x40404040u, 0x3F3F3F00u, a) | ((w & 0x08080808u) << 4),
+                    __builtin_amdgcn_perm(0xC0804000u, 0xC0800000u, b),
+                    __builtin_amdgcn_perm(0x40404040u, 0x3F3F3F00u, b) | (w & 0x80808080u), o);
+}
+
+// The same times the rows' scales, as Mxfp4Bf16Perm: sm1 = scale - 1 and nz = 0xff a byte, both 0 where the scale is 0.
+// Exact for scales 0 and 2..253.
+__device__ __forceinline__ void decode_pairs_scaled(uint32_t w, uint32_t sm1, uint32_t nz, uint32_t *o) {
+    auto half = [&](uint32_t i, uint32_t sign, uint32_t &lo, uint32_t &hi) {
+        const uint32_t exp = sm1 + ((i >> 1) & 0x03030303u);
+        const uint32_t live = __builtin_amdgcn_perm(0xFFFFFFFFu, 0xFFFFFF00u, i) & nz;
+        lo = (((exp << 7) & 0x80808080u) | __builtin_amdgcn_perm(0x40004000u, 0x40000000u, i)) & live;
+        hi = ((exp >> 1) & 0x7F7F7F7Fu & live) | (sign & nz);
+    };
+    uint32_t la, ha, lb, hb;
+    half(w & 0x07070707u, (w & 0x08080808u) << 4, la, ha);
+    half((w >> 4) & 0x07070707u, w & 0x80808080u, lb, hb);
+    transpose_bytes(la, ha, lb, hb, o);
+}
+
+template <int W>
+__device__ __forceinline__ void load_words_nt(const uint8_t *p, uint32_t (&o)[W]) {
+    if constexpr (W == 2) {
+        const uint64_t v = __builtin_nontemporal_load(reinterpret_cast<const uint64_t *>(p));
+        o[0] = static_cast<uint32_t>(v), o[1] = static_cast<uint32_t>(v >> 32);
+    } else {
+        o[0] = __builtin_nontemporal_load(reinterpret_cast<const uint32_t *>(p));
+    }
+}
+
+// Chain c for R rows of h and 4 W outputs a lane. Lane l holds pairs l and 32 + l of the chain's 4 x 16 in x[r].
+// Visits, in order, the pairs that are nonzero in any row.
+template <int R, int W>
+__device__ __forceinline__ void pair_chain(const uint8_t *q, const uint8_t *s, int c, const uint32_t (&x)[R][2],
+                                           float (&acc)[R][4 * W]) {
+    constexpr int kOut = 4 * W, kTurn = 4;
+    const int out = (threadIdx.x & 31) * kOut;
+    uint32_t any0 = 0u, any1 = 0u;
+#pragma unroll
+    for (int r = 0; r < R; ++r) any0 |= x[r][0], any1 |= x[r][1];
+    unsigned long long live = __ballot((any0 & 0x7FFF7FFFu) != 0u) | (__ballot((any1 & 0x7FFF7FFFu) != 0u) << 32);
+
+    uint32_t sc[4][W];
+#pragma unroll
+    for (int k = 0; k < 4; ++k) load_words_nt(s + (c + 32 * k) * kPairRows + out, sc[k]);
+    float bs[R][kOut];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int i = 0; i < kOut; ++i) acc[r][i] = bs[r][i] = 0.0f;
+    auto close = [&](int k) {
+#pragma unroll
+        for (int i = 0; i < kOut; ++i) {
+            const uint32_t e = (sc[k][i >> 2] >> (8 * (i & 3))) & 0xFFu;
+            const float scale = __uint_as_float(e == 0u ? 0x00400000u : e << 23);  // ue8m0_to_f32
+#pragma unroll
+            for (int r = 0; r < R; ++r) acc[r][i] = fmaf(bs[r][i], scale, acc[r][i]), bs[r][i] = 0.0f;
+        }
+    };
+
+    // The codes of a turn are loaded together, while the turn before is summed. (With a rolling window of loads, the
+    // exit midway makes the compiler wait for all of them at every step.) 64: past the end, and the load repeats the
+    // last line.
+    int next[kTurn], line = c * 16;
+    uint32_t w_next[kTurn][W];
+    auto load_turn = [&] {
+#pragma unroll
+        for (int d = 0; d < kTurn; ++d) {
+            const int p = __ffsll(live) - 1;
+            next[d] = p < 0 ? 64 : p;
+            line = p < 0 ? line : (c + (p >> 4) * 32) * 16 + (p & 15);
+            live &= live - 1u;
+            load_words_nt(q + line * kPairRows + out, w_next[d]);
+        }
+    };
+    load_turn();
+    for (int blk = 0; blk < 4;) {
+        int at[kTurn];
+        uint32_t w[kTurn][W];
+#pragma unroll
+        for (int d = 0; d < kTurn; ++d) {
+            at[d] = next[d], next[d] = 64;
+#pragma unroll
+            for (int j = 0; j < W; ++j) w[d][j] = w_next[d][j];
+        }
+        if (live != 0u) load_turn();
+#pragma unroll
+        for (int d = 0; d < kTurn; ++d) {
+            const int p = at[d];
+#pragma nounroll
+            while (blk < (p >> 4)) close(blk++);  // every block in turn, live or not
+            if (blk == 4) break;
+            uint32_t v[kOut];
+#pragma unroll
+            for (int j = 0; j < W; ++j) decode_pairs(w[d][j], v + 4 * j);
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                const uint32_t xp = __builtin_amdgcn_readlane(p < 32 ? x[r][0] : x[r][1], p & 31);
+#pragma unroll
+                for (int i = 0; i < kOut; ++i) bs[r][i] = dot2(v[i], xp, bs[r][i]);
+            }
+        }
+    }
+}
+
+// cnt <= R rows of one expert x 128 W outputs from n0. slot_of(r) is row r's place in h and partial.
+template <int R, int W, typename SlotOf>
+__device__ __forceinline__ void pair_group(const uint16_t *h, const uint8_t *q, const uint8_t *s, SlotOf slot_of,
+                                           int cnt, int64_t n0, int64_t K_out, float *s_sum, float *partial) {
+    constexpr int kOut = 4 * W, kGroupOut = 128 * W;
+    const int tid = threadIdx.x, lane = tid & 31, wave = faf_uniform_i32(tid >> 5);
+    uint32_t x[2][R][2];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        const int64_t slot = slot_of(min(r, cnt - 1));  // a short group repeats its last row
+        const uint32_t *xp =
+            reinterpret_cast<const uint32_t *>(h + slot * 4096) + wave * 16 + (lane >> 4) * 512 + (lane & 15);
+#pragma unroll
+        for (int k = 0; k < 2; ++k) x[0][r][k] = xp[k * 1024], x[1][r][k] = xp[k * 1024 + kPairWaves * 16];
+    }
+#pragma nounroll
+    for (int i = 0; i < 2; ++i) {  // one copy of the chain's code, and one set of sums in registers
+        uint32_t xi[R][2];
+#pragma unroll
+        for (int r = 0; r < R; ++r) xi[r][0] = i ? x[1][r][0] : x[0][r][0], xi[r][1] = i ? x[1][r][1] : x[0][r][1];
+        float a[R][kOut];
+        pair_chain<R, W>(q, s, wave + kPairWaves * i, xi, a);
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            float4 *o = reinterpret_cast<float4 *>(s_sum + (wave * R + r) * kGroupOut + lane * kOut);
+#pragma unroll
+            for (int j = 0; j < W; ++j) {
+                const float4 v = make_float4(a[r][4 * j], a[r][4 * j + 1], a[r][4 * j + 2], a[r][4 * j + 3]);
+                o[j] = i ? o[j] + v : v;  // wave32_sum, distance 16
+            }
+        }
+    }
+    __syncthreads();
+    for (int i = tid; i < cnt * kGroupOut; i += kPairThreads) {
+        float v[kPairWaves];
+#pragma unroll
+        for (int k = 0; k < kPairWaves; ++k) v[k] = s_sum[k * R * kGroupOut + i];
+#pragma unroll
+        for (int off = kPairWaves / 2; off > 0; off >>= 1)
+#pragma unroll
+            for (int k = 0; k < off; ++k) v[k] += v[k + off];
+        partial[slot_of(i / kGroupOut) * K_out + n0 + i % kGroupOut] = v[0];
+    }
+}
+
+// Grid (K_out / 256, slots).
+__launch_bounds__(kPairThreads) FAF_CUMODE __global__
+void mxfp4_combine_partial_pairs_kernel(const uint16_t *__restrict__ h, const uint8_t *__restrict__ w_q,
+                                        const uint8_t *__restrict__ w_sc, int64_t E, const int32_t *__restrict__ ids,
+                                        int64_t K_out, float *__restrict__ partial) {
+    __shared__ __align__(16) float s_sum[kPairWaves * 256];
+    const int64_t ma = blockIdx.y, n0 = static_cast<int64_t>(blockIdx.x) * 256;
+    const int32_t eid = faf_uniform_i32(ids[ma]);
+    if (eid < 0 || eid >= E) {
+        if (threadIdx.x < 256) partial[ma * K_out + n0 + threadIdx.x] = 0.0f;
+        return;
+    }
+    const int64_t row = eid * K_out + n0;
+    pair_group<1, 2>(h, w_q + row * (4096 / 2), w_sc + row * (4096 / 32), [=](int) { return ma; }, 1, n0, K_out, s_sum,
+                     partial);
+}
+
+// M = 2..32 over the moe_dedup_small workspace: grid (K_out / 128, S). Up to 4 rows of an expert are one pass of 256
+// outputs a workgroup (the first half of the grid), more are passes of 8 rows x 128 outputs.
+__launch_bounds__(kPairThreads) FAF_CUMODE __global__
+void mxfp4_combine_partial_dedup_pairs_kernel(const uint16_t *__restrict__ h, const uint8_t *__restrict__ w_q,
+                                              const uint8_t *__restrict__ w_sc, int64_t E,
+                                              const int32_t *__restrict__ ws, int64_t S, int64_t K_out,
+                                              float *__restrict__ partial) {
+    __shared__ __align__(16) float s_sum[kPairWaves * 4 * 256];
+    const int u = blockIdx.y;
+    if (u >= faf_uniform_i32(ws[0])) return;
+    const int32_t eid = faf_uniform_i32(ws[1 + u]);
+    const int cnt = faf_uniform_i32(ws[1 + S + u]);
+    const int32_t *slots = ws + 1 + 2 * S + static_cast<int64_t>(u) * kSmallDedupMaxM;
+    auto slot_of = [=](int r) { return static_cast<int64_t>(faf_uniform_i32(slots[r])); };
+    const int outs = cnt > 4 ? 128 : 256;
+    const int64_t n0 = static_cast<int64_t>(blockIdx.x) * outs;
+    if (n0 >= K_out) return;
+    if (eid < 0 || eid >= E) {
+        for (int i = threadIdx.x; i < cnt * outs; i += kPairThreads) {
+            partial[slot_of(i / outs) * K_out + n0 + i % outs] = 0.0f;
+        }
+        return;
+    }
+    const int64_t tile = (eid * K_out + n0) / kPairRows, r0 = n0 % kPairRows;
+    const uint8_t *q = w_q + tile * kPairRows * (4096 / 2) + r0, *s = w_sc + tile * kPairRows * (4096 / 32) + r0;
+    if (cnt == 1) return pair_group<1, 2>(h, q, s, slot_of, cnt, n0, K_out, s_sum, partial);
+    if (cnt <= 4) return pair_group<4, 2>(h, q, s, slot_of, cnt, n0, K_out, s_sum, partial);
+#pragma nounroll
+    for (int j = 0; j < cnt; j += 8) {
+        if (j > 0) __syncthreads();
+        pair_group<8, 1>(h, q, s, [=](int r) { return slot_of(j + r); }, min(8, cnt - j), n0, K_out, s_sum, partial);
+    }
+}
+
+// B side of the grouped WMMA kernels: each of 256 threads stages 4 rows x kPairs input pairs of one uint4 plane of a
+// 64-input step. At BN = 128 a wave reads whole 128-byte lines.
+template <int BN>
+struct PairTileB {
+    static constexpr int kPairs = BN / 32;
+    const uint8_t *q, *s;
+    int plane, part, row;
+    uint32_t w[kPairs], sc;
+
+    __device__ __forceinline__ void open(const uint8_t *w_q, const uint8_t *w_sc, int64_t first_row, int64_t K,
+                                         int tid) {
+        const int at = tid / (BN / 4);
+        plane = at * kPairs / 4, part = at % (4 / kPairs), row = tid % (BN / 4) * 4;
+        const int64_t tile = first_row / kPairRows, r = first_row % kPairRows + row;
+        q = w_q + (tile * (K / 2) + plane * 4 + part * kPairs) * kPairRows + r;
+        s = w_sc + (tile * (K / 32) + plane / 4) * kPairRows + r;
+    }
+    __device__ __forceinline__ void load(int64_t k0) {
+#pragma unroll
+        for (int j = 0; j < kPairs; ++j) w[j] = *reinterpret_cast<const uint32_t *>(q + (k0 / 2 + j) * kPairRows);
+        sc = *reinterpret_cast<const uint32_t *>(s + k0 / 32 * kPairRows);
+    }
+    __device__ __forceinline__ void store(uint4 (&s_b)[8][BN]) const {
+        const uint32_t top = (((sc & 0x7F7F7F7Fu) + 0x7F7F7F7Fu) | sc) & 0x80808080u, one = top >> 7;  // nonzero scales
+        uint32_t o[kPairs][4];
+#pragma unroll
+        for (int j = 0; j < kPairs; ++j) decode_pairs_scaled(w[j], sc - one, (top - one) | top, o[j]);
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+            uint4 &d = s_b[plane][(row + n) ^ plane];
+            if constexpr (kPairs == 4) {
+                d = make_uint4(o[0][n], o[1][n], o[2][n], o[3][n]);
+            } else {
+                reinterpret_cast<uint2 *>(&d)[part] = make_uint2(o[0][n], o[1][n]);
+            }
+        }
+    }
+};
+
+// Load time: row-major tiles of 256 rows x cols bytes to pair tiles, 4 x 4 bytes a thread. Grid (cols / 16, tiles).
+// bad, if given (for the scales), is set when a byte is outside the range of decode_pairs_scaled.
+__launch_bounds__(256) __global__
+void mxfp4_pair_tiles_kernel(const uint8_t *__restrict__ src, uint8_t *__restrict__ dst, int64_t cols,
+                             uint32_t *__restrict__ bad) {
+    const int c = blockIdx.x * 16 + threadIdx.x / 64 * 4, r = threadIdx.x % 64 * 4;
+    src += (static_cast<int64_t>(blockIdx.y) * kPairRows + r) * cols + c;
+    dst += (static_cast<int64_t>(blockIdx.y) * cols + c) * kPairRows + r;
+    uint32_t v[4], o[4];
+#pragma unroll
+    for (int k = 0; k < 4; ++k) v[k] = *reinterpret_cast<const uint32_t *>(src + k * cols);
+    transpose_bytes(v[0], v[1], v[2], v[3], o);
+#pragma unroll
+    for (int k = 0; k < 4; ++k) *reinterpret_cast<uint32_t *>(dst + k * kPairRows) = o[k];
+    if (bad == nullptr) return;
+    bool ok = true;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const uint32_t e = (v[i >> 2] >> (8 * (i & 3))) & 0xFFu;
+        ok = ok && e != 1u && e < 254u;
+    }
+    if (!ok) atomicOr(bad, 1u);
+}
+
+}  // namespace
+
+}  // namespace faf::kernels
