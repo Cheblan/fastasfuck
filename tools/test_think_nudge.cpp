@@ -181,6 +181,7 @@ void test_bpe_roundtrip(const std::string &tok_path) {
 }  // namespace
 
 void test_tool_loop_guard() {
+    const int64_t min_run = ToolLoopGuard::Policy{}.min_run;
     // Detects exact periods L = 1, 7, 40, 256, 512 past min_tokens.
     for (int64_t L : {1, 7, 40, 256, 512}) {
         ToolLoopGuard g;
@@ -189,7 +190,7 @@ void test_tool_loop_guard() {
         for (int64_t i = 0; i < 300; ++i) {
             FAF_CHECK(!g.observe((int32_t)(100000 + i)), "noise triggered tool loop guard for L=", L);
         }
-        const int64_t need = std::max<int64_t>(1024, 4 * L);
+        const int64_t need = std::max<int64_t>(min_run, 4 * L);
         for (int64_t i = 0; i < 300 + need + 128; ++i) {
             const int32_t tok = (int32_t)(10 + (i % L));
             if (g.observe(tok)) {
@@ -213,12 +214,28 @@ void test_tool_loop_guard() {
         }
     }
 
+    // Files a model may have to write are as periodic as a loop. Rows and tokens per row from the Qwen4 tokenizer; every
+    // prefix length moves the check to another token of the file.
+    struct Rows {
+        const char *file;
+        int64_t rows, row;
+    };
+    for (const Rows &f : {Rows{"C table of 256 zero bytes", 16, 98}, Rows{"C table of 512 zero bytes", 32, 98},
+                          Rows{"200 equal CSV rows", 200, 10}, Rows{"24x24 zeros as JSON, one a line", 24, 173}})
+        for (int64_t prefix = 0; prefix < 64; ++prefix) {
+            ToolLoopGuard g;
+            for (int64_t i = 0; i < prefix; ++i) (void)g.observe((int32_t)(100000 + i));
+            for (int64_t i = 0; i < f.rows * f.row; ++i)
+                FAF_CHECK(!g.observe((int32_t)(10 + i % f.row)), f.file, ": aborted at token ", g.tokens(), " of ",
+                          prefix + f.rows * f.row);
+        }
+
     // reset() clears state cleanly between consecutive tool calls.
     {
         ToolLoopGuard g;
-        for (int64_t i = 0; i < 1400; ++i) FAF_CHECK(!g.observe(42), "must not fire before min_tokens");
+        for (int64_t i = 0; i < min_run - 100; ++i) FAF_CHECK(!g.observe(42), "must not fire before min_run");
         g.reset();
-        for (int64_t i = 0; i < 1400; ++i) FAF_CHECK(!g.observe(42), "reset must restart min_tokens counter");
+        for (int64_t i = 0; i < min_run - 100; ++i) FAF_CHECK(!g.observe(42), "reset must restart the run");
         bool fired = false;
         for (int64_t i = 0; i < 300; ++i) {
             if (g.observe(42)) {
@@ -226,7 +243,7 @@ void test_tool_loop_guard() {
                 break;
             }
         }
-        FAF_CHECK(fired, "must fire once post-reset call reaches min_tokens with periodic tail");
+        FAF_CHECK(fired, "must fire once the post-reset call reaches min_run");
     }
 
     std::printf("test_think_nudge: ToolLoopGuard unit tests passed\n");

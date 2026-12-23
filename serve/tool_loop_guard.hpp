@@ -3,11 +3,12 @@
 // ToolLoopGuard: detects exact periodic dead loops inside a single open tool call (e.g. a model stuck repeating the
 // same token cycle inside JSON/bash arguments until the client times out). Unlike ThinkWatch (soft 25% 8-gram rate
 // for prose nudges), a healthy write/edit tool call can share lots of boilerplate tokens, indentation, or JSON keys.
-// So ToolLoopGuard only fires on strict byte-exact token periodicity:
+// So ToolLoopGuard only fires on strict byte-exact token periodicity, and only on a run longer than the periodic files a
+// model may have to write (a C table of 512 zero bytes is 3,137 periodic tokens, 200 equal CSV rows are 2,001):
 //   - inside one open call (caller calls reset() when leaving a call or advancing to the next call),
 //   - past min_tokens (default 1536),
 //   - there exists a period L in [1, max_period] (default 512) such that the trailing span of
-//     max(min_run, min_cycles * L) tokens satisfies tok[i] == tok[i - L] with zero mismatches.
+//     max(min_run, min_cycles * L) tokens (default min_run 8192) satisfies tok[i] == tok[i - L] with zero mismatches.
 // When triggered, the engine aborts generation with finish_reason="length" without closing the partial call, so the
 // output parser safely drops the incomplete call instead of letting the client execute truncated garbage.
 
@@ -21,12 +22,12 @@ namespace faf {
 
 class ToolLoopGuard {
 public:
-    static constexpr int64_t kCap = 4096;  // power of 2; holds max(min_run, min_cycles * max_period)
+    static constexpr int64_t kCap = 8192;  // power of 2; holds max(min_run, min_cycles * max_period)
     static constexpr int64_t kMask = kCap - 1;
 
     struct Policy {
         int64_t min_tokens = 1536;  // no check before this many tokens in the current tool call
-        int64_t min_run = 1024;     // minimum consecutive exact periodic tokens
+        int64_t min_run = 8192;     // minimum consecutive exact periodic tokens
         int64_t max_period = 512;   // maximum period length L checked
         int min_cycles = 4;         // minimum consecutive full copies of period L
         int64_t check_stride = 64;  // check periodicity once every N tokens past min_tokens
@@ -85,6 +86,8 @@ private:
             bool ok = true;
             for (int64_t j = 0; j < pairs; ++j) {
                 if (at_back(j) != at_back(j + L)) {
+                    // A tail this long with period L has no other period up to max_period that reaches further back.
+                    if (j >= p_.max_period) return false;
                     ok = false;
                     break;
                 }

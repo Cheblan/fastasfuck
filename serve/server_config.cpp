@@ -448,8 +448,8 @@ std::vector<ConfigOption> faf_server_options(const std::string &models_dir) {
         {"think-nudge", K::OnOff, 0, 0, "on",
          "nudge a thinking block that starts going in circles; off for like-for-like comparisons"},
         {"tool-loop-guard", K::OnOff, 0, 0, "on",
-         "abort an open tool call stuck in an exact periodic token loop (at >=1536 call tokens, period <=512, "
-         ">=max(4*period, 1024) exact tokens) and drop the incomplete call; off for like-for-like comparisons"},
+         "abort an open tool call stuck in an exact periodic token loop (period <=512, >=8192 exact tokens) and drop "
+         "the incomplete call; off for like-for-like comparisons"},
         {"think-loop-abort", K::OnOff, 0, 0, "on",
          "after think-nudge exhausts its nudges, abort a think block stuck in an exact periodic loop (>=1024 "
          "post-nudge tokens, period <=512, >=max(4*period, 1024) exact tokens) or a full fresh window at >=95% "
