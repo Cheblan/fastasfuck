@@ -372,6 +372,9 @@ faf_add_exe(eval_ppl_kld faf_serve_model)
 faf_add_exe(eval_href_faf faf_serve_model)
 faf_add_exe(test_linear_q6 faf_kernels faf_formats)
 faf_add_exe(test_linear_wmma_packed faf_kernels faf_formats)
+add_executable(test_wmma_decode_order)  # has its own device kernels
+faf_hip_sources(test_wmma_decode_order tools/test_wmma_decode_order.hip)
+target_link_libraries(test_wmma_decode_order PRIVATE faf_kernels faf_formats)
 faf_add_exe(bench_wmma_packed faf_kernels faf_formats)
 faf_add_exe(bench_ht4_prefill faf_kernels faf_formats)
 faf_add_exe(bench_dsa_idx faf_kernels faf_formats)
@@ -428,6 +431,7 @@ add_custom_target(tests DEPENDS
     test_split_invariance
     test_vision_batchable_edge_cases
     test_linear_q6
+    test_wmma_decode_order
     test_mistral5_kernels
     test_q8_experts
     test_ngram_cache
