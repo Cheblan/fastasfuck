@@ -7,6 +7,7 @@
 #include "kernels/qsa_indexer.hpp"
 #include "kernels/types.hpp"
 #include "runtime/device_buffer.hpp"
+#include "runtime/gdn_branch_cache.hpp"
 #include "runtime/kv_page_pool.hpp"
 
 #include <algorithm>
@@ -499,10 +500,48 @@ void test_pool_exhaustion_no_crash() {
     std::printf("  [PASS] test_pool_exhaustion_no_crash\n");
 }
 
+// Host only: a cache that hands evicted blobs over to new entries keeps and returns what a cache without that does.
+void test_branch_cache_take_evicted() {
+    constexpr size_t kBlob = 1000;
+    GdnBranchCache plain(8 * kBlob + kBlob / 2), reusing(8 * kBlob + kBlob / 2);
+    std::mt19937 rng(3);
+    int reused = 0, hits = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const uint64_t hash = 1 + rng() % 24;
+        const int64_t pos = kKvPageSize * (1 + (int64_t)(rng() % 2));
+        GdnBranchState a, b;
+        const bool known = plain.has(hash, pos);
+        FAF_CHECK(reusing.has(hash, pos) == known, "take_evicted evicted another entry than put, operation ", i);
+        if (known) {
+            FAF_CHECK(plain.get(hash, pos, a) && reusing.get(hash, pos, b), "lost an entry, operation ", i);
+            FAF_CHECK(a.blob == b.blob, "wrong blob, operation ", i);
+            ++hits;
+            continue;
+        }
+        a.chain_hash = hash, a.pos = pos;
+        a.blob.assign(rng() % 8 ? kBlob : kBlob / 2, (uint8_t)rng());  // now and then a size that cannot be reused
+        b.chain_hash = hash, b.pos = pos;
+        b.blob = reusing.take_evicted(a.blob.size());
+        reused += !b.blob.empty();
+        b.blob.resize(a.blob.size());
+        std::copy(a.blob.begin(), a.blob.end(), b.blob.begin());
+        plain.put(std::move(a));
+        reusing.put(std::move(b));
+    }
+    FAF_CHECK(reused > 1000 && hits > 1000, "only ", reused, " blobs reused and ", hits, " restored");
+    // A blob larger than the whole cache is never stored, so nothing may go for it.
+    FAF_CHECK(reusing.take_evicted(100 * kBlob).empty(), "handed out storage for a blob the cache never takes");
+    for (uint64_t hash = 1; hash <= 24; ++hash)
+        for (const int64_t pos : {kKvPageSize, 2 * kKvPageSize})
+            FAF_CHECK(reusing.has(hash, pos) == plain.has(hash, pos), "evicted for a blob the cache never takes");
+    std::printf("  [PASS] test_branch_cache_take_evicted (%d reused, %d restored)\n", reused, hits);
+}
+
 }  // namespace
 
 int main() {
     std::printf("Running KvPagePool & shuffled-page 0-ULP tests...\n");
+    test_branch_cache_take_evicted();
     test_pool_lifecycle();
     test_shuffled_page_bit_identity_plain();
     test_shuffled_page_bit_identity_kv8();
