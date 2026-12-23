@@ -4,6 +4,7 @@
 // and suffix rounds must replace forwards. A second target writes a scripted unified diff of a file in the prompt:
 // every line starts with a mark of its own, so the chains there are source lines under a line prefix. A third writes a
 // scripted tool call after an earlier one, with a head that is always right: short repeats must not take its rounds.
+// A fourth rewrites a file with a head that is wrong only inside the edits: the copied runs must stay drafted.
 //
 // Usage: test_suffix_engine <tokenizer.json>   (any Qwen tokenizer.json: <think>, </think>, <tool_call>, <|im_end|>)
 
@@ -17,6 +18,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,9 +53,10 @@ int32_t target_next(const std::vector<int32_t> &ctx) {
 class FakeBackend : public test_support::StubLmBackend {
 public:
     // script: the whole session (prompt + answer) the target writes out, token for token; empty: the copying target.
-    // exact_head: the head is never wrong.
-    explicit FakeBackend(int64_t vocab, std::vector<int32_t> script = {}, bool exact_head = false)
-        : vocab_(vocab), script_(std::move(script)), exact_head_(exact_head) {}
+    // exact_head: the head is wrong only at the session positions in head_misses.
+    explicit FakeBackend(int64_t vocab, std::vector<int32_t> script = {}, bool exact_head = false,
+                         std::set<size_t> head_misses = {})
+        : vocab_(vocab), script_(std::move(script)), exact_head_(exact_head), head_misses_(std::move(head_misses)) {}
     int64_t capacity() const override { return 1 << 16; }
     int64_t logits_row() const override { return vocab_; }
     int64_t pos() const override { return (int64_t)ctx_.size(); }
@@ -78,7 +81,8 @@ public:
         if (step == 0) chain_ = ctx_;
         chain_.push_back(token_id);
         int32_t t = next(chain_);
-        if (!exact_head_ && mix((uint64_t)chain_.size() * 31 + (uint64_t)t) % 4 == 0)
+        if (exact_head_ ? head_misses_.count(chain_.size()) != 0
+                        : mix((uint64_t)chain_.size() * 31 + (uint64_t)t) % 4 == 0)
             t = kPool0 + (int32_t)((uint32_t)(t + 7) % kPoolN);
         std::vector<float> row((size_t)vocab_, 0.0f);
         put(row.data(), t);
@@ -112,6 +116,7 @@ private:
     int64_t vocab_;
     std::vector<int32_t> script_;
     bool exact_head_;
+    std::set<size_t> head_misses_;
     std::vector<int32_t> ctx_, chain_;
     std::map<int, std::vector<int32_t>> snaps_;
 };
@@ -136,13 +141,16 @@ struct Run {
 };
 
 Run generate(const Tokenizer &tok, bool suffix, const std::vector<int32_t> &prompt, int64_t max_tokens,
-             const std::vector<int32_t> &script = {}, bool exact_head = false) {
-    FakeBackend be(tok.size(), script, exact_head);
+             const std::vector<int32_t> &script = {}, bool exact_head = false,
+             const std::set<size_t> &head_misses = {}) {
+    FakeBackend be(tok.size(), script, exact_head, head_misses);
     Engine::Options o;
     o.mtp_draft = 7;
     o.suffix_draft = suffix;
     o.suffix_draft_max = 10;
     o.think_nudge = false;
+    // The auto gate prices rounds by wall clock, and these forwards take none: the back-off needs the cost table.
+    if (!head_misses.empty()) o.mtp_lut_mode = Engine::Options::MtpLutMode::Static;
     Run out;
     {
         Engine engine(be, tok, o);
@@ -274,6 +282,38 @@ int main(int argc, char **argv) {
     FAF_CHECK(c_on.res.decode_forwards <= c_off.res.decode_forwards,
                 "call: short repeats took rounds from a head that is always right (", c_off.res.decode_forwards, " -> ",
                 c_on.res.decode_forwards, " forwards, ", c_on.res.suffix_rounds, " suffix rounds)");
+
+    // A rewrite: 40 new tokens, which the head misses, before every 200 copied ones, which it gets right. The misses
+    // turn drafting off but for a probe now and then. In a copied run the probe's draft agrees with the copy, so it
+    // becomes a suffix round: the back-off must count that hit, or drafting stays off to the end of the run.
+    std::vector<int32_t> w_prompt = tok.encode("<|im_start|>user\nRewrite this file:\n");
+    w_prompt.insert(w_prompt.end(), file.begin(), file.end());
+    w_prompt.insert(w_prompt.end(), tail.begin(), tail.end());
+    std::vector<int32_t> w_script = w_prompt;
+    std::set<size_t> w_misses;
+    for (size_t i = 0; i < file.size(); ++i) {
+        if (i % 200 == 0)
+            for (int e = 0; e < 40; ++e) {
+                w_misses.insert(w_script.size());
+                w_script.push_back(kPool0 + kPoolN + (int32_t)(mix(i * 64 + (uint64_t)e) % kPoolN));
+            }
+        w_script.push_back(file[i]);
+    }
+    const int64_t w_answer = (int64_t)(w_script.size() - w_prompt.size());
+    const Run w_off = generate(tok, false, w_prompt, w_answer, w_script, true, w_misses);
+    const Run w_on = generate(tok, true, w_prompt, w_answer, w_script, true, w_misses);
+    const size_t w_common = std::min(w_off.tokens.size(), w_on.tokens.size());
+    FAF_CHECK(w_common + 1 >= w_script.size() &&
+                    std::equal(w_on.tokens.begin(), w_on.tokens.begin() + (std::ptrdiff_t)w_common, w_script.begin()) &&
+                    std::equal(w_off.tokens.begin(), w_off.tokens.begin() + (std::ptrdiff_t)w_common, w_script.begin()) &&
+                    w_off.text == w_on.text && !w_on.text.empty(),
+                "rewrite: suffix drafting changed the greedy output");
+    std::printf("rewrite: output identical (%lld tokens); decode forwards %lld -> %lld, %lld suffix rounds\n",
+                (long long)w_on.res.completion_tokens, (long long)w_off.res.decode_forwards,
+                (long long)w_on.res.decode_forwards, (long long)w_on.res.suffix_rounds);
+    // 120 forwards for the new tokens and about 20 for each copied run at full length, plus the wait for a probe.
+    FAF_CHECK(w_on.res.decode_forwards < 120 + 3 * 80, "rewrite: the back-off stopped drafting copied runs (",
+                w_on.res.decode_forwards, " forwards for ", w_answer, " tokens)");
     std::printf("test_suffix_engine: all tests passed\n");
     return 0;
 }

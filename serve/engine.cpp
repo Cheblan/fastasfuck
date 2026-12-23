@@ -2534,7 +2534,9 @@ void Engine::run(Job &job, Slot &sl) {
                         if (sfx_declined) head_rate.observe((double)round_E, (double)round_T, (double)decay);
                     }
                     arbiter_->report_slot_acceptance(sl.index, 1 + (int)acc);
-                    if (!suffix_round && active_gate == Options::MtpGateRule::Cost) {
+                    // A suffix round counts too: it starts only when the head's first draft agrees with the copy, so acc >= 1
+                    // is that draft's hit. Skipped, the probes inside a copied run never turn drafting back on.
+                    if (active_gate == Options::MtpGateRule::Cost) {
                         const bool hit0 = (acc >= 1);
                         mtp_step0_ema = 0.80f * mtp_step0_ema + 0.20f * (hit0 ? 1.0f : 0.0f);
                         mtp_step0_hit_streak = hit0 ? (mtp_step0_hit_streak + 1) : 0;
