@@ -101,6 +101,10 @@ contents:
     dst: /usr/share/doc/faf/THIRD_PARTY.md
     file_info:
       mode: 0644
+  - src: third_party/crucible-strix-halo/LICENSE
+    dst: /usr/share/doc/faf/third_party/crucible-strix-halo/LICENSE
+    file_info:
+      mode: 0644
 
 overrides:
   deb:

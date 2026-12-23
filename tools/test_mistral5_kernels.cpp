@@ -20,6 +20,7 @@
 #include "kernels/vision.hpp"
 #include "kernels/wide_residual.hpp"
 #include "runtime/device_buffer.hpp"
+#include "runtime/qweight.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -32,6 +33,8 @@
 
 using namespace faf;
 using namespace faf::kernels;
+
+void dot2_zero_pairs(int groups, uint32_t *count, hipStream_t stream);  // tools/dot2_zero_pair.hip
 
 namespace {
 
@@ -764,6 +767,214 @@ void test_moe_mxfp4_grouped_and_2stage(hipStream_t stream) {
     FAF_CHECK(rel_grp < 2e-2f && rel_2s < 2e-2f, "moe_mxfp4_grouped mismatch");
 }
 
+// Expert w2 in pair tiles (kernels/moe_mxfp4_pairs.hiph) against the row-major kernels on the same inputs: FP32
+// partials and the normed sum y, bit for bit. The controls show that the comparison catches one wrong weight bit and a
+// reordered sum. A missing barrier between two passes over 8 rows does not show here, only in a race detector.
+void test_moe_mxfp4_pairs(hipStream_t stream) {
+    {
+        auto d_count = DeviceBuffer<uint32_t>::from_host({0u, 0u, 0u, 0u}, "count");
+        dot2_zero_pairs(256, d_count.get(), stream);
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+        const auto n = d_count.to_host();
+        FAF_CHECK(n[0] == 0, "dot2 with two zero inputs changed the accumulator ", n[0], " times: skip no pair");
+        FAF_CHECK(n[2] == 0 && n[3] > 0, "dot2 chains of tiny products held -0 or a denormal ", n[2], " times and +0 ",
+                  n[3], " times: a skipped pair would have changed the former");
+        std::printf("[PASS] dot2: two zero inputs keep 2^20 random accumulators (4 sign pairs each); with one zero, "
+                    "the sign of its weight changes %.1f%% of the results; 2^20 steps of chains on tiny products give "
+                    "no -0 or denormal\n", 100.0 * n[1] / (1 << 20));
+    }
+
+    set_log_level(LogLevel::Warning);  // no line for every repack_to_pair_tiles
+    constexpr int64_t K = 768, I = 4096;
+    enum Fill { Sparse, Dense, Zero, SignedZero, Special, Tiny, OneHot };
+    struct Pack {
+        std::vector<uint8_t> q, s;
+    };
+    struct Weights {
+        DeviceBuffer<uint8_t> q, s, pair_q, pair_s;
+        Mxfp4DeviceView rows, pairs;
+    };
+    std::mt19937_64 rng(20261224);
+
+    auto random_pack = [&](int64_t E, bool any_scale) {
+        Pack p{std::vector<uint8_t>(E * K * (I / 2)), std::vector<uint8_t>(E * K * (I / 32))};
+        for (auto &b : p.q) b = (uint8_t)rng();
+        for (auto &b : p.s) b = (uint8_t)(rng() % 97 == 0 ? 0 : any_scale ? 2 + rng() % 252 : 108 + rng() % 19);
+        return p;
+    };
+    auto upload = [&](const Pack &p) {
+        Weights w{DeviceBuffer<uint8_t>::from_host(p.q, "q"), DeviceBuffer<uint8_t>::from_host(p.s, "s"),
+                  DeviceBuffer<uint8_t>::from_host(p.q, "pair_q"), DeviceBuffer<uint8_t>::from_host(p.s, "pair_s"),
+                  {}, {}};
+        const int64_t N = (int64_t)p.s.size() / (I / 32);
+        w.rows = {w.q.get(), w.s.get(), N, I, 32};
+        w.pairs = {w.pair_q.get(), w.pair_s.get(), N, I, 32};
+        repack_to_pair_tiles({&w.pairs}, K, "test");
+        return w;
+    };
+    auto hidden = [&](int64_t S, int64_t ld, Fill fill) {
+        std::normal_distribution<float> normal(0.0f, 1.3f);
+        const uint16_t special[8] = {0x7FC0, 0xFFC1, 0x7F80, 0xFF80, 0x0001, 0x8001, 0x007F, 0xBF80};
+        std::vector<uint16_t> h(S * ld, 0x7FC0);  // NaN in the padding
+        for (int64_t s = 0; s < S; ++s) {
+            for (int64_t i = 0; i < I; ++i) {
+                const float x = normal(rng);
+                const bool on = fill == Dense || (fill != Zero && fill != OneHot && rng() % 5 == 0);
+                uint16_t v = !on ? 0 : fill == Tiny ? rng() % 0x300 : f32_to_bf16(x * x);  // Tiny: up to 2^-121
+                if ((fill == SignedZero || fill == Tiny) && v == 0 && (rng() & 1)) v = 0x8000;
+                if (fill == Special && rng() % 512 == 0) v = special[rng() % 8];
+                h[s * ld + i] = v;
+            }
+            if (fill == OneHot) h[s * ld + (int64_t)(rng() % I)] = 0x3F80;
+        }
+        return h;
+    };
+    // The combine that the runtime launches for M rows: its partials, then y.
+    const auto d_norm = DeviceBuffer<float>::from_host(std::vector<float>(K, 1.0f), "norm");
+    auto combine = [&](const Mxfp4DeviceView &w2, const std::vector<uint16_t> &h, const std::vector<int32_t> &ids,
+                        int64_t M, int64_t E) {
+        const int64_t S = (int64_t)ids.size(), A = S / M;
+        const size_t ws_bytes = M <= kSmallDedupMaxM ? moe_dedup_small_bytes(M, A) : moe_route_workspace_bytes(M, A, E);
+        auto d_h = DeviceBuffer<uint16_t>::from_host(h, "h");
+        auto d_ids = DeviceBuffer<int32_t>::from_host(ids, "ids");
+        auto d_coef = DeviceBuffer<float>::from_host(std::vector<float>(S, 0.1f), "coef");
+        auto d_err = DeviceBuffer<uint32_t>::from_host(std::vector<uint32_t>(4, 0u), "err");
+        DeviceBuffer<uint8_t> d_ws(ws_bytes, "ws");
+        DeviceBuffer<float> d_partial(S * K, "partial");
+        DeviceBuffer<uint16_t> d_y(M * K, "y");
+        const int poison = w2.layout == WeightLayout::RowMajor ? 0x55 : 0xAA;
+        FAF_HIP_CHECK(hipMemsetAsync(d_partial.get(), poison, S * K * 4, stream), "poison");
+        if (M == 1) {
+            linear_mxfp4_experts_combine(d_h.get(), w2, E, d_ids.get(), d_coef.get(), M, A, d_y.get(), Act::BF16,
+                                         stream, d_partial.get(), d_norm.get());
+        } else if (M <= kSmallDedupMaxM) {
+            moe_dedup_small(d_ids.get(), M, A, E, d_ws.get(), ws_bytes, d_err.get(), stream);
+            linear_mxfp4_experts_combine_dedup(d_h.get(), w2, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
+                                               d_partial.get(), M, A, d_y.get(), Act::BF16, stream, d_norm.get());
+        } else {
+            moe_group_routes(d_ids.get(), M, A, E, d_ws.get(), ws_bytes, d_err.get(), stream);
+            linear_mxfp4_experts_combine_grouped(d_h.get(), w2, E, d_ids.get(), d_coef.get(), d_ws.get(), ws_bytes,
+                                                 d_partial.get(), M, A, d_y.get(), Act::BF16, stream, d_norm.get(),
+                                                 1e-6f, (int64_t)h.size() / S);
+        }
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+        auto out = d_partial.to_host();
+        for (int64_t s = 0; s < S; ++s) {  // the grouped kernels don't write the partials of an invalid id
+            if (M > kSmallDedupMaxM && (ids[s] < 0 || ids[s] >= E)) std::fill_n(out.begin() + s * K, K, 0.0f);
+        }
+        for (uint16_t v : d_y.to_host()) out.push_back(bf16_to_f32(v));
+        return out;
+    };
+    // Any two NaNs are equal: the compiler may swap the operands of an addition, which picks the other payload.
+    auto count_diff = [](const std::vector<float> &a, const std::vector<float> &b) {
+        size_t n = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            n += std::memcmp(&a[i], &b[i], 4) != 0 && !(std::isnan(a[i]) && std::isnan(b[i]));
+        }
+        return n;
+    };
+
+    struct Case {
+        const char *what;
+        int64_t M, A, E;
+        Fill fill;
+        bool same_experts = false, bad_ids = false, controls = false;
+    };
+    const Case cases[] = {
+        {"20% nonzero", 1, 5, 5, Sparse, false, false, true},
+        {"dense", 1, 5, 5, Dense},
+        {"all zero", 1, 5, 5, Zero},
+        {"zeros of both signs", 1, 5, 5, SignedZero},
+        {"NaN, Inf, negative, denormal", 1, 5, 5, Special},
+        {"underflow", 1, 5, 5, Tiny},
+        {"two invalid ids", 1, 5, 5, Sparse, false, true},
+        {"one input a route, every scale", 1, 8, 8, OneHot},
+        {"20% nonzero", 2, 6, 8, Sparse},
+        {"NaN, Inf, negative, denormal", 5, 4, 6, Special},
+        {"underflow, same experts", 6, 2, 4, Tiny, true},
+        {"NaN, Inf, negative, denormal, same experts", 7, 2, 6, Special, true},
+        {"20% nonzero, same experts", 8, 5, 9, Sparse, true, false, true},
+        {"zeros of both signs, two invalid ids", 8, 3, 5, SignedZero, false, true},
+        {"all zero, same experts", 13, 2, 4, Zero, true},
+        {"dense, same experts", 17, 2, 4, Dense, true},
+        {"20% nonzero", 32, 4, 10, Sparse, false, false, true},
+        {"20% nonzero, same experts", 32, 2, 7, Sparse, true},
+        {"NaN, Inf, negative, denormal", 33, 2, 3, Special},
+        {"one input a route, every scale", 34, 2, 4, OneHot},
+        {"20% nonzero", 40, 2, 2, Sparse, false, false, true},
+        {"20% nonzero, two invalid ids", 40, 2, 3, Sparse, false, true},
+        {"20% nonzero", 70, 2, 2, Sparse},
+        {"one input a route, every scale", 130, 2, 2, OneHot},
+        {"20% nonzero", 131, 2, 2, Sparse, false, false, true},
+    };
+    for (const Case &c : cases) {
+        const int64_t S = c.M * c.A, ld = c.M > kSmallDedupMaxM ? I + 64 : I;
+        std::vector<int32_t> ids(S), experts(c.E);
+        for (int64_t e = 0; e < c.E; ++e) experts[e] = (int32_t)e;
+        for (int64_t m = 0; m < c.M; ++m) {
+            if (m == 0 || !c.same_experts) std::shuffle(experts.begin(), experts.end(), rng);
+            std::copy_n(experts.begin(), c.A, ids.begin() + m * c.A);
+        }
+        if (c.bad_ids) ids[1] = -1, ids[S - 1] = (int32_t)c.E;
+        const Pack pack = random_pack(c.E, c.fill == OneHot);
+        const std::vector<uint16_t> h = hidden(S, ld, c.fill);
+        const Weights w = upload(pack);
+        FAF_CHECK(w.pairs.layout == WeightLayout::PairTile256, "repack_to_pair_tiles kept the pack row-major");
+        const auto want = combine(w.rows, h, ids, c.M, c.E);
+        const size_t diff = count_diff(want, combine(w.pairs, h, ids, c.M, c.E));
+        FAF_CHECK(diff == 0, "mxfp4_pairs M=", c.M, " ", c.what, ": ", diff, " of ", want.size(), " values differ");
+        const auto denormal = [](float v) { return std::fpclassify(v) == FP_SUBNORMAL; };
+        FAF_CHECK(c.fill != Tiny || std::any_of(want.begin(), want.end(), denormal), "the underflow case has none");
+        std::printf("[PASS] mxfp4_pairs M=%lld A=%lld E=%lld, %s: %zu partials and %zu outputs identical",
+                    (long long)c.M, (long long)c.A, (long long)c.E, c.what, (size_t)(S * K), (size_t)(c.M * K));
+        if (c.controls) {
+            Pack flipped = pack, swapped = pack;
+            int64_t i = 0;
+            while (h[i] == 0) ++i;  // an active input of slot 0
+            for (int64_t n = 0; n < K; ++n) flipped.q[(ids[0] * K + n) * (I / 2) + i / 2] ^= (i & 1) ? 0x40 : 0x04;
+            std::vector<uint16_t> h_swapped = h;  // neighbouring pairs exchanged in h and in the codes: the same sum
+            for (int64_t s = 0; s < S; ++s) {
+                for (int64_t j = 0; j < I; j += 4) {
+                    std::swap(h_swapped[s * ld + j], h_swapped[s * ld + j + 2]);
+                    std::swap(h_swapped[s * ld + j + 1], h_swapped[s * ld + j + 3]);
+                }
+            }
+            for (size_t j = 0; j < swapped.q.size(); j += 2) std::swap(swapped.q[j], swapped.q[j + 1]);
+            const size_t bit = count_diff(want, combine(upload(flipped).pairs, h, ids, c.M, c.E));
+            const size_t order = count_diff(want, combine(upload(swapped).pairs, h_swapped, ids, c.M, c.E));
+            FAF_CHECK(bit > 0 && order > 0, "mxfp4_pairs M=", c.M, ": a control went unnoticed: ", bit, ", ", order);
+            std::printf("; controls: %zu differ after a flipped weight bit, %zu after a reordered sum", bit, order);
+        }
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+
+    // The load-time step: the layout formula, and a scale that the grouped kernels don't cover.
+    Pack pack = random_pack(3, true);
+    {
+        const Weights w = upload(pack);
+        const auto q = w.pair_q.to_host(), s = w.pair_s.to_host();
+        auto check = [&](const std::vector<uint8_t> &rows, const std::vector<uint8_t> &tiles, int64_t cols) {
+            for (int64_t n = 0; n < 3 * K; ++n) {
+                for (int64_t c = 0; c < cols; ++c) {
+                    FAF_CHECK(tiles[(n / 256 * cols + c) * 256 + n % 256] == rows[n * cols + c], "pair tile, row ", n);
+                }
+            }
+        };
+        check(pack.q, q, I / 2);
+        check(pack.s, s, I / 32);
+    }
+    for (uint8_t scale : {1, 254, 255}) {
+        pack.s[pack.s.size() - 7] = scale;
+        const Weights w = upload(pack);
+        FAF_CHECK(w.pairs.layout == WeightLayout::RowMajor && w.pair_q.to_host() == pack.q &&
+                        w.pair_s.to_host() == pack.s,
+                    "a pack with scale ", (int)scale, " must stay row-major");
+    }
+    set_log_level(LogLevel::Info);
+    std::printf("[PASS] repack_to_pair_tiles: layout formula, and row-major fallback for scales 1, 254 and 255\n");
+}
+
 void test_dsa_parallel_and_splitk(hipStream_t stream) {
     std::mt19937 rng(2026);
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
@@ -979,6 +1190,7 @@ int main() {
         test_moe_mxfp4(stream);
         test_moe_mxfp4_dedup_bit_identity(stream);
         test_moe_mxfp4_grouped_and_2stage(stream);
+        test_moe_mxfp4_pairs(stream);
         test_mistral5_ops(stream);
         test_dsa_parallel_and_splitk(stream);
         test_gdp(stream);

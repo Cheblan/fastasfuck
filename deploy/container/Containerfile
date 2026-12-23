@@ -51,7 +51,8 @@ RUN mkdir -p /opt/faf/bin /opt/faf/share && \
     (cd /src/webui && CGO_ENABLED=0 GOPROXY=off go build -trimpath -ldflags="-s -w" -o /opt/faf/bin/faf-supervisor ./cmd/supervisor) && \
     cp deploy/faf-server*.conf /opt/faf/ && \
     cp -r presets /opt/faf/ && \
-    cp LICENSE THIRD_PARTY.md /opt/faf/share/
+    cp LICENSE THIRD_PARTY.md /opt/faf/share/ && \
+    cp --parents third_party/crucible-strix-halo/LICENSE /opt/faf/share/
 
 # --- Stage 2: Runtime ---
 FROM ${BASE_IMAGE} AS runtime

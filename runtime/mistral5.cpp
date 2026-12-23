@@ -34,6 +34,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -272,6 +273,17 @@ Mistral5Model::Mistral5Model(const std::string &weights_path, Act act, bool allo
         p16_list.push_back(&mtp_.block.shared_w2);
     }
     repack_to_panel16(p16_list, "mistral5");
+
+    // FAF_MXFP4_PAIRS=1: expert w2 to pair tiles, for combines that skip the input pairs the squared ReLU left at zero.
+    const char *pairs_env = std::getenv("FAF_MXFP4_PAIRS");
+    if (pairs_env && std::strcmp(pairs_env, "1") == 0 && act_ == Act::BF16) {
+        std::vector<Mxfp4DeviceView *> w2_list;
+        for (auto &b : blocks_) {
+            if (b.experts_w2.q != nullptr) w2_list.push_back(&b.experts_w2);
+        }
+        if (has_mtp_) w2_list.push_back(&mtp_.block.experts_w2);
+        repack_to_pair_tiles(w2_list, dims_.exp_latent, "mistral5");
+    }
 }
 
 void Mistral5Model::make_draft_head(const std::vector<int32_t> &selected_rows) {

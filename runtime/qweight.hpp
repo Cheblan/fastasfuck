@@ -14,6 +14,7 @@
 #include "kernels/linear_q8.hpp"
 #include "kernels/linear_wmma.hpp"
 #include "kernels/moe_grouped.hpp"
+#include "kernels/moe_mxfp4.hpp"
 #include "kernels/panel16.hpp"
 #include "runtime/mxfp4_device.hpp"
 #include "runtime/q4_device.hpp"
@@ -181,6 +182,42 @@ inline void repack_to_panel16(const std::vector<QWeightView *> &tensors, const c
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     slog(LogLevel::Debug, "startup: [%s] repacked %zu tensors (%.2f GiB) to Panel16 in %.1f ms", tag, eligible.size(),
          (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
+}
+
+// Expert w2 [E * K_out, I] to pair tiles, in place, through a buffer of 1/16 of its codes (or all of its scales).
+// A tensor that the pair kernels don't cover, by shape or by one of its scales, stays row-major.
+inline void repack_to_pair_tiles(const std::vector<Mxfp4DeviceView *> &tensors, int64_t K_out, const char *tag) {
+    const auto t0 = std::chrono::steady_clock::now();
+    DeviceBuffer<uint8_t> tmp;
+    DeviceBuffer<uint32_t> bad(1, "pair_tiles_bad");
+    size_t done = 0, total_bytes = 0;
+    for (Mxfp4DeviceView *w : tensors) {
+        if (w->K != 4096 || w->G != 32 || K_out % 256 != 0) continue;
+        const int64_t sc_cols = w->K / 32, q_cols = w->K / 2, step = (w->N / 16 + 255) / 256 * 256;
+        const size_t need = (size_t)std::max(w->N * sc_cols, step * q_cols);
+        if (tmp.size() < need) tmp = DeviceBuffer<uint8_t>(need, "pair_tiles_tmp");
+        auto copy_back = [&](const uint8_t *dst, int64_t bytes) {
+            FAF_HIP_CHECK(hipMemcpyAsync(const_cast<uint8_t *>(dst), tmp.get(), (size_t)bytes, hipMemcpyDeviceToDevice,
+                                         nullptr),
+                            "pair tiles copy");
+            total_bytes += (size_t)bytes;
+        };
+        FAF_HIP_CHECK(hipMemsetAsync(bad.get(), 0, sizeof(uint32_t), nullptr), "pair tiles flag");
+        kernels::mxfp4_to_pair_tiles(w->scale, tmp.get(), w->N, sc_cols, bad.get(), nullptr);
+        if (bad.to_host()[0] != 0) continue;
+        copy_back(w->scale, w->N * sc_cols);
+        for (int64_t row = 0; row < w->N; row += step) {
+            const int64_t rows = std::min(step, w->N - row);
+            kernels::mxfp4_to_pair_tiles(w->q + row * q_cols, tmp.get(), rows, q_cols, nullptr, nullptr);
+            copy_back(w->q + row * q_cols, rows * q_cols);
+        }
+        w->layout = WeightLayout::PairTile256;
+        ++done;
+    }
+    FAF_HIP_CHECK(hipStreamSynchronize(nullptr), "pair tiles sync");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    slog(LogLevel::Info, "startup: [%s] expert w2 in pair tiles: %zu of %zu tensors (%.2f GiB) in %.1f ms", tag, done,
+         tensors.size(), (double)total_bytes / (1024.0 * 1024.0 * 1024.0), ms);
 }
 
 // The same for a chunk-major weight (hc_mix_up's W_up).

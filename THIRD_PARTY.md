@@ -26,6 +26,21 @@ GIF, BMP and TGA images; stb_image_write is used only by the tests.
 `third_party/libwebp/README.faf.md`), vendored unchanged; its license is in `third_party/libwebp/COPYING` and the
 patent grant in `third_party/libwebp/PATENTS`. It decodes WebP images.
 
+## crucible-strix-halo (parts of one file, commit d9fe9ea) - Apache License 2.0
+
+`kernels/moe_mxfp4_pairs.hiph` adapts parts of `engine/model/nemochonk/kernels/sparse_decode.h` from
+https://github.com/jaedync/crucible-strix-halo (pull request 309), by jaedync: several loads in flight over a list of
+active inputs, the first chain parked in LDS while the second runs, and the fold over the waves. They are changed for
+faf's weight layout and summation order. The license is in `third_party/crucible-strix-halo/LICENSE`; the part of the
+project's NOTICE that concerns this file reads:
+
+```
+Crucible
+Copyright 2026 jaedync
+
+This product includes software developed as part of the Crucible project.
+```
+
 ## Unicode Character Database - Unicode License v3
 
 `serve/unicode_tables.inc` holds tables derived from the Unicode Character Database (general categories and
