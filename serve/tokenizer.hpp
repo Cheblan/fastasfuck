@@ -14,6 +14,8 @@
 // so BPE works on bytes. Decoding a token gives its raw bytes (a token can end inside a UTF-8 sequence).
 
 #include <cstdint>
+#include <list>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -41,6 +43,10 @@ public:
     bool is_tekken() const { return is_tekken_; }
     bool has_token(std::string_view token_text) const { return by_text_.find(std::string(token_text)) != by_text_.end(); }
 
+    // The most memory the segments encode() remembers may take, and what they take now (exposed for tests).
+    static constexpr size_t kMaxSegmentBytes = 64u << 20;
+    size_t segment_bytes() const;
+
     // The pre-tokenizer's split of NFC-normalized code points into [begin, end) spans (exposed for tests).
     static std::vector<std::pair<size_t, size_t>> pretokenize(const std::vector<uint32_t> &cps);
     static std::vector<std::pair<size_t, size_t>> pretokenize_tekken(const std::vector<uint32_t> &cps);
@@ -67,6 +73,19 @@ private:
     void bpe_piece(std::string_view piece, std::vector<int32_t> &out) const;
     void bpe_tekken(std::string_view piece, std::vector<int32_t> &out) const;
     void encode_plain(std::string_view text, std::vector<int32_t> &out) const;
+
+    // The texts between added tokens that encode() has seen, with their ids, last used first: a chat request repeats
+    // the whole conversation before it. Nothing merges across an added token, so a text's ids depend on its bytes only.
+    struct Segment {
+        std::string text;
+        std::vector<int32_t> ids;
+        size_t bytes() const { return text.size() + ids.size() * sizeof(int32_t) + 256; }  // 256: nodes, heap headers
+    };
+    mutable std::mutex segments_mu_;
+    mutable std::list<Segment> segments_;
+    mutable std::unordered_map<std::string_view, std::list<Segment>::iterator> segment_of_;  // keys: segments_' texts
+    mutable size_t segment_bytes_ = 0;
+    void encode_segment(std::string_view text, std::vector<int32_t> &out) const;  // encode_plain through segments_
 };
 
 }  // namespace faf
