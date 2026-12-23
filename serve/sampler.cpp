@@ -602,6 +602,13 @@ Sampler::TruncDist Sampler::trunc_dist_from_cands(const float *v, const int32_t 
         valid.emplace_back(do_pen ? penalize(id[i], v[i]) : v[i], id[i]);
     }
     FAF_CHECK(!valid.empty(), "Sampler::trunc_dist_from_cands: no valid candidates");
+    // As in trunc_dist_row, a logit prefilter first: min_p keeps only a few of a shortlist row's 1.5-2K candidates.
+    if (p_.min_p > 0.0) {
+        float top = valid[0].first;
+        for (const auto &c : valid) top = std::max(top, c.first);
+        const double lo = (double)top - temp * (1e-3 - std::log(p_.min_p));
+        std::erase_if(valid, [lo](const auto &c) { return (double)c.first < lo; });
+    }
 
     const auto better = [](const std::pair<float, int32_t> &a, const std::pair<float, int32_t> &b) {
         return a.first != b.first ? a.first > b.first : a.second < b.second;

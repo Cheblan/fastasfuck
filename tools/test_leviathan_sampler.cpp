@@ -911,6 +911,66 @@ int main() {
         }
         std::printf("%-28s ok\n", "shortlist_covers rules");
     }
+    // 16d. min_p cuts candidate rows before the sort: ids and probabilities must equal, bit for bit, those of sorting
+    // the whole row first (the oracle), in rows with ties, logits on the cut, padding, -inf and out-of-vocab ids.
+    {
+        constexpr int32_t kNV = 4096;
+        const float inf = std::numeric_limits<float>::infinity();
+        std::mt19937_64 g(16);
+        const auto uni = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); };
+        std::vector<int32_t> order = ids_from(kNV, 0);
+        size_t given = 0, kept = 0;
+        for (int it = 0; it < 1500; ++it) {
+            SamplingParams sp{uni(0.05, 2.0), it % 3 ? 0 : 1 + it % 64, it % 4 ? 1.0 : uni(0.3, 1.0), 1};
+            sp.presence_penalty = it % 5 ? 0.0 : 1.5;
+            const double t_draft = uni(0.05, 2.0), top = it % 4 ? uni(-20.0, 40.0) : (double)(g() % 40) / 4;
+            sp.min_p = it % 4 ? std::pow(10.0, -uni(0.0, 4.0))  // else logit 0 is exactly on the cut
+                              : std::exp(-top / (it % 8 ? sp.temperature : t_draft));
+            const int64_t sizes[] = {1, 2, 20, 300, 2048};
+            LogitRows l;
+            l.rows = 1, l.row = kNV, l.cands = sizes[g() % std::size(sizes)], l.shortlist = true, l.nan = {0};
+            Sampler s(sp, kNV);
+            std::vector<float> x((size_t)kNV, -inf), pen = x;
+            std::shuffle(order.begin(), order.end(), g);
+            for (int64_t i = 0; i < l.cands; ++i) {
+                int32_t id = order[(size_t)i];
+                float v = (float)(top - uni(0.0, 1.0) * uni(0.0, 30.0));
+                if (it % 4 < 2) v = std::round(v * 4) / 4;  // ties
+                if (i == l.cands / 2) v = (float)top;
+                else if (i % 8 == 1) v = -inf;
+                else if (i % 8 == 2) v = -inf, id = INT32_MAX;
+                else if (i % 8 == 3) v = (float)top + 1, id += kNV;
+                l.cand_v.push_back(v), l.cand_id.push_back(id);
+                if (id >= kNV) continue;
+                if (g() % 4 == 0) s.observe(id);
+                x[(size_t)id] = v, pen[(size_t)id] = s.penalize_logit(id, v);
+            }
+            Sampler::TruncDist p, q{{0}, {1.0}};
+            (void)s.verify_leviathan(l, 0, 0, q, &p);
+            const Dist op = oracle_full(pen, sp.temperature, sp.top_k, sp.top_p, sp.min_p);
+            FAF_CHECK(p.id == op.id && p.p == op.p, "min_p candidate row ", it, ": kept ", p.id.size(), " of ",
+                        l.cands, ", the oracle ", op.id.size(), ", or other probabilities");
+            given += (size_t)l.cands, kept += p.id.size();
+            if (l.cands < kCands) continue;
+            (void)s.sample_draft_cands(l.cand_v.data(), l.cand_id.data(), l.cands, false, t_draft, &q);
+            const Dist oq = oracle_full(x, t_draft, sp.top_k, sp.top_p, sp.min_p);
+            FAF_CHECK(q.id == oq.id && q.p == oq.p, "min_p draft row ", it, ": kept ", q.id.size(), " of ", l.cands,
+                        ", the oracle ", oq.id.size(), ", or other probabilities");
+        }
+        // A NaN or +inf far down the row and a row without a finite logit still throw.
+        SamplingParams sp{1.0, 0, 1.0, 1};
+        sp.min_p = 0.1;
+        for (const std::vector<float> &v : {std::vector<float>{10, 0, std::numeric_limits<float>::quiet_NaN()},
+                                            std::vector<float>{10, 0, inf}, std::vector<float>{-inf, -inf, -inf}}) {
+            LogitRows l;
+            l.rows = 1, l.row = kNV, l.cands = 3, l.shortlist = true, l.nan = {0}, l.cand_v = v, l.cand_id = {5, 6, 7};
+            bool threw = false;
+            try { (void)Sampler(sp, kNV).sample(l, 0); }
+            catch (const faf::Error &) { threw = true; }
+            FAF_CHECK(threw, "min_p candidate row: accepted ", v[2], " as the last logit of a row led by ", v[0]);
+        }
+        std::printf("%-28s ok (kept %zu of %zu)\n", "min_p candidate rows", kept, given);
+    }
     // 17. Sampler::compute_logprob exactness + penalties interaction.
     {
         SamplingParams sp;
