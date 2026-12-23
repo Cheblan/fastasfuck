@@ -10,8 +10,10 @@
 //
 // Pair rule: the sums keep the row-major kernels' order (lane c of 32 takes blocks c, c + 32, c + 64, c + 96, each 16
 // dot2 from +0 and an fmaf(bs, scale, acc); then wave32_sum). Only a dot2 with two zero inputs is left out, because it
-// returns the accumulator unchanged. One zero input is not enough: V_DOT2_F32_BF16 is not an IEEE sum, and the sign of
-// a zero product can move the accumulator's last bit, so that input's weight still counts.
+// returns the accumulator unchanged. That is false for -0 and denormals, but no chain holds one: it starts at +0, and
+// V_DOT2_F32_BF16 returns +0 for a result below 2^-126 (known from captures; test_mistral5_kernels checks the device).
+// One zero input is not enough: the instruction is not an IEEE sum, and the sign of a zero product can move the
+// accumulator's last bit, so that input's weight still counts.
 //
 // Parts adapted from engine/model/nemochonk/kernels/sparse_decode.h of crucible-strix-halo, Copyright 2026 jaedync,
 // Apache-2.0 (https://github.com/jaedync/crucible-strix-halo/pull/309, see THIRD_PARTY.md), and changed for this layout
