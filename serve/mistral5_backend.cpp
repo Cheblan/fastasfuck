@@ -1,6 +1,7 @@
 #include "serve/mistral5_backend.hpp"
 
 #include "common/check.hpp"
+#include "serve/qwen_session_backend.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -586,12 +587,6 @@ std::string Mistral5Backend::state_fingerprint() const {
         }
     }
     const uint64_t wh = faf_hash64(sig.data(), sig.size());
-    uint64_t uh = 0;
-    if (ablit_) {
-        uh = faf_hash64(ablit_->r.data(), ablit_->r.size() * sizeof(float));
-        uh ^= faf_hash64(ablit_->attn_w.data(), ablit_->attn_w.size() * sizeof(float));
-        uh ^= faf_hash64(ablit_->mlp_w.data(), ablit_->mlp_w.size() * sizeof(float));
-    }
     const auto &meta = f.meta();
     const std::string pack = meta.count("pack") ? meta.at("pack") : "near-native";
     char buf[224];
@@ -605,7 +600,7 @@ std::string Mistral5Backend::state_fingerprint() const {
     std::string out(buf);
     if (ablit_) {
         char ubuf[32];
-        std::snprintf(ubuf, sizeof ubuf, "-%016llx", static_cast<unsigned long long>(uh));
+        std::snprintf(ubuf, sizeof ubuf, "-%016llx", static_cast<unsigned long long>(ablit_fingerprint(*ablit_)));
         out += ubuf;
     }
     return out;

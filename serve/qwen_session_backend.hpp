@@ -264,6 +264,8 @@ private:
 AblitSpec load_ablit_spec(const std::string &spec_path);
 // Loads a compiled-in preset directly from the binary (no filesystem access).
 AblitSpec load_builtin_ablit_spec(const std::string &preset_name);
+// Hash of everything in a spec that shapes a saved state, for the backends' state_fingerprint().
+uint64_t ablit_fingerprint(const AblitSpec &spec);
 #ifndef FAF_RESOLVE_ABLIT_SPEC_PATH_DECLARED
 #define FAF_RESOLVE_ABLIT_SPEC_PATH_DECLARED
 // Resolves uncensor_spec.json next to the model weights or in presets/<preset_name>/.
