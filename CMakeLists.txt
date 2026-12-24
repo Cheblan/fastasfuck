@@ -340,6 +340,8 @@ endfunction()
 
 # check_stream_calls <tokenizer.json> [random cases] [seed].
 faf_add_exe(check_stream_calls faf_serve)
+# check_text_end_guard <tokenizer.json>.
+faf_add_exe(check_text_end_guard faf_serve)
 faf_add_exe(test_token_mask faf_serve)
 faf_add_exe(test_tokenizer faf_serve)
 faf_add_exe(bench_token_mask faf_serve)
