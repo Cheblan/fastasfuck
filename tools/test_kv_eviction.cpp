@@ -7,6 +7,7 @@
 #include "serve/tokenizer.hpp"
 #include "tools/test_support.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -179,7 +180,9 @@ public:
         pool_->truncate(st.bt, (int64_t)st.ctx.size());
     }
     void export_snapshot(int slot, HostBuffer &out, int64_t from) override { export_snapshot(0, slot, out, from); }
+    std::atomic<int> failing_exports{0};
     void export_snapshot(int seq, int slot, HostBuffer &out, int64_t from) override {
+        if (failing_exports > 0 && failing_exports-- > 0) throw Error("no memory for the copy");
         const int64_t sz = (int64_t)seqs_[(size_t)seq].snaps.at(slot).size();
         const int64_t n = std::max<int64_t>(1, sz - from);
         out = HostBuffer((size_t)n * 4);
@@ -257,6 +260,27 @@ struct WaitSink : public GenerationSink {
         std::unique_lock<std::mutex> lk(mu);
         cv.wait(lk, [&] { return done; });
         return res;
+    }
+};
+
+// Holds its request in the prefill, once `past` tokens are done, until let go.
+struct HoldSink : public WaitSink {
+    const int64_t past;
+    bool held = false, go = false;
+    explicit HoldSink(int64_t past) : past(past) {}
+    void on_prefill(const PrefillProgress &p) override {
+        std::unique_lock<std::mutex> lk(mu);
+        if (p.processed <= past) return;
+        held = true, cv.notify_all();
+        cv.wait(lk, [&] { return go; });
+    }
+    void wait_held() {
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [&] { return held; });
+    }
+    void let_go() {
+        std::lock_guard<std::mutex> lk(mu);
+        go = true, cv.notify_all();
     }
 };
 
@@ -344,6 +368,49 @@ int main() {
         FAF_CHECK(r5.finish_reason != "error", "Case B PromptCache reload eviction failed: ", r5.error);
         std::printf("  [PASS] case_b_prompt_cache_reload_shared_slot\n");
     }
+
+    // Case C: with several slots the system prompt is in the RAM tier before the request that computed it has its
+    // first token, and a request that starts with it on another slot resumes there. With one slot nobody could.
+    for (const int slots : {1, 2}) {
+        auto pool = std::make_shared<FakePool>(16);
+        PoolGroupBackend be(pool, slots, tok.size(), eos);
+        PromptCache::Options pc_opts;
+        pc_opts.disk = false;
+        pc_opts.ram_margin = 0;
+        PromptCache pc("", 64ULL << 20, "fake-pool", pc_opts);
+        Engine::Options opts;
+        opts.cache = &pc;
+        Engine eng(be, tok, opts);
+
+        constexpr int64_t sys = 300;
+        std::vector<int32_t> a(600);
+        for (int i = 0; i < 600; ++i) a[(size_t)i] = 65 + ((i * 3) % 26);
+        a[0] = a[(size_t)sys] = a[590] = im_start;
+        std::vector<int32_t> b = a;
+        b[400] = 97;
+
+        GenerationRequest req;
+        req.prompt = a;
+        req.max_tokens = 1;
+        req.sampling.temperature = 0;
+        auto first = std::make_shared<HoldSink>(sys);
+        eng.submit(std::move(req), first);
+        first->wait_held();
+        const bool saved = pc.contains(a.data(), sys);
+        const int64_t resumed = slots > 1 ? run_req(eng, b, false).cached_tokens : 0;
+        first->let_go();
+        FAF_CHECK(first->wait().finish_reason != "error", "Case C: the first request failed: ", first->res.error);
+        FAF_CHECK(saved == (slots > 1), "Case C, ", slots, " slot(s): the system prompt is ", saved ? "" : "not ",
+                    "in the cache while its request runs");
+        FAF_CHECK(resumed == (slots > 1 ? sys : 0), "Case C: the second request resumed at ", resumed,
+                    ", expected ", sys);
+
+        a[1] = 98;  // another system prompt, whose early copy fails: the request goes on
+        be.failing_exports = 1;
+        const auto r = run_req(eng, a, false);
+        FAF_CHECK(r.finish_reason != "error", "Case C: a failed copy failed the request: ", r.error);
+    }
+    std::printf("  [PASS] case_c_system_prompt_saved_early\n");
 
     std::remove(tok_path.c_str());
     std::printf("All KV eviction & CoW tests passed!\n");

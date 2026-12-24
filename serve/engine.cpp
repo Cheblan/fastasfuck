@@ -1545,6 +1545,17 @@ void Engine::run(Job &job, Slot &sl) {
                 res.prompt_ms = (now_s() - t_start) * 1e3;
                 return finish("cancelled");
             }
+            // With several slots the system prompt goes to the RAM tier right here, not after the response: a request
+            // that starts with it on another slot meanwhile resumes from it. This request's first token waits for the
+            // copy. The save after the response then finds the entry there, or tries again.
+            if (save_sys && pos == sys && slots_.size() > 1) {
+                try {
+                    save_state(sl, prompt.data(), LmBackend::kSystemSlot, sys, PromptCache::Kind::System,
+                               "the system prompt's end", req.one_shot, req.id);
+                } catch (const std::exception &e) {  // no reason to fail the request; a lost GPU fails the next forward
+                    slog_event(LogLevel::Warning, "cache", "the system prompt's end: not saved yet - %s", e.what());
+                }
+            }
         }
         const double t_first = now_s();
         res.prompt_ms = (t_first - t_start) * 1e3;
