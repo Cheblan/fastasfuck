@@ -2,6 +2,8 @@
 
 #include "common/check.hpp"
 #include "common/hip_check.hpp"
+#include "common/log.hpp"
+#include "kernels/copy_pieces.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -11,6 +13,9 @@ namespace faf::runtime {
 namespace {
 
 constexpr size_t kPageAlign = 256;
+// A workgroup moves one piece of at most kMaxPiece bytes. The smallest usual one is a page's row of block keys, 1 KiB:
+// the piece list has room for a window full of those.
+constexpr size_t kMaxPiece = 16 << 10, kSmallPiece = 1 << 10;
 
 size_t align_up(size_t v, size_t a = kPageAlign) { return (v + a - 1) / a * a; }
 
@@ -112,7 +117,8 @@ PoolLayout compute_layout(const KvPoolSpec &spec) {
 
 size_t KvPagePool::bytes_per_page(const KvPoolSpec &spec) { return compute_layout(spec).page_bytes; }
 
-KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, bool precommit) : spec_(spec) {
+KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, bool precommit, size_t staging_bytes)
+    : spec_(spec) {
     FAF_CHECK(pool_capacity_tokens >= kKvPageSize, "KvPagePool: pool_capacity_tokens = ", pool_capacity_tokens,
                 ", expected >= ", kKvPageSize);
     PoolLayout L = compute_layout(spec_);
@@ -132,6 +138,24 @@ KvPagePool::KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, boo
     slab_ = DeviceBuffer<uint8_t>(bytes, "kv_page_pool");
     if (precommit && bytes > 0) {
         FAF_HIP_CHECK(hipMemset(slab_.get(), 0, bytes), "KvPagePool: precommit");
+    }
+    // Allocated (and precommitted) here, so that no save or restore can run out of memory halfway.
+    if (staging_bytes > 0) {
+        FAF_CHECK(staging_bytes % kSmallPiece == 0, "KvPagePool: ", staging_bytes,
+                    " bytes of staging, expected a multiple of ", kSmallPiece);
+        const size_t list_bytes = staging_bytes / kSmallPiece * sizeof(kernels::CopyPiece);
+        try {
+            for (Staging *s : {&export_, &import_}) {
+                s->pieces = PinnedHostBuffer(list_bytes, "kv copy pieces");
+                DeviceBuffer<uint8_t> window(staging_bytes, "kv copy staging");
+                if (precommit)
+                    FAF_HIP_CHECK(hipMemset(window.get(), 0, staging_bytes), "KvPagePool: precommit staging");
+                s->window = std::move(window);
+            }
+        } catch (const std::exception &e) {
+            slog(LogLevel::Warning, "kv pool: no staging for the prompt cache's copies, they go piece by piece: %s",
+                 e.what());
+        }
     }
 
     refcount_.assign((size_t)total_pages_, 0);
@@ -431,6 +455,47 @@ void copy_chunk(uint8_t *host, uint8_t *dev, size_t bytes, bool to_host, hipStre
 }
 }  // namespace
 
+void KvPagePool::copy_spans(const std::vector<Span> &spans, uint8_t *&cur, bool to_host, hipStream_t stream) const {
+    Staging &st = to_host ? export_ : import_;
+    if (spans.size() < 2 || st.window.size() == 0) {
+        for (const Span &s : spans) {
+            copy_chunk(cur, s.dev, s.bytes, to_host, stream, s.what);
+            cur += s.bytes;
+        }
+        return;
+    }
+    std::lock_guard<std::mutex> lock(st.mu);
+    auto *const pieces = static_cast<kernels::CopyPiece *>(st.pieces.get());
+    const int64_t max_pieces = (int64_t)(st.pieces.size() / sizeof(kernels::CopyPiece));
+    int64_t n = 0;
+    size_t used = 0;  // of the window
+    const auto flush = [&] {
+        if (to_host) kernels::copy_pieces(pieces, n, st.window.get(), true, stream);
+        copy_chunk(cur, st.window.get(), used, to_host, stream, spans.front().what);
+        if (!to_host) kernels::copy_pieces(pieces, n, st.window.get(), false, stream);
+        // The launch reads the pinned list when it runs: the next window's pieces may replace it only after that.
+        FAF_HIP_CHECK(hipStreamSynchronize(stream), "KvPagePool: ", spans.front().what);
+        cur += used;
+        n = 0, used = 0;
+    };
+    try {
+        for (Span s : spans) {
+            FAF_CHECK(((uintptr_t)s.dev | s.bytes) % 16 == 0, "KvPagePool: ", s.what, ": ", s.bytes, " bytes at ",
+                        (const void *)s.dev, " are not in units of 16");
+            while (s.bytes > 0) {
+                if (used == st.window.size() || n == max_pieces) flush();
+                const size_t len = std::min({s.bytes, kMaxPiece, st.window.size() - used});
+                pieces[n++] = {s.dev, (uint32_t)used, (uint32_t)len};
+                s.dev += len, s.bytes -= len, used += len;
+            }
+        }
+        flush();
+    } catch (...) {
+        (void)hipStreamSynchronize(stream);  // the next call may come on another stream
+        throw;
+    }
+}
+
 void KvPagePool::copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t *&cur, int64_t n, int64_t from,
                           int64_t W, bool to_host, hipStream_t stream) const {
     constexpr int64_t G = kernels::kKv8Group;
@@ -443,6 +508,7 @@ void KvPagePool::copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t 
     const size_t vp_off = vc_off + (size_t)(kKvPageSize * W);
     const size_t nb = (size_t)(W / kernels::kKv8Block);
     uint8_t *base = attn_kv_base(attn_idx);
+    std::vector<Span> spans;
 
     auto pass = [&](size_t sec_off, size_t bytes_per_group, const char *what) {
         int64_t g = ga;
@@ -452,9 +518,7 @@ void KvPagePool::copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t 
             FAF_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_kv8: page ", p, " out of bounds (",
                         bt.size(), ")");
             uint8_t *dev = base + (size_t)bt[(size_t)p] * page_bytes_ + sec_off + (size_t)gp * bytes_per_group;
-            const size_t len = (size_t)cnt * bytes_per_group;
-            copy_chunk(cur, dev, len, to_host, stream, what);
-            cur += len;
+            spans.push_back({dev, (size_t)cnt * bytes_per_group, what});
             g += cnt;
         }
     };
@@ -462,10 +526,12 @@ void KvPagePool::copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t 
     pass(kp_off, (size_t)W * 4, "8-bit K params");
     pass(vc_off, (size_t)(G * W), "8-bit V codes");
     pass(vp_off, (size_t)G * nb * 4, "8-bit V params");
+    copy_spans(spans, cur, to_host, stream);
 }
 
 void KvPagePool::copy_plain_kv(const std::vector<int32_t> &bt, uint8_t *base, uint8_t *&cur, int64_t n, int64_t from,
                                size_t row_bytes, bool to_host, hipStream_t stream, const char *what) const {
+    std::vector<Span> spans;
     int64_t r = from;
     while (r < n) {
         const int64_t p = r >> kKvPageShift, rp = r & kKvPageMask;
@@ -473,11 +539,10 @@ void KvPagePool::copy_plain_kv(const std::vector<int32_t> &bt, uint8_t *base, ui
         FAF_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_plain_kv: page ", p, " out of bounds (",
                     bt.size(), ")");
         uint8_t *dev = base + (size_t)bt[(size_t)p] * page_bytes_ + (size_t)rp * row_bytes;
-        const size_t len = (size_t)cnt * row_bytes;
-        copy_chunk(cur, dev, len, to_host, stream, what);
-        cur += len;
+        spans.push_back({dev, (size_t)cnt * row_bytes, what});
         r += cnt;
     }
+    copy_spans(spans, cur, to_host, stream);
 }
 
 void KvPagePool::copy_block_keys(const std::vector<int32_t> &bt, uint8_t *base, uint8_t *&cur, int64_t b0, int64_t b1,
@@ -485,6 +550,7 @@ void KvPagePool::copy_block_keys(const std::vector<int32_t> &bt, uint8_t *base, 
     if (b1 <= b0) return;
     const int64_t chunks = D / 8;
     const size_t pitch = (size_t)(kKvPageQsaBlocks * 8) * e;
+    std::vector<Span> spans;
     for (int64_t c = 0; c < chunks; ++c) {
         int64_t b = b0;
         while (b < b1) {
@@ -493,12 +559,11 @@ void KvPagePool::copy_block_keys(const std::vector<int32_t> &bt, uint8_t *base, 
             FAF_CHECK(p >= 0 && (size_t)p < bt.size(), "KvPagePool::copy_block_keys: page ", p, " out of bounds (",
                         bt.size(), ")");
             uint8_t *dev = base + (size_t)bt[(size_t)p] * page_bytes_ + (size_t)c * pitch + (size_t)(bp * 8) * e;
-            const size_t len = (size_t)(cnt * 8) * e;
-            copy_chunk(cur, dev, len, to_host, stream, "block keys");
-            cur += len;
+            spans.push_back({dev, (size_t)(cnt * 8) * e, "block keys"});
             b += cnt;
         }
     }
+    copy_spans(spans, cur, to_host, stream);
 }
 
 }  // namespace faf::runtime
