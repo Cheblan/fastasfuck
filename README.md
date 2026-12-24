@@ -1,3 +1,13 @@
+# Archived — Moved to [Cheblan/faf](https://github.com/Cheblan/faf)
+
+> **This repository is archived (read-only).** Active development, issues, PRs, CI, and releases (starting with **2.2.0**) now live at **[github.com/Cheblan/faf](https://github.com/Cheblan/faf)**.
+>
+> **Why we moved:** We wanted a clean standalone repository instead of keeping the old fork lineage and legacy history around — and GitHub wanted $4/mo just to unlock basic repo management features (instead of letting us detach/manage it cleanly), so recreating a fresh repo from scratch was faster and free. Classic GitHub.
+>
+> Old releases (`<= 2.1.1`) and commit history stay preserved here.
+
+---
+
 # faf
 
 <p align="center">
