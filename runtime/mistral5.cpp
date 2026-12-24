@@ -879,8 +879,8 @@ bool Mistral5Session::publish_shared_prefix(int seq, const std::vector<int32_t> 
         }
         if (use_mtp_) total += st.last_h.size();
         bs.blob = branch_cache_.take_evicted(total);
-        bs.blob.resize(total);
-        uint8_t *cur = bs.blob.data();
+        bs.blob->resize(total);
+        uint8_t *cur = bs.blob->data();
         for (const auto &gs : st.gdp) {
             host_copy_m5(cur, gs.conv.get(), gs.conv.size(), true, stream_, "branch conv");
             host_copy_m5(cur, gs.s.get(), gs.s.size() * sizeof(float), true, stream_, "branch s");
@@ -910,7 +910,7 @@ bool Mistral5Session::restore_shared_prefix(int seq, const std::vector<int32_t> 
     st.synced_pages = 0;
     st.ensured_rows = pos;
     runtime::KvPagePool::sync_block_table(st.block_table, st.dev_block_table, st.synced_pages, stream_);
-    uint8_t *cur = bs.blob.data();
+    uint8_t *cur = bs.blob->data();
     for (auto &gs : st.gdp) {
         host_copy_m5(cur, gs.conv.get(), gs.conv.size(), false, stream_, "branch conv");
         host_copy_m5(cur, gs.s.get(), gs.s.size() * sizeof(float), false, stream_, "branch s");
