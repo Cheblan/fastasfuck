@@ -164,11 +164,8 @@ std::string QwenSessionBackend<Traits>::state_fingerprint() const {
         cal = " cal-" + it->second;
     std::string unc;
     if (ablit_) {
-        uint64_t uh = faf_hash64(ablit_->r.data(), ablit_->r.size() * sizeof(float));
-        uh ^= faf_hash64(ablit_->attn_w.data(), ablit_->attn_w.size() * sizeof(float));
-        uh ^= faf_hash64(ablit_->mlp_w.data(), ablit_->mlp_w.size() * sizeof(float));
         char ubuf[32];
-        std::snprintf(ubuf, sizeof ubuf, " uncensor-%016llx", (unsigned long long)uh);
+        std::snprintf(ubuf, sizeof ubuf, " uncensor-%016llx", (unsigned long long)ablit_fingerprint(*ablit_));
         unc = ubuf;
     }
     // 8-bit K/V (" kv8"): another state layout - a BF16 entry is dropped at load, never misread (nothing for the
@@ -882,6 +879,14 @@ AblitSpec load_builtin_ablit_spec(const std::string &preset_name) {
     SafetensorsFile sf(p->dir_data, p->dir_size, r_label);
     fill_ablit_direction(spec, n_layers, sf, r_label);
     return spec;
+}
+
+uint64_t ablit_fingerprint(const AblitSpec &spec) {
+    const auto hash = [](const std::vector<float> &v) { return faf_hash64(v.data(), v.size() * sizeof(float)); };
+    // Hashed as a list, not XORed: equal attn_w and mlp_w (both Qwen presets) would cancel out.
+    const uint64_t parts[] = {hash(spec.r), hash(spec.attn_w), hash(spec.mlp_w), (uint64_t)spec.rank, spec.per_layer,
+                              spec.positive_only};
+    return faf_hash64(parts, sizeof parts);
 }
 
 template class QwenSessionBackend<Qwen4ExpTraits>;

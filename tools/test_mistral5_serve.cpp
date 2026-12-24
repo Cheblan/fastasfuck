@@ -1,12 +1,14 @@
 // Unit tests for Mistral 5 serving stack: ChatTemplate::Mistral5, Tekken OutputParser, and Engine integration.
 
 #include "common/check.hpp"
+#include "runtime/mistral5.hpp"
 #include "serve/chat_template.hpp"
 #include "serve/engine.hpp"
 #include "serve/json.hpp"
 #include "serve/openai.hpp"
 #include "serve/output_parser.hpp"
 #include "serve/prompt_cache.hpp"
+#include "serve/qwen_session_backend.hpp"
 #include "serve/responses_api.hpp"
 #include "serve/tokenizer.hpp"
 #include "serve/unicode.hpp"
@@ -183,6 +185,44 @@ GenerationResult run_req(Engine &eng, int64_t id, std::vector<int32_t> prompt, b
     return r;
 }
 
+// The prompt cache tells states apart by the backend's fingerprint, so two uncensor specs that build different states
+// must not share one.
+void test_ablit_fingerprint() {
+    auto scale = [](std::vector<float> w, float by) {
+        for (float &v : w) v *= by;
+        return w;
+    };
+    for (const char *preset : {"mistral5-nano-uncensor", "qwen-uncensor-think", "qwen4-35b-a3b-uncensor"}) {
+        const AblitSpec full = load_builtin_ablit_spec(preset);
+        AblitSpec half = full, half_attn = full, half_mlp = full, sign = full, turned = full;
+        half.attn_w = scale(full.attn_w, 0.5f), half.mlp_w = scale(full.mlp_w, 0.5f);
+        half_attn.attn_w = half.attn_w;
+        half_mlp.mlp_w = half.mlp_w;
+        sign.positive_only = !full.positive_only;
+        turned.r = scale(full.r, -1.0f);
+        const std::vector<std::pair<const char *, const AblitSpec *>> specs = {
+            {"preset", &full},           {"half strength", &half},  {"half on attention", &half_attn},
+            {"half on the MLP", &half_mlp}, {"other sign rule", &sign}, {"other direction", &turned}};
+        for (size_t i = 0; i < specs.size(); ++i)
+            for (size_t j = 0; j < i; ++j)
+                FAF_CHECK(ablit_fingerprint(*specs[i].second) != ablit_fingerprint(*specs[j].second), preset, ": '",
+                          specs[i].first, "' and '", specs[j].first, "' share a state fingerprint");
+        FAF_CHECK(ablit_fingerprint(AblitSpec(full)) == ablit_fingerprint(full), preset, ": unstable fingerprint");
+    }
+    std::printf("[PASS] uncensor specs have distinct state fingerprints\n");
+}
+
+// The same for the prefill precisions: the fingerprint names each setting the server accepts.
+void test_precision_fingerprint() {
+    for (const std::string gdp : {"exact", "half-u", "half"})
+        for (const std::string attn : {"exact", "fast"}) {
+            const std::string tag = describe_precision(parse_attention_precision(attn), parse_gdp_precision(gdp));
+            FAF_CHECK(tag == "gdp=" + gdp + " attention=" + attn, "gdp-precision ", gdp, ", attention-precision ", attn,
+                      ": '", tag, "'");
+        }
+    std::printf("[PASS] precisions are named in the state fingerprint\n");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -211,6 +251,8 @@ int main(int argc, char **argv) {
             std::printf("\n");
             return 0;
         }
+        test_ablit_fingerprint();
+        test_precision_fingerprint();
         // 0. Self-contained Tekken v15 snapshot checkpoint regression test (runs without model files)
         {
             const std::string syn_path = write_synthetic_tekken_json();

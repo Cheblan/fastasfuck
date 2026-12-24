@@ -44,6 +44,7 @@ struct Mistral5BlockInfo {
 };
 
 kernels::GdpPrecision parse_gdp_precision(const std::string &v);
+std::string describe_precision(kernels::AttnPrecision attn, kernels::GdpPrecision gdp);  // "gdp=half-u attention=fast"
 
 struct Mistral5Dims {
     int64_t d = 3072, n_blocks = 40, head_dim = 256, n_heads = 16, n_kv_heads = 1;
