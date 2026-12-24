@@ -1,6 +1,7 @@
 // Unit tests for Mistral 5 serving stack: ChatTemplate::Mistral5, Tekken OutputParser, and Engine integration.
 
 #include "common/check.hpp"
+#include "runtime/mistral5.hpp"
 #include "serve/chat_template.hpp"
 #include "serve/engine.hpp"
 #include "serve/json.hpp"
@@ -211,6 +212,17 @@ void test_ablit_fingerprint() {
     std::printf("[PASS] uncensor specs have distinct state fingerprints\n");
 }
 
+// The same for the prefill precisions: the fingerprint names each setting the server accepts.
+void test_precision_fingerprint() {
+    for (const std::string gdp : {"exact", "half-u", "half"})
+        for (const std::string attn : {"exact", "fast"}) {
+            const std::string tag = describe_precision(parse_attention_precision(attn), parse_gdp_precision(gdp));
+            FAF_CHECK(tag == "gdp=" + gdp + " attention=" + attn, "gdp-precision ", gdp, ", attention-precision ", attn,
+                      ": '", tag, "'");
+        }
+    std::printf("[PASS] precisions are named in the state fingerprint\n");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -240,6 +252,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         test_ablit_fingerprint();
+        test_precision_fingerprint();
         // 0. Self-contained Tekken v15 snapshot checkpoint regression test (runs without model files)
         {
             const std::string syn_path = write_synthetic_tekken_json();

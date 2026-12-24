@@ -589,12 +589,15 @@ std::string Mistral5Backend::state_fingerprint() const {
     const uint64_t wh = faf_hash64(sig.data(), sig.size());
     const auto &meta = f.meta();
     const std::string pack = meta.count("pack") ? meta.at("pack") : "near-native";
+    // Precision: another setting builds another state. The defaults are named too: entries from before this tag carry
+    // none and may hold any precision.
+    const std::string prec = describe_precision(session_->attention_precision(), session_->gdp_precision());
     char buf[224];
-    const int n = std::snprintf(buf, sizeof buf, "mistral5-state-v1 %s w-%016llx %s %s B%lld%s%s%s", pack.c_str(),
+    const int n = std::snprintf(buf, sizeof buf, "mistral5-state-v1 %s w-%016llx %s %s B%lld%s%s %s%s", pack.c_str(),
                                 static_cast<unsigned long long>(wh), kernels::act_name(model_.act()),
                                 session_->kv_q8() ? "kv-q8" : "kv-bf16",
                                 static_cast<long long>(model_.dims().n_blocks), mtp_ ? " mtp" : "",
-                                model_.has_vision() ? " vis" : "",
+                                model_.has_vision() ? " vis" : "", prec.c_str(),
                                 ablit_ ? " uncensor" : "");
     FAF_CHECK(n > 0 && n < static_cast<int>(sizeof buf), "Mistral5Backend::state_fingerprint overflow");
     std::string out(buf);

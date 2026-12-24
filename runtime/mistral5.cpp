@@ -1607,6 +1607,11 @@ kernels::GdpPrecision parse_gdp_precision(const std::string &v) {
     FAF_FAIL("gdp-precision: '", v, "', expected exact (sequential FP32 scan), half-u (WY/UT WMMA, F16 hi+lo on U/PU/K~^T U) or half (single F16 WMMA)");
 }
 
+std::string describe_precision(kernels::AttnPrecision attn, kernels::GdpPrecision gdp) {
+    return std::string("gdp=") + (gdp == kernels::GdpPrecision::HalfU ? "half-u" : gdp == kernels::GdpPrecision::Half ? "half" : "exact") +
+           " attention=" + (attn == kernels::AttnPrecision::Fast ? "fast" : "exact");
+}
+
 void Mistral5Session::set_precision(kernels::AttnPrecision attn, kernels::GdpPrecision gdp) {
     attn_precision_ = attn;
     gdp_precision_ = gdp;
