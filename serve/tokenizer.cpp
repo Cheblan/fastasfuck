@@ -575,6 +575,37 @@ void Tokenizer::encode_plain(std::string_view text, std::vector<int32_t> &out) c
     }
 }
 
+size_t Tokenizer::segment_bytes() const {
+    std::lock_guard<std::mutex> lock(segments_mu_);
+    return segment_bytes_;
+}
+
+void Tokenizer::encode_segment(std::string_view text, std::vector<int32_t> &out) const {
+    // Short texts cost little to encode. One of more than 4 MiB fits no context and would push out all the others.
+    if (text.size() < 256 || text.size() > kMaxSegmentBytes / 16) return encode_plain(text, out);
+    {
+        std::lock_guard<std::mutex> lock(segments_mu_);
+        if (const auto it = segment_of_.find(text); it != segment_of_.end()) {
+            segments_.splice(segments_.begin(), segments_, it->second);
+            out.insert(out.end(), it->second->ids.begin(), it->second->ids.end());
+            return;
+        }
+    }
+    const size_t begin = out.size();
+    encode_plain(text, out);
+    std::list<Segment> added;
+    added.push_back({std::string(text), std::vector<int32_t>(out.begin() + (ptrdiff_t)begin, out.end())});
+    std::lock_guard<std::mutex> lock(segments_mu_);
+    if (!segment_of_.emplace(added.front().text, added.begin()).second) return;  // another request encoded it meanwhile
+    segment_bytes_ += added.front().bytes();
+    while (segment_bytes_ > kMaxSegmentBytes) {
+        segment_bytes_ -= segments_.back().bytes();
+        segment_of_.erase(segments_.back().text);
+        segments_.pop_back();
+    }
+    segments_.splice(segments_.begin(), added);
+}
+
 std::vector<int32_t> Tokenizer::encode(std::string_view text) const { return encode(text, {}); }
 
 std::vector<int32_t> Tokenizer::encode(std::string_view text, const std::vector<std::pair<size_t, size_t>> &plain_spans) const {
@@ -610,11 +641,11 @@ std::vector<int32_t> Tokenizer::encode(std::string_view text, const std::vector<
             ++i;
             continue;
         }
-        encode_plain(text.substr(plain, i - plain), out);
+        encode_segment(text.substr(plain, i - plain), out);
         out.push_back(hit);
         i += len, plain = i;
     }
-    encode_plain(text.substr(plain), out);
+    encode_segment(text.substr(plain), out);
     return out;
 }
 
