@@ -1510,36 +1510,45 @@ int main() {
             std::printf("[PASS] dsa_topk Row & Filter exact 0-ULP vs CPU (65k zeros, 131k, straddling 32768)\n");
         }
 
-        // 7. kQT = 16 coalesced scores (T=15) vs T=1 exact 0-ULP
-        {
+        // 7. Scores and top-k of 15- and 16-row verifies vs T=1 exact 0-ULP (4 heads: kQT = 15, 16; 8 heads: kQT = 8)
+        for (int64_t H_idx : {4, 8}) {
             std::mt19937 rng(9901);
             std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
-            const int64_t T = 15, pos0 = 4096, P_max = pos0 + T, H_idx = 4, D_idx = 128, topk = 2048;
-            std::vector<uint16_t> qb(T * H_idx * D_idx), kb(P_max * D_idx);
-            std::vector<float> w(T * H_idx);
-            for (auto &v : qb) v = f32_to_bf16(dist(rng));
-            for (auto &v : kb) v = f32_to_bf16(dist(rng));
+            const int64_t T_max = 16, pos0 = 4096, P_max = pos0 + T_max, D_idx = 128, topk = 2048;
+            std::vector<uint16_t> qb(T_max * H_idx * D_idx), kb(P_max * D_idx);
+            std::vector<float> w(T_max * H_idx);
+            // The two halves of each dot product nearly cancel. Otherwise the stored 16 bits hide the summation order.
+            for (size_t i = 0; i < qb.size(); ++i)
+                qb[i] = f32_to_bf16(i % 128 < 64 ? dist(rng) : bf16_to_f32(qb[i - 64]) * (1.0f + dist(rng) / 32.0f));
+            for (size_t i = 0; i < kb.size(); ++i)
+                kb[i] = i % 128 < 64 ? f32_to_bf16(dist(rng)) : static_cast<uint16_t>(kb[i - 64] ^ 0x8000u);
             for (auto &v : w) v = 0.5f + dist(rng) * 0.2f;
-            auto d_qb = DeviceBuffer<uint16_t>::from_host(qb, "q15");
-            auto d_kb = DeviceBuffer<uint16_t>::from_host(kb, "k15");
-            auto d_w = DeviceBuffer<float>::from_host(w, "w15");
-            DeviceBuffer<uint16_t> d_sc_15(T * P_max, "sc15"), d_sc_1(P_max, "sc1");
-            DeviceBuffer<int32_t> d_tk_15(T * topk, "tk15"), d_tk_1(topk, "tk1");
-            dsa_indexer_scores_topk(d_qb.get(), d_kb.get(), d_w.get(), d_tk_15.get(), d_sc_15.get(), P_max, T, pos0,
-                                    H_idx, D_idx, topk, 0.25f, Act::BF16, stream, nullptr);
-            for (int64_t t = 0; t < T; ++t) {
-                dsa_indexer_scores_topk(d_qb.get() + t * H_idx * D_idx, d_kb.get(), d_w.get() + t * H_idx,
-                                        d_tk_1.get(), d_sc_1.get(), P_max, 1, pos0 + t, H_idx, D_idx, topk, 0.25f,
-                                        Act::BF16, stream, nullptr);
+            auto d_qb = DeviceBuffer<uint16_t>::from_host(qb, "q16");
+            auto d_kb = DeviceBuffer<uint16_t>::from_host(kb, "k16");
+            auto d_w = DeviceBuffer<float>::from_host(w, "w16");
+            DeviceBuffer<uint16_t> d_sc(T_max * P_max, "sc16"), d_sc_1(P_max, "sc1");
+            DeviceBuffer<int32_t> d_tk(T_max * topk, "tk16"), d_tk_1(topk, "tk1");
+            for (int64_t T : {15, 16}) {
+                dsa_indexer_scores_topk(d_qb.get(), d_kb.get(), d_w.get(), d_tk.get(), d_sc.get(), P_max, T, pos0,
+                                        H_idx, D_idx, topk, 0.25f, Act::BF16, stream, nullptr);
                 FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
-                auto sc15 = d_sc_15.to_host(), sc1 = d_sc_1.to_host();
-                auto tk15 = d_tk_15.to_host(), tk1 = d_tk_1.to_host();
-                for (int64_t s = 0; s <= pos0 + t; ++s) {
-                    FAF_CHECK(sc15[t * P_max + s] == sc1[s], "kQT=16 score mismatch t=", t, " s=", s);
+                const auto sc = d_sc.to_host();
+                const auto tk = d_tk.to_host();
+                int64_t bad = 0;
+                for (int64_t t = 0; t < T; ++t) {
+                    dsa_indexer_scores_topk(d_qb.get() + t * H_idx * D_idx, d_kb.get(), d_w.get() + t * H_idx,
+                                            d_tk_1.get(), d_sc_1.get(), P_max, 1, pos0 + t, H_idx, D_idx, topk, 0.25f,
+                                            Act::BF16, stream, nullptr);
+                    FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                    const auto sc1 = d_sc_1.to_host();
+                    const auto tk1 = d_tk_1.to_host();
+                    for (int64_t s = 0; s <= pos0 + t; ++s) bad += sc[t * P_max + s] != sc1[s];
+                    bad += !std::equal(tk1.begin(), tk1.end(), tk.begin() + t * topk);
                 }
-                FAF_CHECK(std::equal(tk1.begin(), tk1.end(), tk15.begin() + t * topk), "kQT=16 topk mismatch t=", t);
+                FAF_CHECK(bad == 0, "dsa_indexer H=", H_idx, " T=", T, " vs T=1: ", bad, " scores or top-k rows differ");
+                std::printf("[PASS] dsa_indexer scores and top-k H=%lld T=%lld vs T=1: 0-ULP exact\n",
+                            (long long)H_idx, (long long)T);
             }
-            std::printf("[PASS] dsa_indexer_scores kQT=16 (T=15 vs T=1): 0-ULP exact\n");
         }
 
         // 8. Dual wide_residual + fused MTP micro-kernels + scalar embedding 0-ULP checks

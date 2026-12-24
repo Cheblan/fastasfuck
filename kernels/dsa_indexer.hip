@@ -1017,7 +1017,8 @@ void dsa_indexer_scores_topk(const void *q_idx, const void *k_cache, const float
     if (pos0 + T > topk && q_idx != nullptr) {
         FAF_CHECK(scores_ws != nullptr && scores_ld >= pos0 + T,
                     "dsa_indexer_scores_topk: scores_ws required when pos0 + T > topk");
-        if (act == Act::BF16 && T >= 16) {
+        // Up to 16 rows add in the T=1 order: a verify must pick the keys that solo decode picks (AGENTS.md 4.3).
+        if (act == Act::BF16 && T > 16) {
             const dim3 grid_sc(static_cast<unsigned>((pos0 + T + 63) / 64), static_cast<unsigned>((T + 63) / 64));
             hipLaunchKernelGGL(dsa_indexer_scores_wmma_kernel, grid_sc, dim3(128), 0, stream,
                                static_cast<const uint16_t *>(q_idx), static_cast<const uint16_t *>(k_cache), w_idx,
