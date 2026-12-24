@@ -878,6 +878,7 @@ bool Mistral5Session::publish_shared_prefix(int seq, const std::vector<int32_t> 
             total += gs.conv.size() + gs.s.size() * sizeof(float);
         }
         if (use_mtp_) total += st.last_h.size();
+        bs.blob = branch_cache_.take_evicted(total);
         bs.blob.resize(total);
         uint8_t *cur = bs.blob.data();
         for (const auto &gs : st.gdp) {

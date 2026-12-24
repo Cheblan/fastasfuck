@@ -41,6 +41,23 @@ public:
         return true;
     }
 
+    // Storage for a new blob of `bytes`: evicts what put() would evict for it and hands over a blob of that size, old
+    // contents included. Its pages are mapped already; a new allocation faults them in one by one during the capture,
+    // which holds the GPU turn. Empty while the cache has room.
+    std::vector<uint8_t> take_evicted(size_t bytes) {
+        std::vector<uint8_t> out;
+        if (bytes > max_bytes_) return out;
+        std::lock_guard<std::mutex> lk(mu_);
+        while (total_bytes_ + bytes > max_bytes_ && !lru_.empty()) {
+            GdnBranchState &back = lru_.back();
+            total_bytes_ -= back.blob.size();
+            if (back.blob.size() == bytes) out = std::move(back.blob);
+            map_.erase(make_key(back.chain_hash, back.pos));
+            lru_.pop_back();
+        }
+        return out;
+    }
+
     void put(GdnBranchState state) {
         if (state.chain_hash == 0 || state.pos <= 0 || state.blob.empty()) return;
         if (state.blob.size() > max_bytes_) return;
@@ -88,7 +105,8 @@ private:
 namespace faf::runtime {
 
 template <typename SeqState>
-inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chain_hash, hipStream_t stream) {
+inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chain_hash, GdnBranchCache &cache,
+                                               hipStream_t stream) {
     GdnBranchState out;
     out.chain_hash = chain_hash;
     out.pos = sq.pos;
@@ -107,6 +125,7 @@ inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chai
     total += sq.tail_mtp[sq.mtp_tail_cur].size() * sizeof(*sq.tail_mtp[sq.mtp_tail_cur].get());
     total += sq.mtp_prev.size() * sizeof(*sq.mtp_prev.get());
 
+    out.blob = cache.take_evicted(total);
     out.blob.resize(total);
     uint8_t *cur = out.blob.data();
     auto copy_out = [&](const auto &buf, const char *what) {
