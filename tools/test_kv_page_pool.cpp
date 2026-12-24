@@ -7,14 +7,18 @@
 #include "kernels/qsa_indexer.hpp"
 #include "kernels/types.hpp"
 #include "runtime/device_buffer.hpp"
+#include "runtime/gdn_branch_cache.hpp"
 #include "runtime/kv_page_pool.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace faf;
@@ -499,10 +503,114 @@ void test_pool_exhaustion_no_crash() {
     std::printf("  [PASS] test_pool_exhaustion_no_crash\n");
 }
 
+// Host only: a cache that hands evicted blobs over to new entries keeps and returns what a cache without that does.
+void test_branch_cache_take_evicted() {
+    constexpr size_t kBlob = 1000;
+    GdnBranchCache plain(8 * kBlob + kBlob / 2), reusing(8 * kBlob + kBlob / 2);
+    std::mt19937 rng(3);
+    int reused = 0, hits = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const uint64_t hash = 1 + rng() % 24;
+        const int64_t pos = kKvPageSize * (1 + (int64_t)(rng() % 2));
+        GdnBranchState a, b;
+        const bool known = plain.has(hash, pos);
+        FAF_CHECK(reusing.has(hash, pos) == known, "take_evicted evicted another entry than put, operation ", i);
+        if (known) {
+            FAF_CHECK(plain.get(hash, pos, a) && reusing.get(hash, pos, b), "lost an entry, operation ", i);
+            FAF_CHECK(*a.blob == *b.blob, "wrong blob, operation ", i);
+            ++hits;
+            continue;
+        }
+        a.chain_hash = hash, a.pos = pos;
+        a.blob = std::make_shared<std::vector<uint8_t>>(rng() % 8 ? kBlob : kBlob / 2, (uint8_t)rng());  // two sizes
+        b.chain_hash = hash, b.pos = pos;
+        b.blob = reusing.take_evicted(a.blob->size());
+        reused += !b.blob->empty();
+        *b.blob = *a.blob;
+        plain.put(std::move(a));
+        reusing.put(std::move(b));
+    }
+    FAF_CHECK(reused > 1000 && hits > 1000, "only ", reused, " blobs reused and ", hits, " restored");
+    // A blob larger than the whole cache is never stored, so nothing may go for it.
+    FAF_CHECK(reusing.take_evicted(100 * kBlob)->empty(), "handed out storage for a blob the cache never takes");
+    for (uint64_t hash = 1; hash <= 24; ++hash)
+        for (const int64_t pos : {kKvPageSize, 2 * kKvPageSize})
+            FAF_CHECK(reusing.has(hash, pos) == plain.has(hash, pos), "evicted for a blob the cache never takes");
+    std::printf("  [PASS] test_branch_cache_take_evicted (%d reused, %d restored)\n", reused, hits);
+}
+
+// Host only: a restore reads the cached blob itself. It stays alive and unchanged meanwhile, whatever happens to its
+// entry, and becomes storage for a new blob only afterwards.
+void test_branch_cache_restore_in_place() {
+    constexpr size_t kBlob = 4096;
+    GdnBranchCache cache(3 * kBlob);
+    // Every byte of a blob is its hash and a version.
+    const auto state = [](uint64_t hash, std::shared_ptr<std::vector<uint8_t>> blob, int version) {
+        GdnBranchState s;
+        s.chain_hash = hash, s.pos = kKvPageSize, s.blob = std::move(blob);
+        s.blob->assign(kBlob, (uint8_t)(hash * 16 + (uint64_t)version));
+        return s;
+    };
+    const auto publish = [&](uint64_t hash, int version) {
+        cache.put(state(hash, cache.take_evicted(kBlob), version));
+    };
+    const auto intact = [](const GdnBranchState &s, int version) {
+        const uint8_t want = (uint8_t)(s.chain_hash * 16 + (uint64_t)version);
+        return s.blob->size() == kBlob && std::count(s.blob->begin(), s.blob->end(), want) == (ptrdiff_t)kBlob;
+    };
+    for (uint64_t h = 1; h <= 3; ++h) publish(h, 0);
+    GdnBranchState a, b, c;
+    FAF_CHECK(cache.get(1, kKvPageSize, a) && cache.get(1, kKvPageSize, b), "lost an entry");
+    FAF_CHECK(a.blob == b.blob, "a restore copied the blob");
+
+    for (uint64_t h = 4; h <= 6; ++h) publish(h, 0);  // evicts 2, 3 and then 1, which is being read
+    FAF_CHECK(!cache.has(1, kKvPageSize) && intact(a, 0), "take_evicted() touched a blob that is being read");
+    FAF_CHECK(cache.get(4, kKvPageSize, b) && cache.get(5, kKvPageSize, c), "lost an entry");
+    cache.put(state(5, std::make_shared<std::vector<uint8_t>>(), 7));  // replaced while being read
+    FAF_CHECK(intact(c, 0) && cache.get(5, kKvPageSize, c) && intact(c, 7), "replaced while a restore read it");
+    publish(8, 0);                                                     // evicts 6
+    cache.put(state(9, std::make_shared<std::vector<uint8_t>>(), 0));  // evicts 4, which is being read
+    FAF_CHECK(!cache.has(4, kKvPageSize) && intact(b, 0), "put() touched a blob that is being read");
+    const uint8_t *storage = c.blob->data();
+    a = b = c = {};  // the restores are done
+    publish(10, 0);  // evicts 5
+    FAF_CHECK(cache.get(10, kKvPageSize, a) && a.blob->data() == storage, "storage not reused once nobody reads it");
+    a = {};
+    {
+        GdnBranchCache gone(kBlob);
+        gone.put(state(1, std::make_shared<std::vector<uint8_t>>(), 3));
+        FAF_CHECK(gone.get(1, kKvPageSize, b), "lost an entry");
+    }
+    FAF_CHECK(intact(b, 3), "the cache went away while a restore read a blob");
+
+    // Restores, some of the same entry, against two threads that publish: every blob read must be in one piece.
+    std::atomic<int> torn{0}, restored{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 6; ++t)
+        threads.emplace_back([&, t] {
+            std::mt19937 rng((unsigned)t);
+            for (int i = 0; i < 4000; ++i) {
+                const uint64_t hash = 1 + rng() % 5;
+                GdnBranchState s;
+                if (t < 2) {
+                    publish(hash, (int)(rng() % 16));
+                } else if (cache.get(hash, kKvPageSize, s)) {
+                    torn += !intact(s, s.blob->at(0) % 16);
+                    ++restored;
+                }
+            }
+        });
+    for (std::thread &t : threads) t.join();
+    FAF_CHECK(torn == 0 && restored > 1000, torn.load(), " of ", restored.load(), " blobs changed while being read");
+    std::printf("  [PASS] test_branch_cache_restore_in_place (%d restored next to 8000 publishes)\n", restored.load());
+}
+
 }  // namespace
 
 int main() {
     std::printf("Running KvPagePool & shuffled-page 0-ULP tests...\n");
+    test_branch_cache_take_evicted();
+    test_branch_cache_restore_in_place();
     test_pool_lifecycle();
     test_shuffled_page_bit_identity_plain();
     test_shuffled_page_bit_identity_kv8();

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -17,7 +18,9 @@ struct GdnBranchState {
     int64_t pos = 0;
     int64_t rope_delta = 0;
     std::vector<uint8_t> ple_hist_bytes;
-    std::vector<uint8_t> blob;
+    // Shared, so that a restore reads the cached blob in place: get() hands out a reference to it, and it stays alive
+    // and unchanged until that is dropped, even if the entry is evicted.
+    std::shared_ptr<std::vector<uint8_t>> blob;
 };
 
 class GdnBranchCache {
@@ -41,25 +44,46 @@ public:
         return true;
     }
 
+    // Storage for a new blob of `bytes`: evicts what put() would evict for it and hands over a blob of that size, old
+    // contents included. Its pages are mapped already; a new allocation faults them in one by one during the capture,
+    // which holds the GPU turn. An empty one while the cache has room, or if a restore still reads what it evicts.
+    std::shared_ptr<std::vector<uint8_t>> take_evicted(size_t bytes) {
+        auto out = std::make_shared<std::vector<uint8_t>>();
+        if (bytes > max_bytes_) return out;
+        std::lock_guard<std::mutex> lk(mu_);
+        while (total_bytes_ + bytes > max_bytes_ && !lru_.empty()) {
+            GdnBranchState &back = lru_.back();
+            total_bytes_ -= back.blob->size();
+            if (back.blob->size() == bytes && back.blob.use_count() == 1) {
+                // use_count() does not order a past reader's accesses before the new writes; dropping a reference does.
+                std::shared_ptr<std::vector<uint8_t>>(back.blob).reset();
+                out = std::move(back.blob);
+            }
+            map_.erase(make_key(back.chain_hash, back.pos));
+            lru_.pop_back();
+        }
+        return out;
+    }
+
     void put(GdnBranchState state) {
-        if (state.chain_hash == 0 || state.pos <= 0 || state.blob.empty()) return;
-        if (state.blob.size() > max_bytes_) return;
+        if (state.chain_hash == 0 || state.pos <= 0 || !state.blob || state.blob->empty()) return;
+        if (state.blob->size() > max_bytes_) return;
         std::lock_guard<std::mutex> lk(mu_);
         const uint64_t key = make_key(state.chain_hash, state.pos);
         auto it = map_.find(key);
         if (it != map_.end()) {
-            total_bytes_ -= it->second->blob.size();
+            total_bytes_ -= it->second->blob->size();
             *it->second = std::move(state);
-            total_bytes_ += it->second->blob.size();
+            total_bytes_ += it->second->blob->size();
             lru_.splice(lru_.begin(), lru_, it->second);
         } else {
-            total_bytes_ += state.blob.size();
+            total_bytes_ += state.blob->size();
             lru_.push_front(std::move(state));
             map_[key] = lru_.begin();
         }
         while (total_bytes_ > max_bytes_ && !lru_.empty()) {
             const auto &back = lru_.back();
-            total_bytes_ -= back.blob.size();
+            total_bytes_ -= back.blob->size();
             map_.erase(make_key(back.chain_hash, back.pos));
             lru_.pop_back();
         }
@@ -88,7 +112,8 @@ private:
 namespace faf::runtime {
 
 template <typename SeqState>
-inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chain_hash, hipStream_t stream) {
+inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chain_hash, GdnBranchCache &cache,
+                                               hipStream_t stream) {
     GdnBranchState out;
     out.chain_hash = chain_hash;
     out.pos = sq.pos;
@@ -107,8 +132,9 @@ inline GdnBranchState capture_seq_branch_state(const SeqState &sq, uint64_t chai
     total += sq.tail_mtp[sq.mtp_tail_cur].size() * sizeof(*sq.tail_mtp[sq.mtp_tail_cur].get());
     total += sq.mtp_prev.size() * sizeof(*sq.mtp_prev.get());
 
-    out.blob.resize(total);
-    uint8_t *cur = out.blob.data();
+    out.blob = cache.take_evicted(total);
+    out.blob->resize(total);
+    uint8_t *cur = out.blob->data();
     auto copy_out = [&](const auto &buf, const char *what) {
         const size_t bytes = buf.size() * sizeof(*buf.get());
         if (!bytes) return;
@@ -133,8 +159,8 @@ inline void apply_seq_branch_state(SeqState &sq, const GdnBranchState &in, hipSt
     FAF_CHECK(in.ple_hist_bytes.size() == sizeof(sq.ple_hist), "apply_seq_branch_state: ple_hist size mismatch");
     std::memcpy(&sq.ple_hist, in.ple_hist_bytes.data(), sizeof(sq.ple_hist));
 
-    const uint8_t *cur = in.blob.data();
-    const uint8_t *end = cur + in.blob.size();
+    const uint8_t *cur = in.blob->data();
+    const uint8_t *end = cur + in.blob->size();
     auto copy_in = [&](auto &buf, const char *what) {
         const size_t bytes = buf.size() * sizeof(*buf.get());
         if (!bytes) return;

@@ -62,7 +62,7 @@ bool kv_publish_shared_prefix(KvPagePool &pool, GdnBranchCache &cache, const Seq
     if ((int64_t)sq.block_table.size() < n_pages) return false;
     const uint64_t h = pool.publish_pages(sq.block_table, tokens.data(), n_pages);
     if (h == 0) return false;
-    if (!cache.has(h, pos)) cache.put(capture_seq_branch_state(sq, h, stream));
+    if (!cache.has(h, pos)) cache.put(capture_seq_branch_state(sq, h, cache, stream));
     return true;
 }
 
