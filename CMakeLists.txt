@@ -194,7 +194,7 @@ target_link_libraries(transcode_ngram_table PRIVATE faf_model)
 add_library(faf_kernels STATIC)
 faf_hip_sources(faf_kernels kernels/norm.hip kernels/embedding.hip kernels/linear.hip kernels/linear_q4.hip kernels/linear_q5.hip kernels/linear_q6.hip kernels/linear_q8.hip
     kernels/swiglu.hip kernels/rope.hip kernels/attention_gqa.hip kernels/gdn.hip
-    kernels/residual.hip kernels/ablit.hip kernels/moe_router.hip
+    kernels/residual.hip kernels/copy_pieces.hip kernels/ablit.hip kernels/moe_router.hip
     kernels/moe_grouped.hip
     kernels/moe_grouped_q4_gather.hip kernels/moe_grouped_q4_swiglu.hip kernels/moe_grouped_q4_combine.hip
     kernels/moe_grouped_q5_gather.hip kernels/moe_grouped_q5_swiglu.hip kernels/moe_grouped_q5_combine.hip
