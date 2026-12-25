@@ -39,7 +39,11 @@ struct KvPoolSpec {
 
 class KvPagePool {
 public:
-    KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, bool precommit = true);
+    static constexpr size_t kStagingBytes = 16ull << 20;  // for each direction of the paged copies below
+
+    // staging_bytes: 0 copies a saved state's rows piece by piece, as the pool does when it can't get the staging.
+    KvPagePool(const KvPoolSpec &spec, int64_t pool_capacity_tokens, bool precommit = true,
+               size_t staging_bytes = kStagingBytes);
 
     const KvPoolSpec &spec() const { return spec_; }
     size_t page_bytes() const { return page_bytes_; }
@@ -100,7 +104,9 @@ public:
     static void sync_block_table(const std::vector<int32_t> &host, DeviceBuffer<int32_t> &dev, size_t &synced_pages,
                                  hipStream_t stream);
 
-    // Paged D2H / H2D copies preserving the flat host snapshot format.
+    // Paged D2H / H2D copies preserving the flat host snapshot format. A page holds up to 16 separate pieces of such a
+    // section, and every HIP copy to pageable memory waits for the GPU: a call gathers the pieces on the GPU and copies
+    // whole windows (copy_spans). The caller synchronizes the stream at the end.
     void copy_kv8(const std::vector<int32_t> &bt, int attn_idx, uint8_t *&cur, int64_t n, int64_t from, int64_t W,
                   bool to_host, hipStream_t stream) const;
     void copy_plain_kv(const std::vector<int32_t> &bt, uint8_t *base, uint8_t *&cur, int64_t n, int64_t from,
@@ -122,6 +128,21 @@ private:
     size_t mtp_bk_off_ = 0;
 
     DeviceBuffer<uint8_t> slab_;
+
+    // Device pieces that follow each other in the host buffer.
+    struct Span {
+        uint8_t *dev;
+        size_t bytes;
+        const char *what;
+    };
+    // One per direction: an import holds the GPU turn and must not wait for another slot's export.
+    struct Staging {
+        std::mutex mu;
+        DeviceBuffer<uint8_t> window;
+        PinnedHostBuffer pieces;  // the window's CopyPiece list
+    };
+    mutable Staging export_, import_;
+    void copy_spans(const std::vector<Span> &spans, uint8_t *&cur, bool to_host, hipStream_t stream) const;
 
     mutable std::mutex mu_;
     std::vector<int32_t> refcount_;

@@ -482,6 +482,71 @@ void test_cow_ensure_private_page() {
     std::printf("  [PASS] test_cow_ensure_private_page\n");
 }
 
+// A saved state's rows copied through the staging window are the bytes that piece by piece copies give, both ways, and
+// an import touches nothing else. Once with a window so small that most calls need several, once with the usual one,
+// where the longest rows are cut into several pieces.
+void test_staged_copies() {
+    hipStream_t stream = nullptr;
+    FAF_HIP_CHECK(hipStreamCreate(&stream), "stream");
+    std::mt19937 rng(7);
+    const auto random_bytes = [&](size_t n) {
+        std::vector<uint8_t> out(n);
+        for (uint8_t &b : out) b = (uint8_t)rng();
+        return out;
+    };
+    const std::vector<int32_t> bt = {6, 1, 7, 3, 0};
+    int compared = 0;
+    for (const bool q8 : {true, false})
+        for (const kernels::Act act : {kernels::Act::BF16, kernels::Act::F32}) {
+            KvPoolSpec spec;
+            spec.n_attn_layers = 2, spec.act = act, spec.kv_q8 = q8, spec.W = 64, spec.has_qsa = true, spec.qsa_d = 24;
+            const KvPagePool direct(spec, 8 * kKvPageSize, false, 0), small(spec, 8 * kKvPageSize, false, 5 << 10),
+                usual(spec, 8 * kKvPageSize, false);
+            const size_t e = act == kernels::Act::F32 ? 4 : 2;
+            const auto copy = [&](const KvPagePool &p, std::vector<uint8_t> &host, int64_t n, int64_t from,
+                                  bool to_host) {
+                uint8_t *cur = host.data();
+                for (int l = 0; l < spec.n_attn_layers; ++l) {
+                    if (q8) p.copy_kv8(bt, l, cur, n, from, spec.W, to_host, stream);
+                    else p.copy_plain_kv(bt, p.attn_k_base(l), cur, n, from, (size_t)spec.W * e, to_host, stream, "K");
+                    p.copy_block_keys(bt, p.attn_bk_base(l), cur, from / 4, n / 4, spec.qsa_d, e, to_host, stream);
+                }
+                FAF_HIP_CHECK(hipStreamSynchronize(stream), "sync");
+                return cur - host.data();
+            };
+            const auto slab = [](const KvPagePool &p) {
+                std::vector<uint8_t> out(p.total_bytes());
+                FAF_HIP_CHECK(hipMemcpy(out.data(), p.slab_base(), out.size(), hipMemcpyDeviceToHost), "slab");
+                return out;
+            };
+            const auto content = random_bytes(direct.total_bytes());
+            for (const KvPagePool *p : {&direct, &small, &usual})
+                FAF_HIP_CHECK(hipMemcpy(p->slab_base(), content.data(), content.size(), hipMemcpyHostToDevice), "fill");
+            // {n, from}: whole pages, inside a page, a delta inside one page and across borders, less than a page.
+            for (const auto &[n, from] : std::vector<std::pair<int64_t, int64_t>>{
+                     {1280, 0}, {1181, 0}, {256, 0}, {300, 0}, {31, 0},
+                     {1181, 256}, {1181, 300}, {512, 300}, {290, 260}}) {
+                const std::vector<uint8_t> blank(2 << 20, 0xAA);
+                auto want = blank;
+                const auto bytes = copy(direct, want, n, from, true);
+                auto in = random_bytes((size_t)bytes);
+                copy(direct, in, n, from, false);
+                const auto want_slab = slab(direct);
+                for (const KvPagePool *p : {&small, &usual}) {
+                    auto got = blank;
+                    FAF_CHECK(copy(*p, got, n, from, true) == bytes, "export of [", from, ", ", n, "): not ", bytes,
+                                " bytes");
+                    assert_exact_bytes(want.data(), got.data(), want.size(), "staged export");
+                    copy(*p, in, n, from, false);
+                    assert_exact_bytes(want_slab.data(), slab(*p).data(), want_slab.size(), "slab after an import");
+                    ++compared;
+                }
+            }
+        }
+    FAF_HIP_CHECK(hipStreamDestroy(stream), "destroy stream");
+    std::printf("  [PASS] test_staged_copies (%d saves and loads, byte-identical)\n", compared);
+}
+
 void test_pool_exhaustion_no_crash() {
     KvPoolSpec spec;
     spec.n_attn_layers = 1;
@@ -509,6 +574,7 @@ int main() {
     test_prefix_sharing_and_resurrection();
     test_republish_prefix();
     test_cow_ensure_private_page();
+    test_staged_copies();
     test_pool_exhaustion_no_crash();
     std::printf("All KvPagePool tests passed!\n");
     return 0;
